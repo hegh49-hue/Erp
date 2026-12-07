@@ -1,0 +1,62 @@
+name: Build & release Windows installer
+
+# Every push to main builds a fresh Windows installer and publishes it as a new
+# GitHub Release — no manual version bump or git tag needed. The next version is
+# computed automatically from the latest existing vX.Y.Z tag (patch + 1, or 1.0.0
+# if there is none yet) and handed to electron-builder, which creates the release,
+# the tag, and uploads the installer plus the latest.yml electron-updater needs to
+# detect it.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Compute next version
+        id: version
+        shell: bash
+        run: |
+          git fetch --tags --force
+          latest=$(git tag --list 'v*.*.*' --sort=-v:refname | head -n1)
+          if [ -z "$latest" ]; then
+            next="1.0.0"
+          else
+            ver=${latest#v}
+            IFS=. read -r major minor patch <<< "$ver"
+            next="$major.$minor.$((patch + 1))"
+          fi
+          echo "Next version: $next"
+          echo "version=$next" >> "$GITHUB_OUTPUT"
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci --omit=dev
+
+      - name: Install Electron app dependencies
+        working-directory: electron
+        run: npm ci
+
+      - name: Rebuild native modules for Electron (Windows x64)
+        working-directory: electron
+        run: npm run rebuild:win
+
+      - name: Build and publish installer
+        working-directory: electron
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --win --publish always --config.extraMetadata.version=${{ steps.version.outputs.version }}

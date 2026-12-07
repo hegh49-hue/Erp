@@ -1,10 +1,8 @@
 require('dotenv').config();
 const bcrypt = require('bcryptjs');
-const { Pool } = require('pg');
+const { pool } = require('../src/db/pool');
 
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-
-async function main() {
+async function runSeed() {
   const email = process.env.SEED_ADMIN_EMAIL || 'admin@example.com';
   const password = process.env.SEED_ADMIN_PASSWORD || 'ChangeMe123!';
   const { rows } = await pool.query('SELECT id FROM users WHERE email = $1', [email]);
@@ -18,7 +16,10 @@ async function main() {
     );
     console.log(`created admin user: ${email} / ${password}`);
   }
-  await pool.end();
 }
 
-main().catch((err) => { console.error(err); process.exit(1); });
+if (require.main === module) {
+  runSeed().catch((err) => { console.error(err); process.exit(1); });
+}
+
+module.exports = { runSeed };

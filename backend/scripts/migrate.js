@@ -1,40 +1,47 @@
 require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
-const { Pool } = require('pg');
+const { db } = require('../src/db/pool');
 
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 const migrationsDir = path.join(__dirname, '..', 'migrations');
 
-async function main() {
-  await pool.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
-    filename text PRIMARY KEY,
-    applied_at timestamptz NOT NULL DEFAULT now()
+function runMigrations() {
+  db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+    filename TEXT PRIMARY KEY,
+    applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
   )`);
-  const { rows: applied } = await pool.query('SELECT filename FROM schema_migrations');
+  const applied = db.prepare('SELECT filename FROM schema_migrations').all();
   const appliedSet = new Set(applied.map((r) => r.filename));
 
   const files = fs.readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
   for (const file of files) {
     if (appliedSet.has(file)) continue;
     const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
-    const client = await pool.connect();
+    const runMigration = db.transaction(() => {
+      db.exec(sql);
+      db.prepare('INSERT INTO schema_migrations (filename) VALUES (?)').run(file);
+    });
     try {
-      await client.query('BEGIN');
-      await client.query(sql);
-      await client.query('INSERT INTO schema_migrations (filename) VALUES ($1)', [file]);
-      await client.query('COMMIT');
+      runMigration();
       console.log(`applied: ${file}`);
     } catch (err) {
-      await client.query('ROLLBACK');
       console.error(`failed: ${file}`);
       throw err;
-    } finally {
-      client.release();
     }
   }
   console.log('migrations up to date');
-  await pool.end();
 }
 
-main().catch((err) => { console.error(err); process.exit(1); });
+// Runnable directly (`node scripts/migrate.js`, used by Docker/dev) and importable
+// (the Electron main process calls runMigrations() in-process on every launch, so a
+// customer's existing database always picks up new migrations without losing data).
+if (require.main === module) {
+  try {
+    runMigrations();
+  } catch (err) {
+    console.error(err);
+    process.exit(1);
+  }
+}
+
+module.exports = { runMigrations };

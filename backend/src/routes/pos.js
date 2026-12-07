@@ -190,7 +190,9 @@ router.post('/checkout', asyncHandler(async (req, res) => {
     revenueLines.push({ accountId: revenueAccount.id, debit: 0, credit: finalSubtotal });
     if (finalVat > 0) revenueLines.push({ accountId: vatAccount.id, debit: 0, credit: finalVat });
 
-    const { rows: seqRows } = await client.query("SELECT nextval('pos_invoice_seq') AS n");
+    const { rows: seqRows } = await client.query(
+      "UPDATE seq_counters SET value = value + 1 WHERE name = 'pos_invoice_seq' RETURNING value AS n"
+    );
     const number = String(seqRows[0].n).padStart(6, '0');
     const now = new Date();
     const isoTs = now.toISOString();
@@ -226,8 +228,8 @@ router.post('/checkout', asyncHandler(async (req, res) => {
     if (customerEntity) {
       const newPoints = (Number(customerEntity.extra?.loyaltyPoints) || 0) - pointsRedeemed + pointsEarned;
       await client.query(
-        `UPDATE subledger_entities SET extra = jsonb_set(extra, '{loyaltyPoints}', $1::jsonb) WHERE id = $2`,
-        [JSON.stringify(newPoints), customerId]
+        `UPDATE subledger_entities SET extra = json_set(extra, '$.loyaltyPoints', $1) WHERE id = $2`,
+        [newPoints, customerId]
       );
     }
 
@@ -409,7 +411,9 @@ router.post('/invoices/:id/return', asyncHandler(async (req, res) => {
     if (vat > 0) revenueLines.push({ accountId: vatAccount.id, debit: vat, credit: 0 });
     revenueLines.push({ accountId: original.pay_account_id, debit: 0, credit: total, entityId: original.pay_entity_id });
 
-    const { rows: seqRows } = await client.query("SELECT nextval('pos_credit_note_seq') AS n");
+    const { rows: seqRows } = await client.query(
+      "UPDATE seq_counters SET value = value + 1 WHERE name = 'pos_credit_note_seq' RETURNING value AS n"
+    );
     const number = `CN-${String(seqRows[0].n).padStart(6, '0')}`;
 
     const revenueEntry = await postJournalEntry(client, {

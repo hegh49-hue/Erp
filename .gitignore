@@ -1,4 +1,7 @@
 node_modules/
 backend/.env
+backend/data/
 *.log
 .DS_Store
+dist/
+electron/node_modules/

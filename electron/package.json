@@ -1,0 +1,81 @@
+{
+  "name": "erp-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "نظام المحاسبة ونقاط البيع — نسخة سطح المكتب",
+  "main": "main.js",
+  "scripts": {
+    "start": "npm run rebuild:dev && electron .",
+    "rebuild:dev": "electron-rebuild --module-dir ../backend --only better-sqlite3",
+    "rebuild:win": "electron-rebuild --module-dir ../backend --only better-sqlite3 --arch x64 --platform win32",
+    "dist": "npm run rebuild:win && electron-builder --win --publish never",
+    "release": "npm run rebuild:win && electron-builder --win --publish always"
+  },
+  "dependencies": {
+    "electron-updater": "^6.3.9"
+  },
+  "devDependencies": {
+    "@electron/rebuild": "^4.2.1",
+    "electron": "^32.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.hegh49hue.erpapp",
+    "productName": "نظام المحاسبة ونقاط البيع",
+    "directories": {
+      "output": "../dist"
+    },
+    "files": [
+      "main.js",
+      "package.json",
+      "build/icon.png",
+      "node_modules/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "../backend",
+        "to": "backend",
+        "filter": [
+          "**/*",
+          "!.env",
+          "!data/**",
+          "!*.log"
+        ]
+      },
+      {
+        "from": "../frontend",
+        "to": "frontend",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "نظام المحاسبة ونقاط البيع"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "hegh49-hue",
+        "repo": "Erp"
+      }
+    ]
+  }
+}

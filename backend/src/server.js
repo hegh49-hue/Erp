@@ -1,5 +1,4 @@
 require('dotenv').config();
-// trigger redeploy
 const path = require('path');
 const express = require('express');
 const cors = require('cors');
@@ -53,4 +52,14 @@ app.use((err, req, res, next) => {
 });
 
 const port = process.env.PORT || 4000;
-app.listen(port, () => console.log(`ERP API listening on :${port}`));
+// The Electron app binds 127.0.0.1 only (no need/desire for LAN exposure); Docker/dev
+// keep the previous 0.0.0.0 default so container port-publishing keeps working.
+const host = process.env.HOST || '0.0.0.0';
+let resolveReady;
+const readyPromise = new Promise((resolve) => { resolveReady = resolve; });
+const server = app.listen(port, host, () => {
+  console.log(`ERP API listening on ${host}:${port}`);
+  resolveReady({ port, host });
+});
+
+module.exports = { app, server, ready: readyPromise };
