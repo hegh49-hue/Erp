@@ -4,9 +4,10 @@ ALTER TABLE companies ADD COLUMN business_day_start_hour int NOT NULL DEFAULT 6 
 
 -- Snapshotted at write time (not recomputed later) so changing the cutoff later never
 -- retroactively reclassifies already-posted invoices.
-ALTER TABLE pos_invoices ADD COLUMN business_date date;
-UPDATE pos_invoices SET business_date = (
-  (issued_at AT TIME ZONE 'UTC') - make_interval(hours => (SELECT business_day_start_hour FROM companies ORDER BY created_at LIMIT 1))
-)::date;
-ALTER TABLE pos_invoices ALTER COLUMN business_date SET NOT NULL;
+-- SQLite port note: the original Postgres migration backfilled business_date for existing
+-- rows then tightened the column to NOT NULL in a second step (ALTER COLUMN ... SET NOT NULL,
+-- which SQLite has no equivalent for). Every SQLite install starts with an empty pos_invoices
+-- table at this point, so there is nothing to backfill — the column is simply added as NOT
+-- NULL with a harmless default straight away.
+ALTER TABLE pos_invoices ADD COLUMN business_date date NOT NULL DEFAULT (date('now'));
 CREATE INDEX idx_pos_invoices_business_date ON pos_invoices(business_date);

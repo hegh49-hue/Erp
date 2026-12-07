@@ -1,2 +1,5 @@
 -- An invoice made up entirely of service items has no warehouse to deduct stock from.
-ALTER TABLE pos_invoices ALTER COLUMN warehouse_id DROP NOT NULL;
+-- SQLite port note: pos_invoices.warehouse_id is already nullable from 004_pos.sql — SQLite
+-- cannot drop a NOT NULL constraint via ALTER TABLE the way Postgres can, so there is nothing
+-- to loosen here. This file is kept (empty) only so the migration filename sequence and
+-- schema_migrations bookkeeping stay intact.
