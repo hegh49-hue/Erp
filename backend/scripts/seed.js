@@ -2,7 +2,7 @@ require('dotenv').config();
 const bcrypt = require('bcryptjs');
 const { pool } = require('../src/db/pool');
 
-async function main() {
+async function runSeed() {
   const email = process.env.SEED_ADMIN_EMAIL || 'admin@example.com';
   const password = process.env.SEED_ADMIN_PASSWORD || 'ChangeMe123!';
   const { rows } = await pool.query('SELECT id FROM users WHERE email = $1', [email]);
@@ -18,4 +18,8 @@ async function main() {
   }
 }
 
-main().catch((err) => { console.error(err); process.exit(1); });
+if (require.main === module) {
+  runSeed().catch((err) => { console.error(err); process.exit(1); });
+}
+
+module.exports = { runSeed };

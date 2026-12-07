@@ -48,16 +48,43 @@ function renderReportHtml({ title, subtitle, columns, rows, company }) {
 }
 
 async function buildPdfBuffer({ title, subtitle, columns, rows, company }) {
+  const html = renderReportHtml({ title, subtitle, columns, rows, company });
+
+  // Inside the Electron desktop build there is no separate Chromium to configure —
+  // Electron already bundles one, so a hidden BrowserWindow renders the PDF itself
+  // (zero extra install weight, nothing to point CHROMIUM_PATH at on a Windows PC).
+  // The dev/Docker/CLI path (plain `node src/server.js`, no Electron involved) keeps
+  // using puppeteer-core against a configured Chromium/Chrome exactly as before.
+  let electronLib;
+  try { electronLib = require('electron'); } catch { electronLib = null; }
+  if (electronLib && electronLib.BrowserWindow) {
+    return buildPdfBufferElectron(electronLib, html);
+  }
+
   const executablePath = process.env.CHROMIUM_PATH;
   if (!executablePath) throw new Error('CHROMIUM_PATH غير مُهيّأ على الخادم — تصدير PDF غير متاح');
   const browser = await puppeteer.launch({ executablePath, headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox'] });
   try {
     const page = await browser.newPage();
-    await page.setContent(renderReportHtml({ title, subtitle, columns, rows, company }), { waitUntil: 'load' });
+    await page.setContent(html, { waitUntil: 'load' });
     const pdf = await page.pdf({ format: 'A4', printBackground: true, margin: { top: '15mm', bottom: '15mm', left: '10mm', right: '10mm' } });
     return pdf;
   } finally {
     await browser.close();
+  }
+}
+
+async function buildPdfBufferElectron({ BrowserWindow }, html) {
+  const win = new BrowserWindow({ show: false, webPreferences: { offscreen: true } });
+  try {
+    await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+    return await win.webContents.printToPDF({
+      pageSize: 'A4',
+      printBackground: true,
+      margins: { marginType: 'custom', top: 0.4, bottom: 0.4, left: 0.3, right: 0.3 },
+    });
+  } finally {
+    win.destroy();
   }
 }
 
