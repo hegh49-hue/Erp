@@ -60,7 +60,7 @@ function buildZatcaQR(sellerName, vatNumber, isoTimestamp, total, vatAmount) {
 router.post('/checkout', asyncHandler(async (req, res) => {
   const {
     cashierId, warehouseId, orderType, orderSource, payMethod, payEntityId, payMethodLabel, items,
-    customerId, loyaltyPointsToRedeem, customerName, customerPhone, customerArea, orderNote,
+    customerId, loyaltyPointsToRedeem, customerName, customerPhone, customerArea, orderNote, isFullTaxInvoice,
   } = req.body;
   if (!cashierId) throw new ApiError(400, 'يرجى اختيار الكاشير');
   assertOwnCashier(req, cashierId);
@@ -152,6 +152,18 @@ router.post('/checkout', asyncHandler(async (req, res) => {
         loyaltyDiscount = Math.min(rawDiscount, subtotal + vat);
       }
     }
+    // A full (non-simplified) ZATCA tax invoice is only valid for a VAT-registered buyer —
+    // require the customer to actually carry a VAT number and a national address on file.
+    const fullTaxInvoice = Boolean(isFullTaxInvoice);
+    if (fullTaxInvoice) {
+      if (!customerEntity) throw new ApiError(400, 'الفاتورة الضريبية المتكاملة تتطلب اختيار عميل');
+      const custVat = customerEntity.extra?.vatNumber;
+      const custAddr = customerEntity.extra?.address;
+      if (!custVat) throw new ApiError(400, 'العميل المختار ليس له رقم ضريبي مسجّل — لا يمكن إصدار فاتورة ضريبية متكاملة');
+      if (!custAddr || !custAddr.city || !custAddr.district || !custAddr.street) {
+        throw new ApiError(400, 'العنوان الوطني للعميل غير مكتمل (المدينة/الحي/الشارع) — أكمله أولاً في بيانات العميل');
+      }
+    }
     let finalSubtotal = subtotal, finalVat = vat;
     if (loyaltyDiscount > 0 && subtotal > 0) {
       const ratio = Math.max(0, (subtotal + vat - loyaltyDiscount)) / (subtotal + vat);
@@ -223,12 +235,13 @@ router.post('/checkout', asyncHandler(async (req, res) => {
       `INSERT INTO pos_invoices (number, issued_at, business_date, warehouse_id, cashier_id, order_type, order_source, pay_method_label,
          pay_account_id, pay_entity_id, subtotal, vat, total, cogs_total, qr_base64, journal_entry_id, cogs_entry_id, created_by,
          customer_id, loyalty_points_earned, loyalty_points_redeemed, loyalty_discount,
-         customer_name, customer_phone, customer_area, order_note)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26) RETURNING *`,
+         customer_name, customer_phone, customer_area, order_note, is_full_tax_invoice)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27) RETURNING *`,
       [number, isoTs, businessDate, effectiveWarehouseId, cashierId, orderType || 'محلي', orderSource || 'محلي', payMethodLabel || payMethod,
         payAccount.id, payEntity, finalSubtotal, finalVat, total, cogsTotal, qrBase64, revenueEntry.id, cogsEntry?.id || null, req.user.id,
         customerId || null, pointsEarned, pointsRedeemed, loyaltyDiscount,
-        (customerName || '').trim() || null, (customerPhone || '').trim() || null, (customerArea || '').trim() || null, (orderNote || '').trim() || null]
+        (customerName || '').trim() || null, (customerPhone || '').trim() || null, (customerArea || '').trim() || null, (orderNote || '').trim() || null,
+        fullTaxInvoice]
     );
     const invoice = invRows[0];
     for (const d of lineDetails) {
@@ -237,17 +250,26 @@ router.post('/checkout', asyncHandler(async (req, res) => {
         [invoice.id, d.item.id, d.qty, d.unitPrice, d.taxable, d.unitCost]
       );
     }
-    return { ...invoice, lines: lineDetails.map((d) => ({ itemId: d.item.id, name: d.item.name, qty: d.qty, price: d.unitPrice })) };
+    return {
+      ...invoice,
+      lines: lineDetails.map((d) => ({ itemId: d.item.id, name: d.item.name, qty: d.qty, price: d.unitPrice })),
+      customer_vat_number: customerEntity?.extra?.vatNumber || null,
+      customer_trade_name: customerEntity?.extra?.tradeName || null,
+      customer_entity_name: customerEntity?.name || null,
+      customer_address: customerEntity?.extra?.address || null,
+    };
   });
   res.status(201).json(result);
 }));
 
 router.get('/invoices', asyncHandler(async (req, res) => {
   const { rows: invoices } = await pool.query(
-    `SELECT inv.*, w.name AS warehouse_name, c.name AS cashier_name, orig.number AS original_invoice_number
+    `SELECT inv.*, w.name AS warehouse_name, c.name AS cashier_name, orig.number AS original_invoice_number,
+       cust.extra->>'vatNumber' AS customer_vat_number, cust.extra->>'tradeName' AS customer_trade_name, cust.name AS customer_entity_name, cust.extra->'address' AS customer_address
      FROM pos_invoices inv
      LEFT JOIN subledger_entities w ON w.id = inv.warehouse_id
      JOIN subledger_entities c ON c.id = inv.cashier_id
+     LEFT JOIN subledger_entities cust ON cust.id = inv.customer_id
      LEFT JOIN pos_invoices orig ON orig.id = inv.original_invoice_id
      ORDER BY inv.issued_at DESC`
   );
@@ -257,10 +279,12 @@ router.get('/invoices', asyncHandler(async (req, res) => {
 router.get('/invoices/:id', asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { rows: invRows } = await pool.query(
-    `SELECT inv.*, w.name AS warehouse_name, c.name AS cashier_name, orig.number AS original_invoice_number
+    `SELECT inv.*, w.name AS warehouse_name, c.name AS cashier_name, orig.number AS original_invoice_number,
+       cust.extra->>'vatNumber' AS customer_vat_number, cust.extra->>'tradeName' AS customer_trade_name, cust.name AS customer_entity_name, cust.extra->'address' AS customer_address
      FROM pos_invoices inv
      LEFT JOIN subledger_entities w ON w.id = inv.warehouse_id
      JOIN subledger_entities c ON c.id = inv.cashier_id
+     LEFT JOIN subledger_entities cust ON cust.id = inv.customer_id
      LEFT JOIN pos_invoices orig ON orig.id = inv.original_invoice_id
      WHERE inv.id = $1`,
     [id]

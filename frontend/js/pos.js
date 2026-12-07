@@ -139,6 +139,7 @@ document.getElementById('posCheckoutBtn').onclick = async () => {
   const payEntityId = payMethodRaw.startsWith('channel:') ? payMethodRaw.replace('channel:', '') : null;
   if (payMethod === 'credit_customer' && !posSelectedCustomer) { alert('يرجى اختيار العميل للبيع الآجل'); return; }
   const redeemInput = document.getElementById('posLoyaltyRedeem');
+  const fullTaxCheckbox = document.getElementById('posFullTaxInvoice');
   const body = {
     cashierId, warehouseId, payMethod, payEntityId, payMethodLabel,
     orderType: document.getElementById('posOrderType').value,
@@ -150,9 +151,22 @@ document.getElementById('posCheckoutBtn').onclick = async () => {
     customerPhone: document.getElementById('posOrderCustomerPhone').value.trim(),
     customerArea: document.getElementById('posOrderCustomerArea').value.trim(),
     orderNote: document.getElementById('posOrderNote').value.trim(),
+    isFullTaxInvoice: fullTaxCheckbox ? fullTaxCheckbox.checked : false,
   };
   try {
-    const invoice = await Api.post('/pos/checkout', body);
+    // Pre-open the two print windows synchronously, still inside this click handler,
+    // before the async checkout request — otherwise browsers treat window.open() calls
+    // made after an await as unsolicited popups and block them.
+    const receiptWin = window.open('', '_blank', 'width=380,height=640');
+    const kitchenWin = window.open('', '_blank', 'width=380,height=640');
+    let invoice;
+    try {
+      invoice = await Api.post('/pos/checkout', body);
+    } catch (err) {
+      if (receiptWin) receiptWin.close();
+      if (kitchenWin) kitchenWin.close();
+      throw err;
+    }
     posCart = [];
     renderPosCart();
     await loadItems();
@@ -164,12 +178,65 @@ document.getElementById('posCheckoutBtn').onclick = async () => {
     document.getElementById('posOrderCustomerPhone').value = '';
     document.getElementById('posOrderCustomerArea').value = '';
     document.getElementById('posOrderNote').value = '';
-    showPosReceipt(invoice, document.querySelector('#posCashierSelect option:checked').textContent);
+    invoice.cashier_name = document.querySelector('#posCashierSelect option:checked').textContent;
+    showPosReceipt(invoice);
+    printInvoiceAuto(invoice, receiptWin, kitchenWin);
   } catch (err) { alert(err.message); }
 };
 
-function showPosReceipt(inv, cashierName) {
-  const el = document.getElementById('posReceiptContent');
+function formatAddress(addr) {
+  if (!addr) return '';
+  return [addr.street, addr.district, addr.city, addr.postalCode].filter(Boolean).join('، ');
+}
+
+/** Renders a QR into a detached (never-attached-to-DOM) div and returns its data URL,
+ * so print windows can embed it as a plain <img> without needing the qrcodejs library
+ * loaded in that window at all. */
+function qrCodeDataUrl(text) {
+  if (!text || !window.QRCode) return null;
+  const tmp = document.createElement('div');
+  new QRCode(tmp, { text, width: 130, height: 130, correctLevel: QRCode.CorrectLevel.M });
+  const canvas = tmp.querySelector('canvas');
+  if (canvas) return canvas.toDataURL('image/png');
+  return tmp.querySelector('img')?.src || null;
+}
+
+/** Wraps print-ready inner HTML in a standalone 80mm-wide document that auto-prints
+ * itself on load and closes itself once the print dialog is dismissed — a temporary
+ * stand-in for silent printing until this becomes a desktop app. */
+function buildPrintDocument(bodyHtml) {
+  return `<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>طباعة</title>
+<style>
+  @page { size: 80mm auto; margin: 2mm; }
+  * { box-sizing: border-box; }
+  body { width: 76mm; margin: 0 auto; font-family: Tahoma, Arial, sans-serif; font-size: 12px; color: #111; direction: rtl; }
+  h3 { text-align:center; margin:6px 0 2px 0; font-size:15px; }
+  .r-sub { text-align:center; color:#555; font-size:10.5px; margin-bottom:6px; }
+  .r-line { border-top:1px dashed #777; margin:6px 0; }
+  .r-row { display:flex; justify-content:space-between; gap:8px; margin-bottom:3px; }
+  .r-footer { text-align:center; font-size:10.5px; color:#555; margin-top:8px; }
+  img.receipt-logo { display:block; max-width:50mm; max-height:20mm; margin:0 auto 4px auto; }
+  #posQrcode, #posQrcode img { display:block; margin:8px auto; }
+</style></head>
+<body>${bodyHtml}
+<script>
+  window.onload = function () { setTimeout(function () { window.focus(); window.print(); }, 150); };
+  window.onafterprint = function () { window.close(); };
+<\/script>
+</body></html>`;
+}
+
+function openPrintWindow(bodyHtml) {
+  const w = window.open('', '_blank', 'width=380,height=640');
+  if (!w) return null;
+  w.document.open();
+  w.document.write(buildPrintDocument(bodyHtml));
+  w.document.close();
+  return w;
+}
+
+function buildReceiptHtml(inv, qrImgSrc) {
   const dateStr = new Date(inv.issued_at).toLocaleString('ar-SA');
   const lineTotal = (it) => (it.price ?? it.unit_price ?? 0) * it.qty;
   const itemsHtml = inv.lines.map((it) => `<div class="r-row"><span>${escapeHtml(it.name)} × ${it.qty}</span><span>${lineTotal(it).toFixed(2)}</span></div>`).join('');
@@ -178,26 +245,43 @@ function showPosReceipt(inv, cashierName) {
     ${inv.customer_phone ? `<div class="r-row"><span>الجوال</span><span>${escapeHtml(inv.customer_phone)}</span></div>` : ''}
     ${inv.customer_area ? `<div class="r-row"><span>المنطقة</span><span>${escapeHtml(inv.customer_area)}</span></div>` : ''}
     <div class="r-line"></div>` : '';
+  const buyerTaxHtml = inv.is_full_tax_invoice ? `
+    <div class="r-row" style="font-weight:700;"><span>بيانات المشتري (فاتورة ضريبية متكاملة)</span></div>
+    <div class="r-row"><span>الاسم</span><span>${escapeHtml(inv.customer_trade_name || inv.customer_entity_name || '')}</span></div>
+    <div class="r-row"><span>الرقم الضريبي</span><span>${escapeHtml(inv.customer_vat_number || '')}</span></div>
+    <div class="r-row"><span>العنوان الوطني</span><span>${escapeHtml(formatAddress(inv.customer_address))}</span></div>
+    <div class="r-line"></div>` : '';
   const noteHtml = inv.order_note ? `<div class="r-line"></div><div class="r-row" style="font-weight:700;"><span>ملاحظة</span></div><div style="font-size:12px; padding:4px 0;">${escapeHtml(inv.order_note)}</div>` : '';
-  el.innerHTML = `
+  const invoiceTitle = inv.is_full_tax_invoice ? 'فاتورة ضريبية' : 'فاتورة ضريبية مبسطة';
+  const logoHtml = companyCache?.logo ? `<img class="receipt-logo" src="${companyCache.logo}">` : '';
+  const qrHtml = qrImgSrc ? `<div style="text-align:center;"><img src="${qrImgSrc}" style="width:120px;height:120px;"></div>` : '<div id="posQrcode"></div>';
+  return `
+    ${logoHtml}
     <h3>${escapeHtml(companyCache?.name || 'منشأتي')}</h3>
     <div class="r-sub">${escapeHtml(companyCache?.address || '')}</div>
     <div class="r-sub">الرقم الضريبي: ${escapeHtml(companyCache?.vat_number || '-')}</div>
     <div class="r-line"></div>
-    <div class="r-row"><span>فاتورة ضريبية مبسطة</span><span>#${inv.number}</span></div>
+    <div class="r-row"><span>${invoiceTitle}</span><span>#${inv.number}</span></div>
     <div class="r-row"><span>التاريخ</span><span>${dateStr}</span></div>
-    <div class="r-row"><span>الكاشير</span><span>${escapeHtml(cashierName || '')}</span></div>
+    <div class="r-row"><span>الكاشير</span><span>${escapeHtml(inv.cashier_name || '')}</span></div>
     <div class="r-row"><span>الدفع</span><span>${escapeHtml(inv.pay_method_label)}</span></div>
     <div class="r-line"></div>
     ${customerHtml}
+    ${buyerTaxHtml}
     ${itemsHtml}
     <div class="r-line"></div>
     <div class="r-row"><span>قبل الضريبة</span><span>${Number(inv.subtotal).toFixed(2)}</span></div>
     <div class="r-row"><span>ضريبة 15%</span><span>${Number(inv.vat).toFixed(2)}</span></div>
     <div class="r-row" style="font-weight:700; font-size:13px; border-top:1px dashed #999; padding-top:6px;"><span>الإجمالي</span><span>${Number(inv.total).toFixed(2)} ر.س</span></div>
     ${noteHtml}
-    <div id="posQrcode"></div>
+    ${qrHtml}
     <div class="r-footer">شكراً لزيارتكم</div>`;
+}
+
+function showPosReceipt(inv, cashierName) {
+  if (cashierName && !inv.cashier_name) inv.cashier_name = cashierName;
+  const el = document.getElementById('posReceiptContent');
+  el.innerHTML = buildReceiptHtml(inv);
   document.getElementById('posQrcode').innerHTML = '';
   if (inv.qr_base64 && window.QRCode) new QRCode(document.getElementById('posQrcode'), { text: inv.qr_base64, width: 110, height: 110, correctLevel: QRCode.CorrectLevel.M });
   document.getElementById('posKitchenTicketContent').dataset.invoice = JSON.stringify(inv);
@@ -233,15 +317,31 @@ function buildKitchenTicketHtml(inv) {
 document.getElementById('posPrintKitchenBtn').onclick = () => {
   const raw = document.getElementById('posKitchenTicketContent').dataset.invoice;
   if (!raw) return;
-  const inv = JSON.parse(raw);
-  document.getElementById('posKitchenTicketContent').innerHTML = buildKitchenTicketHtml(inv);
-  document.getElementById('posReceiptContent').style.display = 'none';
-  document.getElementById('posKitchenTicketContent').style.display = 'block';
-  window.print();
-  document.getElementById('posReceiptContent').style.display = 'block';
-  document.getElementById('posKitchenTicketContent').style.display = 'none';
+  openPrintWindow(buildKitchenTicketHtml(JSON.parse(raw)));
 };
-document.getElementById('posPrintBtn').onclick = () => window.print();
+document.getElementById('posPrintBtn').onclick = () => {
+  const raw = document.getElementById('posKitchenTicketContent').dataset.invoice;
+  if (!raw) { window.print(); return; }
+  const inv = JSON.parse(raw);
+  openPrintWindow(buildReceiptHtml(inv, qrCodeDataUrl(inv.qr_base64)));
+};
+
+/** Auto-opens both print windows right after a successful checkout. The windows
+ * themselves must be opened synchronously inside the click handler (before the
+ * checkout request) so browsers don't treat them as unsolicited popups — see the
+ * checkout click handler below. */
+function printInvoiceAuto(inv, receiptWin, kitchenWin) {
+  if (receiptWin && !receiptWin.closed) {
+    receiptWin.document.open();
+    receiptWin.document.write(buildPrintDocument(buildReceiptHtml(inv, qrCodeDataUrl(inv.qr_base64))));
+    receiptWin.document.close();
+  }
+  if (kitchenWin && !kitchenWin.closed) {
+    kitchenWin.document.open();
+    kitchenWin.document.write(buildPrintDocument(buildKitchenTicketHtml(inv)));
+    kitchenWin.document.close();
+  }
+}
 
 async function renderPosInvoices() {
   const body = document.getElementById('posInvBody');
