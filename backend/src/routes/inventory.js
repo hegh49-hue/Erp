@@ -41,7 +41,7 @@ router.post('/warehouses', adminOnly, asyncHandler(async (req, res) => {
     );
     res.status(201).json(rows[0]);
   } catch (err) {
-    if (err.code === '23505') throw new ApiError(409, 'رمز المستودع مستخدم مسبقاً');
+    if (err.code === 'SQLITE_CONSTRAINT_UNIQUE') throw new ApiError(409, 'رمز المستودع مستخدم مسبقاً');
     throw err;
   }
 }));
@@ -78,7 +78,7 @@ router.post('/items', adminOnly, asyncHandler(async (req, res) => {
     );
     res.status(201).json(rows[0]);
   } catch (err) {
-    if (err.code === '23505') throw new ApiError(409, 'رمز الصنف (SKU) مستخدم مسبقاً');
+    if (err.code === 'SQLITE_CONSTRAINT_UNIQUE') throw new ApiError(409, 'رمز الصنف (SKU) مستخدم مسبقاً');
     throw err;
   }
 }));
