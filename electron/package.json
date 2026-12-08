@@ -6,8 +6,8 @@
   "main": "main.js",
   "scripts": {
     "start": "npm run rebuild:dev && electron .",
-    "rebuild:dev": "electron-rebuild --module-dir ../backend --only better-sqlite3",
-    "rebuild:win": "electron-rebuild --module-dir ../backend --only better-sqlite3 --arch x64 --platform win32",
+    "rebuild:dev": "electron-rebuild --module-dir ../backend --only better-sqlite3 --force --build-from-source",
+    "rebuild:win": "electron-rebuild --module-dir ../backend --only better-sqlite3 --arch x64 --platform win32 --force --build-from-source",
     "dist": "npm run rebuild:win && electron-builder --win --publish never",
     "release": "npm run rebuild:win && electron-builder --win --publish always"
   },
