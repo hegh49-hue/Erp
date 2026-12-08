@@ -94,6 +94,47 @@ jobs:
         working-directory: electron
         run: npm run rebuild:win
 
+      - name: Build unpacked app (for self-test)
+        working-directory: electron
+        run: npx electron-builder --win --dir --publish never --config.extraMetadata.version=${{ steps.version.outputs.version }}
+
+      - name: Self-test the packaged app
+        # Runs the actual packaged exe (same native better-sqlite3 binary, same
+        # extraResources layout the customer gets) headlessly against a throwaway
+        # profile: boots the real backend — including loading the native module —
+        # with no window, then exits. This is the only way to catch a broken
+        # native-module rebuild (which crashes the whole process with no
+        # catchable error — see main.js's --selftest handling) before it ships;
+        # if this step fails, the job stops here and nothing gets published.
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path "dist/win-unpacked" -Filter "*.exe" | Select-Object -First 1
+          if (-not $exe) { Write-Error "no .exe found in dist/win-unpacked"; exit 1 }
+          Write-Host "Self-testing $($exe.FullName)"
+          $profileDir = Join-Path $env:RUNNER_TEMP "erp-selftest-profile"
+          $outLog = Join-Path $env:RUNNER_TEMP "selftest-out.log"
+          $errLog = Join-Path $env:RUNNER_TEMP "selftest-err.log"
+          $proc = Start-Process -FilePath $exe.FullName `
+            -ArgumentList @("--selftest", "--user-data-dir=$profileDir") `
+            -PassThru -NoNewWindow -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+          $finished = $proc.WaitForExit(60000)
+          if (-not $finished) {
+            Write-Error "self-test timed out after 60s"
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            Get-Content $outLog, $errLog -ErrorAction SilentlyContinue
+            exit 1
+          }
+          Get-Content $outLog, $errLog -ErrorAction SilentlyContinue
+          if ($proc.ExitCode -ne 0) {
+            Write-Error "self-test exited with code $($proc.ExitCode)"
+            exit 1
+          }
+          if (-not (Select-String -Path $outLog -Pattern "SELFTEST_OK" -Quiet -ErrorAction SilentlyContinue)) {
+            Write-Error "self-test did not report SELFTEST_OK"
+            exit 1
+          }
+          Write-Host "Self-test passed"
+
       - name: Build and publish installer
         working-directory: electron
         env:
