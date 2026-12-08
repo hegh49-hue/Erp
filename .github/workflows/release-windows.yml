@@ -49,6 +49,39 @@ jobs:
           echo "Next version: $next"
           echo "version=$next" >> "$GITHUB_OUTPUT"
 
+      - name: Create and push release tag
+        shell: bash
+        # electron-builder's GitHub publisher never sends target_commitish when
+        # creating the release, so GitHub falls back to the repository's
+        # default branch — which may not be "main". Pre-creating the tag here,
+        # on the exact commit this workflow is running on, makes GitHub use
+        # that tag's commit directly (target_commitish is ignored once the
+        # tag already exists), regardless of what the default branch is set to.
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag "v${{ steps.version.outputs.version }}"
+          git push origin "v${{ steps.version.outputs.version }}"
+
+      - name: Remove any stale draft release for this tag
+        shell: bash
+        # electron-builder reuses an existing release that matches the tag
+        # whenever it is still a draft (regardless of the configured
+        # releaseType) and never un-drafts it afterwards. If an earlier,
+        # misconfigured run left a draft release behind for this exact
+        # version, delete it first so this run always creates a clean,
+        # correctly-published release instead of silently attaching to the
+        # old broken one.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="v${{ steps.version.outputs.version }}"
+          id=$(gh api "repos/${{ github.repository }}/releases" --jq ".[] | select(.tag_name==\"$tag\" and .draft==true) | .id" | head -n1)
+          if [ -n "$id" ]; then
+            echo "Deleting stale draft release $id for tag $tag"
+            gh api -X DELETE "repos/${{ github.repository }}/releases/$id"
+          fi
+
       - name: Install backend dependencies
         working-directory: backend
         run: npm ci --omit=dev
