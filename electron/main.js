@@ -230,7 +230,8 @@ async function bootBackend() {
   log('INFO', '    الترحيلات مكتملة');
 
   log('INFO', '7/7 التأكد من وجود حساب المدير (seed) وانتظار جهوزية الخادم...');
-  await require(path.join(backendDir, 'scripts', 'seed.js')).runSeed();
+  const seedResult = await require(path.join(backendDir, 'scripts', 'seed.js')).runSeed();
+  log('INFO', `    عدد المستخدمين: ${seedResult.userCount}, تم إنشاء حساب مدير افتراضي الآن: ${seedResult.adminCreated}`);
   const result = await listening;
   log('INFO', `الخادم جاهز على ${result.host}:${result.port}`);
   return result;

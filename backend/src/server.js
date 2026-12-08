@@ -4,6 +4,7 @@ const express = require('express');
 const cors = require('cors');
 
 const { requireAuth, requireRole } = require('./middleware/auth');
+const setupRoutes = require('./routes/setup');
 const authRoutes = require('./routes/auth');
 const accountsRoutes = require('./routes/accounts');
 const subledgerRoutes = require('./routes/subledger');
@@ -25,6 +26,7 @@ app.use(express.json({ limit: '5mb' }));
 
 app.get('/api/health', (req, res) => res.json({ ok: true }));
 
+app.use('/api/setup', setupRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/accounts', requireAuth, requireRole('admin', 'accountant'), accountsRoutes);
 app.use('/api/subledger', requireAuth, requireRole('admin', 'accountant'), subledgerRoutes);

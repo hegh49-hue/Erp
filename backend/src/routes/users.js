@@ -42,7 +42,7 @@ router.post('/', asyncHandler(async (req, res) => {
     );
     res.status(201).json(rows[0]);
   } catch (err) {
-    if (err.code === '23505') throw new ApiError(409, 'البريد الإلكتروني مستخدم مسبقاً');
+    if (err.code === 'SQLITE_CONSTRAINT_UNIQUE') throw new ApiError(409, 'البريد الإلكتروني مستخدم مسبقاً');
     throw err;
   }
 }));

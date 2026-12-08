@@ -1,10 +1,17 @@
 let currentUser = null;
 
 function showLogin() {
+  document.getElementById('setupWrap').style.display = 'none';
   document.getElementById('loginWrap').style.display = 'flex';
   document.getElementById('appShell').style.display = 'none';
 }
+function showSetup() {
+  document.getElementById('loginWrap').style.display = 'none';
+  document.getElementById('setupWrap').style.display = 'flex';
+  document.getElementById('appShell').style.display = 'none';
+}
 function showApp() {
+  document.getElementById('setupWrap').style.display = 'none';
   document.getElementById('loginWrap').style.display = 'none';
   document.getElementById('appShell').style.display = 'flex';
 }
@@ -36,6 +43,14 @@ function applyRoleVisibility() {
 }
 
 async function tryResumeSession() {
+  try {
+    const { needsSetup } = await Api.get('/setup/status');
+    if (needsSetup) { showSetup(); return; }
+  } catch (err) {
+    // If the check itself fails, fall through to the normal login flow rather
+    // than getting stuck on a blank screen — a real setup need will show up
+    // again on the next load.
+  }
   if (!Api.token) { showLogin(); return; }
   try {
     const { user } = await Api.get('/auth/me');
@@ -69,6 +84,27 @@ document.getElementById('loginBtn').onclick = async () => {
   }
 };
 document.getElementById('loginPassword').addEventListener('keydown', (e) => { if (e.key === 'Enter') document.getElementById('loginBtn').click(); });
+
+document.getElementById('setupBtn').onclick = async () => {
+  const email = document.getElementById('setupEmail').value.trim();
+  const password = document.getElementById('setupPassword').value;
+  const confirm = document.getElementById('setupPasswordConfirm').value;
+  const errEl = document.getElementById('setupError');
+  errEl.textContent = '';
+  if (!email || !password) { errEl.textContent = 'البريد وكلمة المرور مطلوبان'; return; }
+  if (password.length < 8) { errEl.textContent = 'كلمة المرور يجب ألا تقل عن 8 أحرف'; return; }
+  if (password !== confirm) { errEl.textContent = 'كلمة المرور وتأكيدها غير متطابقين'; return; }
+  try {
+    await Api.post('/setup/admin', { email, password });
+    document.getElementById('loginEmail').value = email;
+    document.getElementById('loginPassword').value = '';
+    showLogin();
+    document.getElementById('loginError').textContent = 'تم إنشاء حساب المدير — سجّل الدخول الآن';
+  } catch (err) {
+    errEl.textContent = err.message;
+  }
+};
+document.getElementById('setupPasswordConfirm').addEventListener('keydown', (e) => { if (e.key === 'Enter') document.getElementById('setupBtn').click(); });
 
 document.getElementById('logoutBtn').onclick = () => { Api.setToken(null); currentUser = null; showLogin(); };
 

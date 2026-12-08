@@ -49,7 +49,7 @@ router.put('/me', requireAuth, asyncHandler(async (req, res) => {
     );
     res.json({ user: updated[0] });
   } catch (err) {
-    if (err.code === '23505') throw new ApiError(409, 'البريد الإلكتروني مستخدم من حساب آخر');
+    if (err.code === 'SQLITE_CONSTRAINT_UNIQUE') throw new ApiError(409, 'البريد الإلكتروني مستخدم من حساب آخر');
     throw err;
   }
 }));

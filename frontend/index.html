@@ -23,6 +23,20 @@
   </div>
 </div>
 
+<!-- FIRST-RUN SETUP (shown instead of login as long as the account is still the
+     factory default admin/ChangeMe123! — see GET /api/setup/status) -->
+<div class="login-wrap" id="setupWrap" style="display:none;">
+  <div class="login-box" style="width:380px;">
+    <h1>مرحباً بك</h1>
+    <div class="sub">إعداد أول مرة — حدّد بريد وكلمة مرور حساب المدير</div>
+    <div class="login-error" id="setupError"></div>
+    <div class="field"><label>البريد الإلكتروني لحساب المدير</label><input id="setupEmail" type="email" autocomplete="username"></div>
+    <div class="field"><label>كلمة المرور</label><input id="setupPassword" type="password" autocomplete="new-password"></div>
+    <div class="field"><label>تأكيد كلمة المرور</label><input id="setupPasswordConfirm" type="password" autocomplete="new-password"></div>
+    <button class="btn btn-blue" id="setupBtn" style="width:100%;">إنشاء حساب المدير والمتابعة</button>
+  </div>
+</div>
+
 <!-- APP SHELL -->
 <div id="appShell" style="display:none; flex-direction:column; height:100vh; overflow:hidden;">
 <header>
