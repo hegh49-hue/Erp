@@ -16,7 +16,13 @@ permissions:
 
 jobs:
   build:
-    runs-on: windows-latest
+    # Pinned to windows-2022 (not windows-latest): better-sqlite3 compiles
+    # from source via node-gyp on install, and node-gyp's Visual Studio
+    # detection does not recognize the newer VS release bundled in the
+    # windows-latest image, causing "could not find a version of Visual
+    # Studio 2017 or newer to use" even though a C++ toolchain is present.
+    # windows-2022 ships VS2022, which node-gyp detects correctly.
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
         with:
