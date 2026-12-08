@@ -49,6 +49,83 @@ jobs:
           echo "Next version: $next"
           echo "version=$next" >> "$GITHUB_OUTPUT"
 
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci --omit=dev
+
+      - name: Install Electron app dependencies
+        working-directory: electron
+        run: npm ci
+
+      # No native rebuild step: better-sqlite3 13 ships Node-API prebuilds
+      # (prebuilds/win32-x64.node) that are ABI-stable across Node and Electron
+      # versions — as long as Electron's embedded Node supports the Node-API
+      # version they were built for (10, i.e. Node >= 22, i.e. Electron >= 35).
+      # The old electron-rebuild step was a silent no-op ("gypfile": false).
+      - name: Show toolchain versions
+        working-directory: electron
+        shell: bash
+        run: |
+          node -e "console.log('electron', require('electron/package.json').version)"
+          node -e "console.log('better-sqlite3', require('../backend/node_modules/better-sqlite3/package.json').version)"
+          ls -la ../backend/node_modules/better-sqlite3/prebuilds/ || true
+          ls -la ../backend/node_modules/better-sqlite3/build/Release/ 2>/dev/null || echo "no build/Release (expected: prebuild is used)"
+
+      - name: Build unpacked app (for self-test)
+        working-directory: electron
+        run: npx electron-builder --win --dir --publish never --config.extraMetadata.version=${{ steps.version.outputs.version }}
+
+      - name: Self-test the packaged app
+        # Runs the actual packaged exe (same native better-sqlite3 binary, same
+        # extraResources layout the customer gets) headlessly against a throwaway
+        # profile: boots the real backend — including loading the native module —
+        # with no window, then exits. main.js first loads better-sqlite3 in a
+        # separate child process, so an incompatible native module is reported
+        # with its exact reason instead of crashing the app silently. On ANY
+        # failure the full main.log is printed right here in this red step.
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path "dist/win-unpacked" -Filter "*.exe" | Select-Object -First 1
+          if (-not $exe) { Write-Error "no .exe found in dist/win-unpacked"; exit 1 }
+          Write-Host "Self-testing $($exe.FullName)"
+          $profileDir = Join-Path $env:RUNNER_TEMP "erp-selftest-profile"
+          $outLog = Join-Path $env:RUNNER_TEMP "selftest-out.log"
+          $errLog = Join-Path $env:RUNNER_TEMP "selftest-err.log"
+          function Show-Logs {
+            Write-Host "===== stdout ====="
+            Get-Content $outLog -ErrorAction SilentlyContinue
+            Write-Host "===== stderr ====="
+            Get-Content $errLog -ErrorAction SilentlyContinue
+            $logs = @(Join-Path $profileDir "logs/main.log")
+            $logs += Get-ChildItem -Path $env:APPDATA -Recurse -Filter "main.log" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+            foreach ($l in ($logs | Select-Object -Unique)) {
+              if (Test-Path $l) { Write-Host "===== $l ====="; Get-Content $l }
+            }
+          }
+          $proc = Start-Process -FilePath $exe.FullName `
+            -ArgumentList @("--selftest", "--user-data-dir=$profileDir") `
+            -PassThru -NoNewWindow -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+          $finished = $proc.WaitForExit(90000)
+          if (-not $finished) {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            Show-Logs
+            Write-Error "self-test timed out after 90s"
+            exit 1
+          }
+          $code = $proc.ExitCode
+          Show-Logs
+          if ($code -ne 0) {
+            Write-Error ("self-test exited with code {0} (0x{1:X8})" -f $code, $code)
+            exit 1
+          }
+          if (-not (Select-String -Path $outLog -Pattern "SELFTEST_OK" -Quiet -ErrorAction SilentlyContinue)) {
+            Write-Error "self-test did not report SELFTEST_OK"
+            exit 1
+          }
+          Write-Host "Self-test passed"
+
+      # Tagging happens only after the self-test passes, so a failed build no
+      # longer burns a version number (v1.0.1/v1.0.2 were tagged with no release).
       - name: Create and push release tag
         shell: bash
         # electron-builder's GitHub publisher never sends target_commitish when
@@ -81,59 +158,6 @@ jobs:
             echo "Deleting stale draft release $id for tag $tag"
             gh api -X DELETE "repos/${{ github.repository }}/releases/$id"
           fi
-
-      - name: Install backend dependencies
-        working-directory: backend
-        run: npm ci --omit=dev
-
-      - name: Install Electron app dependencies
-        working-directory: electron
-        run: npm ci
-
-      - name: Rebuild native modules for Electron (Windows x64)
-        working-directory: electron
-        run: npm run rebuild:win
-
-      - name: Build unpacked app (for self-test)
-        working-directory: electron
-        run: npx electron-builder --win --dir --publish never --config.extraMetadata.version=${{ steps.version.outputs.version }}
-
-      - name: Self-test the packaged app
-        # Runs the actual packaged exe (same native better-sqlite3 binary, same
-        # extraResources layout the customer gets) headlessly against a throwaway
-        # profile: boots the real backend — including loading the native module —
-        # with no window, then exits. This is the only way to catch a broken
-        # native-module rebuild (which crashes the whole process with no
-        # catchable error — see main.js's --selftest handling) before it ships;
-        # if this step fails, the job stops here and nothing gets published.
-        shell: pwsh
-        run: |
-          $exe = Get-ChildItem -Path "dist/win-unpacked" -Filter "*.exe" | Select-Object -First 1
-          if (-not $exe) { Write-Error "no .exe found in dist/win-unpacked"; exit 1 }
-          Write-Host "Self-testing $($exe.FullName)"
-          $profileDir = Join-Path $env:RUNNER_TEMP "erp-selftest-profile"
-          $outLog = Join-Path $env:RUNNER_TEMP "selftest-out.log"
-          $errLog = Join-Path $env:RUNNER_TEMP "selftest-err.log"
-          $proc = Start-Process -FilePath $exe.FullName `
-            -ArgumentList @("--selftest", "--user-data-dir=$profileDir") `
-            -PassThru -NoNewWindow -RedirectStandardOutput $outLog -RedirectStandardError $errLog
-          $finished = $proc.WaitForExit(60000)
-          if (-not $finished) {
-            Write-Error "self-test timed out after 60s"
-            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-            Get-Content $outLog, $errLog -ErrorAction SilentlyContinue
-            exit 1
-          }
-          Get-Content $outLog, $errLog -ErrorAction SilentlyContinue
-          if ($proc.ExitCode -ne 0) {
-            Write-Error "self-test exited with code $($proc.ExitCode)"
-            exit 1
-          }
-          if (-not (Select-String -Path $outLog -Pattern "SELFTEST_OK" -Quiet -ErrorAction SilentlyContinue)) {
-            Write-Error "self-test did not report SELFTEST_OK"
-            exit 1
-          }
-          Write-Host "Self-test passed"
 
       - name: Build and publish installer
         working-directory: electron

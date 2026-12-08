@@ -1,7 +1,15 @@
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const { spawnSync } = require('child_process');
 const { app, BrowserWindow, Menu, dialog, shell } = require('electron');
+
+// The CI self-test passes --user-data-dir=<throwaway folder>. Chromium uses that
+// switch for its own profile, but app.getPath('userData') (our DB + logs) is not
+// guaranteed to follow it, so honour it explicitly — that way CI's database and
+// main.log land in the throwaway folder the workflow knows to print on failure.
+const userDataArg = process.argv.find((a) => a.startsWith('--user-data-dir='));
+if (userDataArg) app.setPath('userData', userDataArg.slice('--user-data-dir='.length));
 
 // A customer's accounting/POS data must never live inside the app's own install
 // folder (every update replaces that folder entirely) — userData survives updates,
@@ -52,6 +60,10 @@ process.on('unhandledRejection', (err) => fatal('تشغيل البرنامج', e
 const { autoUpdater } = require('electron-updater');
 
 log('INFO', `بدء التشغيل — الإصدار ${app.getVersion()}, مُغلَّف: ${app.isPackaged}`);
+log('INFO', `البيئة: electron=${process.versions.electron} node=${process.versions.node} napi=${process.versions.napi} ` +
+  `modules(ABI)=${process.versions.modules} arch=${process.arch} platform=${process.platform}`);
+log('INFO', `مجلد بيانات المستخدم: ${userDataDir}`);
+log('INFO', `ملف السجل: ${logFile}`);
 
 // When packaged, the Express backend + its own node_modules (including the native
 // better-sqlite3 addon, which cannot live inside the asar archive) ship as a plain,
@@ -124,21 +136,102 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-async function bootBackend() {
-  log('INFO', 'تحميل الخادم الخلفي (server.js)...');
-  const { ready } = require(path.join(backendDir, 'src', 'server.js'));
+// A native addon that is incompatible with this Electron build (wrong ABI, or a
+// Node-API version newer than Electron's embedded Node supports) does not throw a
+// catchable JS error — it takes the whole process down (segfault / access
+// violation), leaving nothing in the log but the last line written before it.
+// So before touching better-sqlite3 in this process, load it and open an
+// in-memory database in a throwaway child process running this same executable
+// as plain Node (ELECTRON_RUN_AS_NODE). If the child dies, we report exactly why
+// and exit cleanly instead of crashing silently.
+function probeSqliteInChildProcess() {
+  const script = `
+    const req = require('module').createRequire(${JSON.stringify(path.join(backendDir, 'package.json'))});
+    const resolved = req.resolve('better-sqlite3');
+    process.stdout.write('resolved=' + resolved + '\\n');
+    const Database = req('better-sqlite3');
+    process.stdout.write('loaded\\n');
+    const db = new Database(':memory:');
+    const v = db.prepare('select sqlite_version() as v').get().v;
+    db.close();
+    process.stdout.write('PROBE_OK sqlite=' + v + '\\n');
+  `;
+  log('INFO', 'فحص better-sqlite3 في عملية فرعية منفصلة (ELECTRON_RUN_AS_NODE)...');
+  const r = spawnSync(process.execPath, ['-e', script], {
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    encoding: 'utf8',
+    timeout: 30000,
+    windowsHide: true,
+  });
+  const out = (r.stdout || '').trim();
+  const errOut = (r.stderr || '').trim();
+  if (out) log('INFO', `  probe stdout: ${out.replace(/\n/g, ' | ')}`);
+  if (errOut) log('INFO', `  probe stderr: ${errOut.replace(/\n/g, ' | ')}`);
+  if (r.error || r.status !== 0 || !out.includes('PROBE_OK')) {
+    const code = r.status == null ? 'null' : `${r.status} (0x${(r.status >>> 0).toString(16)})`;
+    throw new Error(
+      `فشل تحميل better-sqlite3 في هذه النسخة من Electron ` +
+      `(electron=${process.versions.electron}, node=${process.versions.node}, napi=${process.versions.napi}). ` +
+      `exit=${code} signal=${r.signal || 'none'}${r.error ? ` error=${r.error.message}` : ''}. ` +
+      `غالباً الوحدة الأصلية غير متوافقة مع إصدار Node/N-API المضمَّن في Electron.`
+    );
+  }
+  log('INFO', 'فحص better-sqlite3 في العملية الفرعية نجح');
+}
 
-  log('INFO', 'تطبيق ترحيلات قاعدة البيانات (migrations)...');
+function checkDbDirWritable(dbPath) {
+  const dir = path.dirname(dbPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const probe = path.join(dir, `.write-test-${process.pid}`);
+  fs.writeFileSync(probe, 'ok');
+  fs.unlinkSync(probe);
+  log('INFO', `مجلد قاعدة البيانات قابل للكتابة: ${dir} (الملف موجود مسبقاً: ${fs.existsSync(dbPath)})`);
+}
+
+async function bootBackend() {
+  const backendRequire = require('module').createRequire(path.join(backendDir, 'package.json'));
+
+  log('INFO', `1/7 التحقق من مسار قاعدة البيانات: ${process.env.SQLITE_PATH}`);
+  checkDbDirWritable(process.env.SQLITE_PATH);
+
+  const sqlitePath = backendRequire.resolve('better-sqlite3');
+  const sqlitePkgDir = path.dirname(backendRequire.resolve('better-sqlite3/package.json'));
+  const sqliteVersion = JSON.parse(fs.readFileSync(path.join(sqlitePkgDir, 'package.json'), 'utf8')).version;
+  const prebuild = path.join(sqlitePkgDir, 'prebuilds', `${process.platform}-${process.arch}.node`);
+  const compiled = path.join(sqlitePkgDir, 'build', 'Release', 'better_sqlite3.node');
+  log('INFO', `2/7 better-sqlite3 ${sqliteVersion} في ${sqlitePath} — ` +
+    `prebuild=${fs.existsSync(prebuild) ? prebuild : 'غير موجود'}, build/Release=${fs.existsSync(compiled) ? compiled : 'غير موجود'}, ` +
+    `داخل asar: ${sqlitePath.includes('.asar' + path.sep)}`);
+  probeSqliteInChildProcess();
+
+  log('INFO', '3/7 تحميل better-sqlite3 داخل العملية الرئيسية...');
+  backendRequire('better-sqlite3');
+  log('INFO', '    تم تحميل better-sqlite3');
+
+  log('INFO', `4/7 فتح قاعدة البيانات (db/pool.js)...`);
+  require(path.join(backendDir, 'src', 'db', 'pool.js'));
+  log('INFO', '    تم فتح قاعدة البيانات');
+
+  log('INFO', '5/7 تحميل الخادم الخلفي (server.js) وبدء الاستماع...');
+  const { ready, server } = require(path.join(backendDir, 'src', 'server.js'));
+  log('INFO', '    تم تحميل server.js');
+  // server.js never listens for 'error' itself — without this, a port already in
+  // use would leave `ready` pending forever instead of failing loudly.
+  const listening = new Promise((resolve, reject) => {
+    ready.then(resolve);
+    server.once('error', (err) => reject(new Error(`تعذّر الاستماع على ${process.env.HOST}:${process.env.PORT}: ${err.message}`)));
+  });
+
+  log('INFO', '6/7 تطبيق ترحيلات قاعدة البيانات (migrations)...');
   // Migrations run on every launch — new ones (added by a future update) apply
   // automatically to the customer's existing database; already-applied ones are
   // skipped, so nothing already there is ever touched or lost.
   require(path.join(backendDir, 'scripts', 'migrate.js')).runMigrations();
+  log('INFO', '    الترحيلات مكتملة');
 
-  log('INFO', 'التأكد من وجود حساب المدير (seed)...');
+  log('INFO', '7/7 التأكد من وجود حساب المدير (seed) وانتظار جهوزية الخادم...');
   await require(path.join(backendDir, 'scripts', 'seed.js')).runSeed();
-
-  log('INFO', 'انتظار جهوزية الخادم...');
-  const result = await ready;
+  const result = await listening;
   log('INFO', `الخادم جاهز على ${result.host}:${result.port}`);
   return result;
 }
@@ -211,10 +304,10 @@ if (process.argv.includes('--selftest')) {
   // .github/workflows/release-windows.yml's "Self-test the packaged app" step.
   app.whenReady().then(async () => {
     await bootBackend();
-    console.log('SELFTEST_OK');
+    log('INFO', 'SELFTEST_OK');
     app.exit(0);
   }).catch((err) => {
-    console.error('SELFTEST_FAILED:', err && err.stack ? err.stack : err);
+    log('ERROR', `SELFTEST_FAILED: ${err && err.stack ? err.stack : err}`);
     app.exit(1);
   });
 } else {

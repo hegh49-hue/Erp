@@ -5,18 +5,15 @@
   "description": "نظام المحاسبة ونقاط البيع — نسخة سطح المكتب",
   "main": "main.js",
   "scripts": {
-    "start": "npm run rebuild:dev && electron .",
-    "rebuild:dev": "electron-rebuild --module-dir ../backend --only better-sqlite3 --force --build-from-source",
-    "rebuild:win": "electron-rebuild --module-dir ../backend --only better-sqlite3 --arch x64 --platform win32 --force --build-from-source",
-    "dist": "npm run rebuild:win && electron-builder --win --publish never",
-    "release": "npm run rebuild:win && electron-builder --win --publish always"
+    "start": "electron .",
+    "dist": "electron-builder --win --publish never",
+    "release": "electron-builder --win --publish always"
   },
   "dependencies": {
     "electron-updater": "^6.3.9"
   },
   "devDependencies": {
-    "@electron/rebuild": "^4.2.1",
-    "electron": "^32.2.0",
+    "electron": "^45.6.1",
     "electron-builder": "^25.1.8"
   },
   "build": {
