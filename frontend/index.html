@@ -52,6 +52,7 @@
     <button data-app="accounting">المحاسبة</button>
     <button data-app="pos">نقاط البيع</button>
     <button data-app="inventory">المخزون</button>
+    <button data-app="branches">الفروع والإنتاج</button>
     <button data-app="settings">الإعدادات</button>
   </nav>
   <div class="header-right">
@@ -86,6 +87,13 @@
   <button data-possub="reports">التقارير</button>
   <button data-possub="settings">الإعدادات</button>
 </div>
+<div class="subnav" id="branchesSubnav" style="display:none;">
+  <button class="active" data-branchview="myorder">طلبية فرعي اليومية</button>
+  <button data-branchview="admin-orders">طلبيات الفروع (الإدارة)</button>
+  <button data-branchview="production">أوامر الإنتاج</button>
+  <button data-branchview="reports">التقارير</button>
+  <button data-branchview="settings">إعدادات التحويل الآلي</button>
+</div>
 
 <main>
   <!-- HOME -->
@@ -108,6 +116,12 @@
         <div class="app-icon" style="background:#E4F0E7; color:var(--green);">📦</div>
         <div class="app-name">المخزون</div>
         <div class="app-desc">مستودعات متعددة، تحويل بينها، جرد، وصفات تصنيع (BOM)</div>
+        <span class="app-status status-ready">جاهز للاستخدام</span>
+      </div>
+      <div class="app-card" data-open-app="branches">
+        <div class="app-icon" style="background:var(--brass-soft); color:var(--brass);">🏭</div>
+        <div class="app-name">الفروع والإنتاج</div>
+        <div class="app-desc">طلبية الفرع اليومية، تحويلها لأمر إنتاج، وتسليم الفروع</div>
         <span class="app-status status-ready">جاهز للاستخدام</span>
       </div>
       <div class="app-card" data-open-app="settings">
@@ -367,6 +381,107 @@
       <div id="bomsList"></div>
     </div>
   </div><!-- /view-inventory -->
+
+  <!-- BRANCHES & PRODUCTION -->
+  <div class="view" id="view-branches" style="padding:0;">
+    <div class="subview" id="branch-myorder" style="display:none; padding:22px 26px;">
+      <div class="panel-header"><h2>طلبية فرعي اليومية</h2></div>
+      <div class="form-card">
+        <div class="field-row">
+          <div class="field"><label>التاريخ</label><input type="date" id="boDate"></div>
+          <div class="field" id="boWarehousePickWrap" style="display:none;"><label>الفرع</label><select id="boWarehousePick"></select></div>
+          <div class="field"><label>وقت التسليم المطلوب</label><input type="datetime-local" id="boDeliveryAt"></div>
+          <div class="field" style="flex:0 0 auto; align-self:flex-end;"><span class="badge" id="boStatusBadge">—</span></div>
+        </div>
+        <div class="field"><label>ملاحظة على الطلبية</label><input id="boNote" placeholder="اختياري"></div>
+      </div>
+      <div class="form-card">
+        <div class="field-row">
+          <div class="field" style="flex:2;"><label>الصنف</label><select id="boItemPick"></select></div>
+          <div class="field"><label>الكمية</label><input type="number" step="0.01" id="boItemQty"></div>
+          <div class="field" style="flex:2;"><label>ملاحظة على الصنف</label><input id="boItemNote" placeholder="اختياري"></div>
+          <button class="btn btn-outline btn-sm" id="boAddLineBtn" style="align-self:flex-end;">+ إضافة / تحديث</button>
+        </div>
+        <div id="boMsg" class="msg" style="display:none;"></div>
+      </div>
+      <table id="boLinesTable">
+        <thead><tr><th>الصنف</th><th>الكمية المطلوبة</th><th>الكمية المعتمدة</th><th>ملاحظة</th><th>حالة السطر</th><th></th></tr></thead>
+        <tbody id="boLinesBody"></tbody>
+      </table>
+      <button class="btn btn-blue" id="boSubmitBtn" style="margin-top:14px;">إرسال الطلبية للإدارة</button>
+      <button class="btn btn-outline" id="boConfirmDeliveryBtn" style="margin-top:14px; display:none;">تأكيد استلام التسليم</button>
+    </div>
+
+    <div class="subview" id="branch-admin-orders" style="display:none; padding:22px 26px;">
+      <div class="panel-header"><h2>طلبيات الفروع — تجميع حسب الصنف</h2></div>
+      <div class="form-card">
+        <div class="field-row" style="align-items:flex-end;">
+          <div class="field"><label>التاريخ</label><input type="date" id="aoDate"></div>
+          <button class="btn btn-outline" id="aoLoadBtn">تحميل</button>
+          <button class="btn btn-blue" id="aoApproveDayBtn">اعتماد طلبيات اليوم المُرسلة</button>
+        </div>
+        <div id="aoMsg" class="msg" style="display:none;"></div>
+      </div>
+      <div id="aoExportBtns" style="margin-bottom:10px;"></div>
+      <div id="aoTableWrap"></div>
+
+      <div class="form-card" style="margin-top:20px;">
+        <div class="panel-header" style="padding:0 0 10px 0;"><h3 style="font-size:14px; margin:0;">تحويل طلبيات اليوم المعتمدة إلى أمر إنتاج</h3></div>
+        <div class="field-row" style="align-items:flex-end;">
+          <div class="field"><label>مستودع المواد الخام (المصدر)</label><select id="pcSourceWh"></select></div>
+          <div class="field"><label>مستودع المنتج التام (الهدف)</label><select id="pcTargetWh"></select></div>
+          <button class="btn btn-blue" id="pcConvertBtn">تحويل إلى أمر إنتاج</button>
+        </div>
+        <div id="pcMsg" class="msg" style="display:none;"></div>
+      </div>
+    </div>
+
+    <div class="subview" id="branch-production" style="display:none; padding:22px 26px;">
+      <div class="panel-header"><h2>أوامر الإنتاج</h2></div>
+      <div class="field-row" style="align-items:flex-end;">
+        <div class="field"><label>التاريخ (اختياري)</label><input type="date" id="poFilterDate"></div>
+        <button class="btn btn-outline" id="poRefreshBtn">تحديث القائمة</button>
+      </div>
+      <div id="poListWrap" style="margin-top:14px;"></div>
+      <div id="poDetailWrap" style="margin-top:20px;"></div>
+    </div>
+
+    <div class="subview" id="branch-reports" style="display:none; padding:22px 26px;">
+      <div class="panel-header"><h2>تقارير الفروع والإنتاج</h2></div>
+      <div class="form-card">
+        <div class="field-row" style="align-items:flex-end;">
+          <div class="field"><label>التاريخ</label><input type="date" id="brRepDate"></div>
+          <button class="btn btn-outline" id="brRepLoadBtn">تحميل التقارير</button>
+        </div>
+      </div>
+      <h3 style="font-size:14px; margin:20px 0 10px 0;">طلبيات الفروع اليومية</h3>
+      <div id="brRepOrdersExport" style="margin-bottom:8px;"></div>
+      <div id="brRepOrdersTableWrap"></div>
+
+      <h3 style="font-size:14px; margin:20px 0 10px 0;">المطلوب مقابل المُنتَج والمُسلَّم لكل فرع (الفروقات)</h3>
+      <div id="brRepVarianceExport" style="margin-bottom:8px;"></div>
+      <div id="brRepVarianceTableWrap"></div>
+    </div>
+
+    <div class="subview" id="branch-settings" style="display:none; padding:22px 26px;">
+      <div class="panel-header"><h2>إعدادات التحويل الآلي اليومي</h2></div>
+      <div class="form-card">
+        <div class="field-row" style="align-items:center;">
+          <div class="field" style="flex:0 0 auto; display:flex; align-items:center; gap:8px; margin-bottom:0;">
+            <input type="checkbox" id="psAutoConvert" style="width:auto;">
+            <label style="margin-bottom:0;">تفعيل التحويل الآلي اليومي لأمر إنتاج</label>
+          </div>
+          <div class="field"><label>الوقت اليومي للتحويل</label><input type="time" id="psAutoConvertTime"></div>
+        </div>
+        <div class="field-row">
+          <div class="field"><label>مستودع المواد الخام (المصدر) الافتراضي</label><select id="psSourceWh"></select></div>
+          <div class="field"><label>مستودع المنتج التام (الهدف) الافتراضي</label><select id="psTargetWh"></select></div>
+        </div>
+        <button class="btn btn-blue" id="psSaveBtn">حفظ الإعدادات</button>
+        <div id="psMsg" class="msg" style="display:none;"></div>
+      </div>
+    </div>
+  </div><!-- /view-branches -->
 
   <!-- POS -->
   <div class="view" id="view-pos" style="padding:0;">
@@ -665,6 +780,7 @@
 <script src="js/disbursements.js"></script>
 <script src="js/purchaseRequests.js"></script>
 <script src="js/posSettings.js"></script>
+<script src="js/branches.js"></script>
 <script src="js/main.js"></script>
 </body>
 </html>

@@ -8,8 +8,11 @@ const router = express.Router();
 
 router.get('/', asyncHandler(async (req, res) => {
   const { rows } = await pool.query(
-    `SELECT u.id, u.email, u.full_name, u.role, u.is_active, u.cashier_entity_id, c.name AS cashier_name, u.created_at
-     FROM users u LEFT JOIN subledger_entities c ON c.id = u.cashier_entity_id
+    `SELECT u.id, u.email, u.full_name, u.role, u.is_active, u.cashier_entity_id, c.name AS cashier_name,
+            u.branch_warehouse_id, w.name AS branch_warehouse_name, u.created_at
+     FROM users u
+     LEFT JOIN subledger_entities c ON c.id = u.cashier_entity_id
+     LEFT JOIN subledger_entities w ON w.id = u.branch_warehouse_id
      ORDER BY u.created_at`
   );
   res.json(rows);
@@ -49,7 +52,7 @@ router.post('/', asyncHandler(async (req, res) => {
 
 router.put('/:id', asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const { fullName, role, isActive, newPassword } = req.body;
+  const { fullName, role, isActive, newPassword, branchWarehouseId } = req.body;
   if (role && !['admin', 'accountant', 'cashier'].includes(role)) throw new ApiError(400, 'دور غير صالح');
 
   const { rows: existing } = await pool.query('SELECT * FROM users WHERE id = $1', [id]);
@@ -61,9 +64,10 @@ router.put('/:id', asyncHandler(async (req, res) => {
     passwordHash = await bcrypt.hash(newPassword, 10);
   }
   const { rows } = await pool.query(
-    `UPDATE users SET full_name = $1, role = COALESCE($2, role), is_active = $3, password_hash = $4 WHERE id = $5
-     RETURNING id, email, full_name, role, is_active, cashier_entity_id, created_at`,
-    [fullName ?? existing[0].full_name, role || null, isActive !== undefined ? !!isActive : existing[0].is_active, passwordHash, id]
+    `UPDATE users SET full_name = $1, role = COALESCE($2, role), is_active = $3, password_hash = $4, branch_warehouse_id = $5 WHERE id = $6
+     RETURNING id, email, full_name, role, is_active, cashier_entity_id, branch_warehouse_id, created_at`,
+    [fullName ?? existing[0].full_name, role || null, isActive !== undefined ? !!isActive : existing[0].is_active, passwordHash,
+      branchWarehouseId !== undefined ? (branchWarehouseId || null) : existing[0].branch_warehouse_id, id]
   );
   res.json(rows[0]);
 }));
