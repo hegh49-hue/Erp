@@ -267,12 +267,13 @@ router.post('/checkout', asyncHandler(async (req, res) => {
 router.get('/invoices', asyncHandler(async (req, res) => {
   const { rows: invoices } = await pool.query(
     `SELECT inv.*, w.name AS warehouse_name, c.name AS cashier_name, orig.number AS original_invoice_number,
-       cust.extra->>'vatNumber' AS customer_vat_number, cust.extra->>'tradeName' AS customer_trade_name, cust.name AS customer_entity_name, cust.extra->'address' AS customer_address
+       cust.extra->>'vatNumber' AS customer_vat_number, cust.extra->>'tradeName' AS customer_trade_name, cust.name AS customer_entity_name, cust.extra->'address' AS customer_address, res.reservation_no
      FROM pos_invoices inv
      LEFT JOIN subledger_entities w ON w.id = inv.warehouse_id
      JOIN subledger_entities c ON c.id = inv.cashier_id
      LEFT JOIN subledger_entities cust ON cust.id = inv.customer_id
      LEFT JOIN pos_invoices orig ON orig.id = inv.original_invoice_id
+     LEFT JOIN reservations res ON res.id = inv.reservation_id
      ORDER BY inv.issued_at DESC`
   );
   res.json(invoices);
@@ -282,12 +283,13 @@ router.get('/invoices/:id', asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { rows: invRows } = await pool.query(
     `SELECT inv.*, w.name AS warehouse_name, c.name AS cashier_name, orig.number AS original_invoice_number,
-       cust.extra->>'vatNumber' AS customer_vat_number, cust.extra->>'tradeName' AS customer_trade_name, cust.name AS customer_entity_name, cust.extra->'address' AS customer_address
+       cust.extra->>'vatNumber' AS customer_vat_number, cust.extra->>'tradeName' AS customer_trade_name, cust.name AS customer_entity_name, cust.extra->'address' AS customer_address, res.reservation_no
      FROM pos_invoices inv
      LEFT JOIN subledger_entities w ON w.id = inv.warehouse_id
      JOIN subledger_entities c ON c.id = inv.cashier_id
      LEFT JOIN subledger_entities cust ON cust.id = inv.customer_id
      LEFT JOIN pos_invoices orig ON orig.id = inv.original_invoice_id
+     LEFT JOIN reservations res ON res.id = inv.reservation_id
      WHERE inv.id = $1`,
     [id]
   );

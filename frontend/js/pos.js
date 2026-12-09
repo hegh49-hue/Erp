@@ -201,18 +201,21 @@ function qrCodeDataUrl(text) {
   return tmp.querySelector('img')?.src || null;
 }
 
-/** Wraps print-ready inner HTML in a standalone 80mm-wide document that auto-prints
- * itself on load and closes itself once the print dialog is dismissed — a temporary
- * stand-in for silent printing until this becomes a desktop app. */
-function buildPrintDocument(bodyHtml) {
+/** Wraps print-ready inner HTML in a standalone document that auto-prints itself on load and
+ * closes itself once the print dialog is dismissed — a temporary stand-in for silent printing
+ * until this becomes a desktop app. pageSize 'a4' is used by documents reservations.js prints
+ * on a regular printer (reservation vouchers, A4 copies of invoices/receipts); everything else
+ * (the default) keeps the original 80mm thermal-receipt layout unchanged. */
+function buildPrintDocument(bodyHtml, pageSize) {
+  const isA4 = pageSize === 'a4';
   return `<!doctype html>
 <html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>طباعة</title>
 <style>
-  @page { size: 80mm auto; margin: 2mm; }
+  @page { ${isA4 ? 'size: A4; margin: 15mm;' : 'size: 80mm auto; margin: 2mm;'} }
   * { box-sizing: border-box; }
-  body { width: 76mm; margin: 0 auto; font-family: Tahoma, Arial, sans-serif; font-size: 12px; color: #111; direction: rtl; }
-  h3 { text-align:center; margin:6px 0 2px 0; font-size:15px; }
-  .r-sub { text-align:center; color:#555; font-size:10.5px; margin-bottom:6px; }
+  body { width: ${isA4 ? '100%; max-width: 180mm' : '76mm'}; margin: 0 auto; font-family: Tahoma, Arial, sans-serif; font-size: ${isA4 ? '14px' : '12px'}; color: #111; direction: rtl; }
+  h3 { text-align:center; margin:6px 0 2px 0; font-size:${isA4 ? '20px' : '15px'}; }
+  .r-sub { text-align:center; color:#555; font-size:${isA4 ? '13px' : '10.5px'}; margin-bottom:6px; }
   .r-line { border-top:1px dashed #777; margin:6px 0; }
   .r-row { display:flex; justify-content:space-between; gap:8px; margin-bottom:3px; }
   .r-footer { text-align:center; font-size:10.5px; color:#555; margin-top:8px; }
@@ -227,11 +230,11 @@ function buildPrintDocument(bodyHtml) {
 </body></html>`;
 }
 
-function openPrintWindow(bodyHtml) {
-  const w = window.open('', '_blank', 'width=380,height=640');
+function openPrintWindow(bodyHtml, pageSize) {
+  const w = window.open('', '_blank', pageSize === 'a4' ? 'width=720,height=860' : 'width=380,height=640');
   if (!w) return null;
   w.document.open();
-  w.document.write(buildPrintDocument(bodyHtml));
+  w.document.write(buildPrintDocument(bodyHtml, pageSize));
   w.document.close();
   return w;
 }
@@ -239,7 +242,18 @@ function openPrintWindow(bodyHtml) {
 function buildReceiptHtml(inv, qrImgSrc) {
   const dateStr = new Date(inv.issued_at).toLocaleString('ar-SA');
   const lineTotal = (it) => (it.price ?? it.unit_price ?? 0) * it.qty;
-  const itemsHtml = inv.lines.map((it) => `<div class="r-row"><span>${escapeHtml(it.name)} × ${it.qty}</span><span>${lineTotal(it).toFixed(2)}</span></div>`).join('');
+  // Reservation deposit invoices carry no items (the goods aren't delivered yet) — show a
+  // plain description line instead of an empty items section.
+  const itemsHtml = inv.invoice_kind === 'reservation_deposit'
+    ? `<div class="r-row"><span>دفعة مقدمة - حجز ${escapeHtml(inv.reservation_no || '')}</span><span>${Number(inv.total).toFixed(2)}</span></div>`
+    : inv.lines.map((it) => `<div class="r-row"><span>${escapeHtml(it.name)} × ${it.qty}</span><span>${lineTotal(it).toFixed(2)}</span></div>`).join('');
+  // Reservation final invoices only carry the *remaining* amount in subtotal/vat/total (so VAT
+  // is never double-counted against the deposit invoice(s)) — show the full reservation value
+  // and prior deposits for clarity, exactly as the user's spec asks for.
+  const reservationBreakdownHtml = inv.invoice_kind === 'reservation_final' ? `
+    <div class="r-line"></div>
+    <div class="r-row"><span>إجمالي الحجز</span><span>${Number(inv.reservation_full_total).toFixed(2)}</span></div>
+    <div class="r-row"><span>دفعات مقدمة سابقة</span><span>-${Number(inv.reservation_deposits_total).toFixed(2)}</span></div>` : '';
   const customerHtml = (inv.customer_name || inv.customer_phone || inv.customer_area) ? `
     <div class="r-row"><span>العميل</span><span>${escapeHtml(inv.customer_name || '')}</span></div>
     ${inv.customer_phone ? `<div class="r-row"><span>الجوال</span><span>${escapeHtml(inv.customer_phone)}</span></div>` : ''}
@@ -269,10 +283,11 @@ function buildReceiptHtml(inv, qrImgSrc) {
     ${customerHtml}
     ${buyerTaxHtml}
     ${itemsHtml}
+    ${reservationBreakdownHtml}
     <div class="r-line"></div>
     <div class="r-row"><span>قبل الضريبة</span><span>${Number(inv.subtotal).toFixed(2)}</span></div>
     <div class="r-row"><span>ضريبة 15%</span><span>${Number(inv.vat).toFixed(2)}</span></div>
-    <div class="r-row" style="font-weight:700; font-size:13px; border-top:1px dashed #999; padding-top:6px;"><span>الإجمالي</span><span>${Number(inv.total).toFixed(2)} ر.س</span></div>
+    <div class="r-row" style="font-weight:700; font-size:13px; border-top:1px dashed #999; padding-top:6px;"><span>${inv.invoice_kind === 'reservation_final' ? 'المتبقي للدفع الآن' : 'الإجمالي'}</span><span>${Number(inv.total).toFixed(2)} ر.س</span></div>
     ${noteHtml}
     ${qrHtml}
     <div class="r-footer">شكراً لزيارتكم</div>`;

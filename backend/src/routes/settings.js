@@ -59,4 +59,24 @@ router.put('/production', requireRole('admin'), asyncHandler(async (req, res) =>
   res.json(rows[0]);
 }));
 
+// Reservation cancellation policy + the "unpaid reservation approaching" alert threshold
+// (src/services/reservations.js cancelReservation, routes/reservations.js /dashboard).
+router.put('/reservations', requireRole('admin'), asyncHandler(async (req, res) => {
+  const { cancellationPolicy, cancellationForfeitPercent, unpaidAlertHours } = req.body;
+  if (cancellationPolicy && !['full_refund', 'partial_refund', 'forfeit'].includes(cancellationPolicy)) {
+    return res.status(400).json({ error: 'سياسة إلغاء غير صالحة' });
+  }
+  const { rows: existing } = await pool.query('SELECT * FROM companies ORDER BY created_at LIMIT 1');
+  if (!existing[0]) return res.status(400).json({ error: 'بيانات المنشأة غير مهيأة بعد' });
+  const { rows } = await pool.query(
+    `UPDATE companies SET reservation_cancellation_policy=$1, reservation_cancellation_forfeit_percent=$2,
+       reservation_unpaid_alert_hours=$3, updated_at=now() WHERE id=$4 RETURNING *`,
+    [cancellationPolicy || existing[0].reservation_cancellation_policy,
+      cancellationForfeitPercent !== undefined ? Number(cancellationForfeitPercent) : existing[0].reservation_cancellation_forfeit_percent,
+      unpaidAlertHours !== undefined ? Number(unpaidAlertHours) : existing[0].reservation_unpaid_alert_hours,
+      existing[0].id]
+  );
+  res.json(rows[0]);
+}));
+
 module.exports = router;
