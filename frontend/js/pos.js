@@ -153,12 +153,16 @@ document.getElementById('posCheckoutBtn').onclick = async () => {
     orderNote: document.getElementById('posOrderNote').value.trim(),
     isFullTaxInvoice: fullTaxCheckbox ? fullTaxCheckbox.checked : false,
   };
+  // Silent printing (electron/main.js's print:html) has no popup to block, so a window only
+  // needs pre-opening here as a fallback for whichever copy *won't* go through it — otherwise
+  // browsers treat a window.open() made after the checkout request's await as an unsolicited
+  // popup and block it. Decided up front, before that await, since companyCache/electronPrint
+  // can't change mid-flow in practice.
+  const useSilentCustomer = !!(window.electronPrint && companyCache?.printer_customer_name);
+  const useSilentKitchen = !!(window.electronPrint && companyCache?.printer_kitchen_name);
   try {
-    // Pre-open the two print windows synchronously, still inside this click handler,
-    // before the async checkout request — otherwise browsers treat window.open() calls
-    // made after an await as unsolicited popups and block them.
-    const receiptWin = window.open('', '_blank', 'width=380,height=640');
-    const kitchenWin = window.open('', '_blank', 'width=380,height=640');
+    const receiptWin = useSilentCustomer ? null : window.open('', '_blank', 'width=380,height=640');
+    const kitchenWin = useSilentKitchen ? null : window.open('', '_blank', 'width=380,height=640');
     let invoice;
     try {
       invoice = await Api.post('/pos/checkout', body);
@@ -180,7 +184,7 @@ document.getElementById('posCheckoutBtn').onclick = async () => {
     document.getElementById('posOrderNote').value = '';
     invoice.cashier_name = document.querySelector('#posCashierSelect option:checked').textContent;
     showPosReceipt(invoice);
-    printInvoiceAuto(invoice, receiptWin, kitchenWin);
+    await printInvoiceAuto(invoice, receiptWin, kitchenWin);
   } catch (err) { alert(err.message); }
 };
 
@@ -201,24 +205,66 @@ function qrCodeDataUrl(text) {
   return tmp.querySelector('img')?.src || null;
 }
 
-/** Wraps print-ready inner HTML in a standalone document that auto-prints itself on load and
- * closes itself once the print dialog is dismissed — a temporary stand-in for silent printing
- * until this becomes a desktop app. pageSize 'a4' is used by documents reservations.js prints
- * on a regular printer (reservation vouchers, A4 copies of invoices/receipts); everything else
- * (the default) keeps the original 80mm thermal-receipt layout unchanged. */
-function buildPrintDocument(bodyHtml, pageSize) {
+/** Printable-area width (mm) for a configured paper roll — 80mm rolls print a 72mm-wide
+ * area, 58mm rolls a 48mm-wide area (near-universal across thermal printer drivers). Must
+ * match electron/main.js's PRINTABLE_WIDTH_MM (print:html IPC handler) exactly. */
+function printableWidthMmFor(paperWidthSetting) {
+  return String(paperWidthSetting) === '58' ? 48 : 72;
+}
+
+/** Converts a string's ASCII 0-9 into Eastern Arabic-Indic digits when the admin has opted
+ * into that in Settings → الطابعات (companies.printer_use_arabic_indic_digits) — print
+ * documents only; on-screen numbers (money(), the receipt preview modal, etc.) always stay
+ * Latin, matching the rest of the app, which never calls this. */
+function printDigits(str) {
+  if (!companyCache?.printer_use_arabic_indic_digits) return String(str);
+  return String(str).replace(/[0-9]/g, (d) => '٠١٢٣٤٥٦٧٨٩'[+d]);
+}
+/** Date/time for a print document, Latin digits by default regardless of the browser's
+ * locale default (the ar-SA locale's own digits are Eastern Arabic) via the -u-nu-latn
+ * Unicode extension, then optionally swapped to Eastern Arabic by printDigits() above. */
+function printDateTime(date) {
+  return printDigits(new Date(date).toLocaleString('ar-SA-u-nu-latn', { dateStyle: 'short', timeStyle: 'short' }));
+}
+
+/** Wraps print-ready inner HTML in a standalone, fully self-contained document (the bold
+ * Arabic font is embedded as base64 data URIs — see frontend/js/printFonts.js — so a
+ * thermal receipt never depends on a system font or a network connection) that auto-prints
+ * itself on load and closes itself once the print dialog is dismissed. This is the manual
+ * fallback path for when silent printing isn't available (see printOneCopy below) — it
+ * still gets every CSS/font fix below, so even a dev/browser context without a configured
+ * printer prints a clear, high-contrast receipt. `pageSize` 'a4' is used by reservations.js
+ * for documents printed on a regular printer; everything else (the default) is the thermal
+ * roll, sized to the configured paper width. `variant` 'kitchen' bumps every size up for a
+ * kitchen/packing ticket meant to be read at a glance across a counter. */
+function buildPrintDocument(bodyHtml, pageSize, variant) {
   const isA4 = pageSize === 'a4';
+  const isKitchen = variant === 'kitchen';
+  const widthMM = isA4 ? null : printableWidthMmFor(companyCache?.printer_paper_width_mm);
+  const baseSize = isA4 ? 14 : isKitchen ? 16 : 12.5;
   return `<!doctype html>
 <html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>طباعة</title>
 <style>
-  @page { ${isA4 ? 'size: A4; margin: 15mm;' : 'size: 80mm auto; margin: 2mm;'} }
+  @font-face {
+    font-family: 'TajawalPrint'; font-weight: 700; font-style: normal; font-display: block;
+    src: url(data:font/woff2;base64,${PRINT_FONT_TAJAWAL_BOLD_ARABIC_B64}) format('woff2');
+    unicode-range: U+0600-06FF, U+0750-077F, U+0870-0891, U+0897-08E1, U+08E3-08FF, U+200C-200E, U+2010-2011, U+204F, U+2E41, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC, U+102E0-102FB, U+10E60-10E7E, U+10EC2-10EC7, U+10EC9-10EEE, U+10EF0-10EFF, U+1EE00-1EE03, U+1EE05-1EE1F, U+1EE21-1EE22, U+1EE24, U+1EE27, U+1EE29-1EE32, U+1EE34-1EE37, U+1EE39, U+1EE3B, U+1EE42, U+1EE47, U+1EE49, U+1EE4B, U+1EE4D-1EE4F, U+1EE51-1EE52, U+1EE54, U+1EE57, U+1EE59, U+1EE5B, U+1EE5D, U+1EE5F, U+1EE61-1EE62, U+1EE64, U+1EE67-1EE6A, U+1EE6C-1EE72, U+1EE74-1EE77, U+1EE79-1EE7C, U+1EE7E, U+1EE80-1EE89, U+1EE8B-1EE9B, U+1EEA1-1EEA3, U+1EEA5-1EEA9, U+1EEAB-1EEBB, U+1EEF0-1EEF1;
+  }
+  @font-face {
+    font-family: 'TajawalPrint'; font-weight: 700; font-style: normal; font-display: block;
+    src: url(data:font/woff2;base64,${PRINT_FONT_TAJAWAL_BOLD_LATIN_B64}) format('woff2');
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+  }
+  @page { size: ${isA4 ? 'A4' : widthMM + 'mm auto'}; margin: 0; }
   * { box-sizing: border-box; }
-  body { width: ${isA4 ? '100%; max-width: 180mm' : '76mm'}; margin: 0 auto; font-family: Tahoma, Arial, sans-serif; font-size: ${isA4 ? '14px' : '12px'}; color: #111; direction: rtl; }
-  h3 { text-align:center; margin:6px 0 2px 0; font-size:${isA4 ? '20px' : '15px'}; }
-  .r-sub { text-align:center; color:#555; font-size:${isA4 ? '13px' : '10.5px'}; margin-bottom:6px; }
-  .r-line { border-top:1px dashed #777; margin:6px 0; }
-  .r-row { display:flex; justify-content:space-between; gap:8px; margin-bottom:3px; }
-  .r-footer { text-align:center; font-size:10.5px; color:#555; margin-top:8px; }
+  html, body { margin: 0; padding: 0; }
+  body { width: ${isA4 ? '100%; max-width: 180mm' : widthMM + 'mm'}; margin: 0 auto; font-family: 'TajawalPrint', Tajawal, Tahoma, Arial, sans-serif; font-weight: 700; font-size: ${baseSize}px; color: #000; direction: rtl; }
+  h3 { text-align:center; margin:6px 0 2px 0; font-size:${isA4 ? 20 : isKitchen ? 22 : 15}px; }
+  .r-sub { text-align:center; color:#000; font-size:${isA4 ? 13 : isKitchen ? 14 : 11}px; margin-bottom:6px; }
+  .r-line { border-top:2px solid #000; margin:6px 0; }
+  .r-row { display:flex; justify-content:space-between; gap:8px; margin-bottom:4px; }
+  .r-item { font-size:${isKitchen ? 20 : 14}px; }
+  .r-footer { text-align:center; font-size:${isKitchen ? 13 : 11}px; color:#000; margin-top:8px; }
   img.receipt-logo { display:block; max-width:50mm; max-height:20mm; margin:0 auto 4px auto; }
   #posQrcode, #posQrcode img { display:block; margin:8px auto; }
 </style></head>
@@ -230,30 +276,58 @@ function buildPrintDocument(bodyHtml, pageSize) {
 </body></html>`;
 }
 
-function openPrintWindow(bodyHtml, pageSize) {
+function openPrintWindow(bodyHtml, pageSize, variant) {
   const w = window.open('', '_blank', pageSize === 'a4' ? 'width=720,height=860' : 'width=380,height=640');
   if (!w) return null;
   w.document.open();
-  w.document.write(buildPrintDocument(bodyHtml, pageSize));
+  w.document.write(buildPrintDocument(bodyHtml, pageSize, variant));
   w.document.close();
   return w;
 }
 
-function buildReceiptHtml(inv, qrImgSrc) {
-  const dateStr = new Date(inv.issued_at).toLocaleString('ar-SA');
+/** Prints one document to the role's ('customer' | 'kitchen') configured printer, silently,
+ * when running in the desktop app with that printer set in Settings → الطابعات — one
+ * independent print job per call, so the printer's own "cut at end of document" driver
+ * setting cuts between copies even when both roles share the same physical printer.
+ * Otherwise falls back to the old manual print-dialog window: written into `fallbackWin` if
+ * the caller already pre-opened one (only needed to dodge popup-blocking when this runs
+ * after an awaited request — see the checkout handler above), or opened fresh otherwise. */
+async function printOneCopy(bodyHtml, role, variant, fallbackWin) {
+  const deviceName = role === 'kitchen' ? companyCache?.printer_kitchen_name : companyCache?.printer_customer_name;
+  const html = buildPrintDocument(bodyHtml, undefined, variant);
+  if (window.electronPrint && deviceName) {
+    const copies = role === 'customer' ? Math.max(1, Number(companyCache?.printer_customer_copies) || 1) : 1;
+    try {
+      await window.electronPrint.printHtml({ html, deviceName, copies, paperWidthSetting: companyCache?.printer_paper_width_mm || '80' });
+    } catch (err) {
+      alert(`تعذّرت طباعة ${role === 'kitchen' ? 'تذكرة المطبخ' : 'فاتورة العميل'} (${deviceName}): ${err.message}`);
+    }
+    return;
+  }
+  const w = fallbackWin !== undefined ? fallbackWin : window.open('', '_blank', 'width=380,height=640');
+  if (!w || w.closed) return;
+  w.document.open();
+  w.document.write(html);
+  w.document.close();
+}
+
+function buildReceiptHtml(inv, qrImgSrc, forPrint) {
+  const num = (n) => forPrint ? printDigits(Number(n).toFixed(2)) : Number(n).toFixed(2);
+  const dateStr = forPrint ? printDateTime(inv.issued_at) : new Date(inv.issued_at).toLocaleString('ar-SA');
+  const invNumber = forPrint ? printDigits(inv.number) : inv.number;
   const lineTotal = (it) => (it.price ?? it.unit_price ?? 0) * it.qty;
   // Reservation deposit invoices carry no items (the goods aren't delivered yet) — show a
   // plain description line instead of an empty items section.
   const itemsHtml = inv.invoice_kind === 'reservation_deposit'
-    ? `<div class="r-row"><span>دفعة مقدمة - حجز ${escapeHtml(inv.reservation_no || '')}</span><span>${Number(inv.total).toFixed(2)}</span></div>`
-    : inv.lines.map((it) => `<div class="r-row"><span>${escapeHtml(it.name)} × ${it.qty}</span><span>${lineTotal(it).toFixed(2)}</span></div>`).join('');
+    ? `<div class="r-row r-item"><span>دفعة مقدمة - حجز ${escapeHtml(inv.reservation_no || '')}</span><span>${num(inv.total)}</span></div>`
+    : inv.lines.map((it) => `<div class="r-row r-item"><span>${escapeHtml(it.name)} × ${forPrint ? printDigits(it.qty) : it.qty}</span><span>${num(lineTotal(it))}</span></div>`).join('');
   // Reservation final invoices only carry the *remaining* amount in subtotal/vat/total (so VAT
   // is never double-counted against the deposit invoice(s)) — show the full reservation value
   // and prior deposits for clarity, exactly as the user's spec asks for.
   const reservationBreakdownHtml = inv.invoice_kind === 'reservation_final' ? `
     <div class="r-line"></div>
-    <div class="r-row"><span>إجمالي الحجز</span><span>${Number(inv.reservation_full_total).toFixed(2)}</span></div>
-    <div class="r-row"><span>دفعات مقدمة سابقة</span><span>-${Number(inv.reservation_deposits_total).toFixed(2)}</span></div>` : '';
+    <div class="r-row"><span>إجمالي الحجز</span><span>${num(inv.reservation_full_total)}</span></div>
+    <div class="r-row"><span>دفعات مقدمة سابقة</span><span>-${num(inv.reservation_deposits_total)}</span></div>` : '';
   const customerHtml = (inv.customer_name || inv.customer_phone || inv.customer_area) ? `
     <div class="r-row"><span>العميل</span><span>${escapeHtml(inv.customer_name || '')}</span></div>
     ${inv.customer_phone ? `<div class="r-row"><span>الجوال</span><span>${escapeHtml(inv.customer_phone)}</span></div>` : ''}
@@ -268,16 +342,20 @@ function buildReceiptHtml(inv, qrImgSrc) {
   const noteHtml = inv.order_note ? `<div class="r-line"></div><div class="r-row" style="font-weight:700;"><span>ملاحظة</span></div><div style="font-size:12px; padding:4px 0;">${escapeHtml(inv.order_note)}</div>` : '';
   const invoiceTitle = inv.is_full_tax_invoice ? 'فاتورة ضريبية' : 'فاتورة ضريبية مبسطة';
   const logoHtml = companyCache?.logo ? `<img class="receipt-logo" src="${companyCache.logo}">` : '';
-  const qrHtml = qrImgSrc ? `<div style="text-align:center;"><img src="${qrImgSrc}" style="width:120px;height:120px;"></div>` : '<div id="posQrcode"></div>';
+  // ≥35mm so a phone camera can scan it without hunting for focus — only the print path
+  // passes a qrImgSrc at all; the on-screen receipt modal renders its own (smaller) QR
+  // directly into #posQrcode via the qrcodejs library instead (see showPosReceipt below).
+  const qrHtml = qrImgSrc ? `<div style="text-align:center;"><img src="${qrImgSrc}" style="width:35mm;height:35mm;"></div>` : '<div id="posQrcode"></div>';
   return `
     ${logoHtml}
     <h3>${escapeHtml(companyCache?.name || 'منشأتي')}</h3>
     <div class="r-sub">${escapeHtml(companyCache?.address || '')}</div>
     <div class="r-sub">الرقم الضريبي: ${escapeHtml(companyCache?.vat_number || '-')}</div>
     <div class="r-line"></div>
-    <div class="r-row"><span>${invoiceTitle}</span><span>#${inv.number}</span></div>
+    <div class="r-row"><span>${invoiceTitle}</span><span>#${invNumber}</span></div>
     <div class="r-row"><span>التاريخ</span><span>${dateStr}</span></div>
     <div class="r-row"><span>الكاشير</span><span>${escapeHtml(inv.cashier_name || '')}</span></div>
+    <div class="r-row"><span>نوع الطلب</span><span>${escapeHtml(inv.order_type || '')}</span></div>
     <div class="r-row"><span>الدفع</span><span>${escapeHtml(inv.pay_method_label)}</span></div>
     <div class="r-line"></div>
     ${customerHtml}
@@ -285,9 +363,9 @@ function buildReceiptHtml(inv, qrImgSrc) {
     ${itemsHtml}
     ${reservationBreakdownHtml}
     <div class="r-line"></div>
-    <div class="r-row"><span>قبل الضريبة</span><span>${Number(inv.subtotal).toFixed(2)}</span></div>
-    <div class="r-row"><span>ضريبة 15%</span><span>${Number(inv.vat).toFixed(2)}</span></div>
-    <div class="r-row" style="font-weight:700; font-size:13px; border-top:1px dashed #999; padding-top:6px;"><span>${inv.invoice_kind === 'reservation_final' ? 'المتبقي للدفع الآن' : 'الإجمالي'}</span><span>${Number(inv.total).toFixed(2)} ر.س</span></div>
+    <div class="r-row"><span>قبل الضريبة</span><span>${num(inv.subtotal)}</span></div>
+    <div class="r-row"><span>ضريبة 15%</span><span>${num(inv.vat)}</span></div>
+    <div class="r-row" style="font-weight:700; font-size:14px; border-top:2px solid #000; padding-top:6px;"><span>${inv.invoice_kind === 'reservation_final' ? 'المتبقي للدفع الآن' : 'الإجمالي'}</span><span>${num(inv.total)} ر.س</span></div>
     ${noteHtml}
     ${qrHtml}
     <div class="r-footer">شكراً لزيارتكم</div>`;
@@ -307,55 +385,47 @@ function showPosReceipt(inv, cashierName) {
 document.getElementById('posCloseReceiptBtn').onclick = () => document.getElementById('posReceiptOverlay').classList.remove('open');
 document.getElementById('posNewSaleBtn').onclick = () => document.getElementById('posReceiptOverlay').classList.remove('open');
 
+/** Kitchen/packing ticket: meant to be read at a glance across a counter, so every field is
+ * oversized on purpose (see buildPrintDocument's 'kitchen' variant for the base sizes this
+ * builds on) — big bold item/qty lines, a huge order number, and no prices anywhere. */
 function buildKitchenTicketHtml(inv) {
-  const dateStr = new Date(inv.issued_at).toLocaleString('ar-SA');
-  const itemsHtml = inv.lines.map((it) => `<div class="r-row" style="font-size:15px; font-weight:600;"><span>${escapeHtml(it.name)}</span><span>× ${it.qty}</span></div>`).join('');
+  const dateStr = printDateTime(inv.issued_at);
+  const itemsHtml = inv.lines.map((it) => `<div class="r-row r-item"><span>${escapeHtml(it.name)}</span><span>× ${printDigits(it.qty)}</span></div>`).join('');
   return `
     <h3>نسخة المطبخ / التغليف</h3>
-    <div class="r-row"><span>فاتورة</span><span>#${inv.number}</span></div>
-    <div class="r-row"><span>التاريخ</span><span>${dateStr}</span></div>
-    <div class="r-row"><span>نوع الطلب</span><span>${escapeHtml(inv.order_type || '')}</span></div>
-    <div class="r-row"><span>مصدر الطلب</span><span>${escapeHtml(inv.order_source || '')}</span></div>
+    <div style="text-align:center; font-size:34px; font-weight:700; margin:4px 0 8px 0; border:3px solid #000; border-radius:10px; padding:4px 0;">#${printDigits(inv.number)}</div>
+    <div style="text-align:center; font-size:19px; font-weight:700; margin-bottom:6px;">${escapeHtml(inv.order_type || '')}${inv.order_source ? ' — ' + escapeHtml(inv.order_source) : ''}</div>
+    <div class="r-row"><span>الوقت</span><span>${dateStr}</span></div>
     ${(inv.customer_name || inv.customer_phone || inv.customer_area) ? `
       <div class="r-line"></div>
       <div class="r-row"><span>العميل</span><span>${escapeHtml(inv.customer_name || '')}</span></div>
-      ${inv.customer_phone ? `<div class="r-row"><span>الجوال</span><span>${escapeHtml(inv.customer_phone)}</span></div>` : ''}
+      ${inv.customer_phone ? `<div class="r-row"><span>الجوال</span><span>${printDigits(escapeHtml(inv.customer_phone))}</span></div>` : ''}
       ${inv.customer_area ? `<div class="r-row"><span>المنطقة</span><span>${escapeHtml(inv.customer_area)}</span></div>` : ''}` : ''}
     <div class="r-line"></div>
     ${itemsHtml}
     <div class="r-line"></div>
-    ${inv.order_note ? `<div style="border:2px solid var(--stamp); border-radius:8px; padding:10px; margin-top:8px;">
-        <div style="font-weight:700; font-size:13px; margin-bottom:4px;">⚠ ملاحظة</div>
-        <div style="font-size:15px; font-weight:700;">${escapeHtml(inv.order_note)}</div>
+    ${inv.order_note ? `<div style="border:3px solid #000; border-radius:8px; padding:10px; margin-top:8px;">
+        <div style="font-weight:700; font-size:15px; margin-bottom:4px;">⚠ ملاحظة</div>
+        <div style="font-size:18px; font-weight:700;">${escapeHtml(inv.order_note)}</div>
       </div>` : '<div class="r-sub">لا توجد ملاحظات</div>'}`;
 }
 document.getElementById('posPrintKitchenBtn').onclick = () => {
   const raw = document.getElementById('posKitchenTicketContent').dataset.invoice;
   if (!raw) return;
-  openPrintWindow(buildKitchenTicketHtml(JSON.parse(raw)));
+  printOneCopy(buildKitchenTicketHtml(JSON.parse(raw)), 'kitchen', 'kitchen');
 };
 document.getElementById('posPrintBtn').onclick = () => {
   const raw = document.getElementById('posKitchenTicketContent').dataset.invoice;
   if (!raw) { window.print(); return; }
   const inv = JSON.parse(raw);
-  openPrintWindow(buildReceiptHtml(inv, qrCodeDataUrl(inv.qr_base64)));
+  printOneCopy(buildReceiptHtml(inv, qrCodeDataUrl(inv.qr_base64), true), 'customer');
 };
 
-/** Auto-opens both print windows right after a successful checkout. The windows
- * themselves must be opened synchronously inside the click handler (before the
- * checkout request) so browsers don't treat them as unsolicited popups — see the
- * checkout click handler below. */
-function printInvoiceAuto(inv, receiptWin, kitchenWin) {
-  if (receiptWin && !receiptWin.closed) {
-    receiptWin.document.open();
-    receiptWin.document.write(buildPrintDocument(buildReceiptHtml(inv, qrCodeDataUrl(inv.qr_base64))));
-    receiptWin.document.close();
-  }
-  if (kitchenWin && !kitchenWin.closed) {
-    kitchenWin.document.open();
-    kitchenWin.document.write(buildPrintDocument(buildKitchenTicketHtml(inv)));
-    kitchenWin.document.close();
-  }
+/** Prints both copies right after a successful checkout — the customer invoice first, then
+ * the kitchen ticket, each fully awaited before the next is sent (see printOneCopy). */
+async function printInvoiceAuto(inv, receiptWin, kitchenWin) {
+  await printOneCopy(buildReceiptHtml(inv, qrCodeDataUrl(inv.qr_base64), true), 'customer', undefined, receiptWin);
+  await printOneCopy(buildKitchenTicketHtml(inv), 'kitchen', 'kitchen', kitchenWin);
 }
 
 async function renderPosInvoices() {

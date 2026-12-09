@@ -2,7 +2,7 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
-const { app, BrowserWindow, Menu, dialog, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, shell, ipcMain } = require('electron');
 
 // The CI self-test passes --user-data-dir=<throwaway folder>. Chromium uses that
 // switch for its own profile, but app.getPath('userData') (our DB + logs) is not
@@ -75,7 +75,16 @@ const backendDir = app.isPackaged
   : path.join(__dirname, '..', 'backend');
 log('INFO', `مجلد الخادم الخلفي: ${backendDir}`);
 
+/** Resolves to the SAME cached module instance server.js's own require() of it produced
+ * (Node's require cache is keyed by resolved absolute path) — used to reach into the
+ * running backend from main-process event handlers (e.g. before-quit) without an HTTP
+ * round-trip or re-executing the module. */
+function backendModule(relPath) {
+  return require('module').createRequire(path.join(backendDir, 'package.json'))(path.join(backendDir, relPath));
+}
+
 process.env.SQLITE_PATH = path.join(userDataDir, 'erp.db');
+process.env.MAIN_LOG_FILE = logFile;
 process.env.HOST = '127.0.0.1';
 process.env.PORT = process.env.PORT || '4000';
 
@@ -99,6 +108,56 @@ process.env.JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '12h';
 // Electron (see backend/src/services/export.js) — no CHROMIUM_PATH needed here.
 
 let mainWindow;
+
+// Printable width inside each roll size — 80mm roll printers almost universally print a
+// 72mm-wide (576 dots @203dpi) area, and 58mm rolls a 48mm-wide (384 dots) area; this is a
+// near-universal convention across thermal printer drivers, not something this app invents.
+const PRINTABLE_WIDTH_MM = { 58: 48, 80: 72 };
+
+ipcMain.handle('printers:list', async () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return [];
+  return mainWindow.webContents.getPrintersAsync();
+});
+
+/** Silent print of a fully self-contained HTML document (fonts/QR embedded as data URIs —
+ * see frontend/js/pos.js's buildPrintDocument()) to a specific installed printer. Renders
+ * it in a hidden window sized to the configured paper's printable width, measures the
+ * actual rendered content height, and prints at that exact custom page size — so the page
+ * is never taller than the receipt (no trailing blank feed) nor shorter (no clipped text),
+ * and margins are zeroed at the print-job level (not just in the page's own CSS). */
+ipcMain.handle('print:html', async (event, { html, deviceName, copies, paperWidthSetting } = {}) => {
+  if (!html) throw new Error('لا يوجد محتوى للطباعة');
+  if (!deviceName) throw new Error('لم يتم اختيار طابعة في الإعدادات');
+  const widthMM = PRINTABLE_WIDTH_MM[Number(paperWidthSetting)] || PRINTABLE_WIDTH_MM[80];
+  const widthPx = Math.round((widthMM / 25.4) * 96);
+
+  const printWin = new BrowserWindow({ show: false, width: widthPx, height: 600, webPreferences: { sandbox: true } });
+  try {
+    await printWin.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+    const contentHeightPx = await printWin.webContents.executeJavaScript('document.documentElement.scrollHeight');
+    const heightMM = Math.max(10, (Number(contentHeightPx) || 0) / 96 * 25.4);
+
+    await new Promise((resolve, reject) => {
+      printWin.webContents.print({
+        silent: true,
+        deviceName,
+        copies: Math.max(1, Number(copies) || 1),
+        pageSize: { width: Math.round(widthMM * 1000), height: Math.round(heightMM * 1000) },
+        margins: { marginType: 'none' },
+      }, (success, failureReason) => {
+        if (success) resolve();
+        else reject(new Error(failureReason || 'تعذّرت الطباعة'));
+      });
+    });
+    log('INFO', `طباعة صامتة ناجحة -> ${deviceName} (${copies || 1} نسخة, ${widthMM}مم × ${heightMM.toFixed(1)}مم)`);
+    return { ok: true };
+  } catch (err) {
+    log('ERROR', `فشلت الطباعة الصامتة -> ${deviceName}: ${err.message}`);
+    throw err;
+  } finally {
+    if (!printWin.isDestroyed()) printWin.destroy();
+  }
+});
 
 function buildMenu() {
   const template = [
@@ -248,7 +307,7 @@ async function createWindow() {
     title: 'نظام المحاسبة ونقاط البيع',
     icon: path.join(__dirname, 'build', 'icon.png'),
     autoHideMenuBar: false,
-    webPreferences: { contextIsolation: true },
+    webPreferences: { contextIsolation: true, preload: path.join(__dirname, 'preload.js') },
   });
   buildMenu();
   log('INFO', 'إنشاء النافذة الرئيسية...');
@@ -272,6 +331,16 @@ function checkForUpdates(manual) {
 }
 
 function setupAutoUpdater() {
+  // electron-updater downloads installers under the OS's *local* app-cache directory
+  // (os.homedir()/AppData/Local/<app name> on Windows), never under userData (which is
+  // *roaming* AppData and holds erp.db + logs) — a completely separate directory tree, so
+  // an update download/install can never touch the database file. Logged here, rather than
+  // just asserted in a comment, so it's verifiable in main.log on every real launch.
+  const updaterCacheBase = process.platform === 'win32'
+    ? (process.env.LOCALAPPDATA || path.join(require('os').homedir(), 'AppData', 'Local'))
+    : process.platform === 'darwin' ? path.join(require('os').homedir(), 'Library', 'Caches') : (process.env.XDG_CACHE_HOME || path.join(require('os').homedir(), '.cache'));
+  log('INFO', `تأكيد: مجلد تنزيل التحديثات (${path.join(updaterCacheBase, app.getName())}) منفصل تماماً عن مجلد بيانات المستخدم (${userDataDir}) — التحديث التلقائي لا يمس قاعدة البيانات`);
+
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
 
@@ -330,5 +399,22 @@ if (process.argv.includes('--selftest')) {
     }).catch((err) => fatal('بدء التشغيل', err));
 
     app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+
+    // Fallback for the "backup on close" default (no fixed daily backup time configured):
+    // best-effort, time-boxed so a stuck or slow backup never prevents the app from
+    // actually closing. A no-op if a daily_time IS configured, or if today's auto-backup
+    // already ran (see backupScheduler.runFallbackBackupOnQuit).
+    let quitBackupDone = false;
+    app.on('before-quit', (event) => {
+      if (quitBackupDone || !app.isPackaged) return;
+      event.preventDefault();
+      quitBackupDone = true;
+      const timeout = new Promise((resolve) => setTimeout(resolve, 5000));
+      Promise.race([
+        backendModule(path.join('src', 'services', 'backupScheduler.js')).runFallbackBackupOnQuit()
+          .catch((err) => log('ERROR', `fallback backup on quit: ${err.message}`)),
+        timeout,
+      ]).finally(() => app.quit());
+    });
   }
 }

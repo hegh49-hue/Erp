@@ -470,7 +470,7 @@ async function printResInvoice(invoiceId, pageSize) {
   if (!invoiceId) return;
   const inv = await Api.get(`/pos/invoices/${invoiceId}`);
   const qrImgSrc = qrCodeDataUrl(inv.qr_base64);
-  openPrintWindow(buildReceiptHtml(inv, qrImgSrc), pageSize);
+  openPrintWindow(buildReceiptHtml(inv, qrImgSrc, true), pageSize);
 }
 
 function printResVoucher(pageSize) {

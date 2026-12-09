@@ -22,6 +22,7 @@ const exportRoutes = require('./routes/export');
 const branchOrdersRoutes = require('./routes/branchOrders');
 const productionRoutes = require('./routes/production');
 const reservationsRoutes = require('./routes/reservations');
+const backupRoutes = require('./routes/backup');
 
 const app = express();
 app.use(cors({ origin: process.env.CORS_ORIGIN || true, credentials: true }));
@@ -47,6 +48,7 @@ app.use('/api/export', requireAuth, exportRoutes);
 app.use('/api/branch-orders', requireAuth, branchOrdersRoutes);
 app.use('/api/production-orders', requireAuth, productionRoutes);
 app.use('/api/reservations', requireAuth, reservationsRoutes);
+app.use('/api/backup', requireAuth, requireRole('admin'), backupRoutes);
 
 const frontendDir = path.join(__dirname, '..', '..', 'frontend');
 app.use(express.static(frontendDir));
@@ -68,6 +70,8 @@ const readyPromise = new Promise((resolve) => { resolveReady = resolve; });
 const server = app.listen(port, host, () => {
   console.log(`ERP API listening on ${host}:${port}`);
   require('./services/scheduler').start();
+  require('./services/backup').recordPendingRestoreAudit().catch((err) => console.error('recordPendingRestoreAudit error:', err));
+  require('./services/backupScheduler').start();
   resolveReady({ port, host });
 });
 

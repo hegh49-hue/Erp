@@ -6,7 +6,10 @@
 <title>هشامكو — نظام إدارة الأعمال المتكامل</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800;900&family=IBM+Plex+Mono:wght@500;600;700&display=swap" rel="stylesheet">
-<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<!-- Vendored locally (not loaded from a CDN) so ZATCA QR codes still render on a till PC
+     with no internet access — same requirement the embedded print font was fixed for.
+     Source: qrcodejs 1.0.0 (MIT, davidshimjs) — see js/vendor-qrcode.LICENSE.txt. -->
+<script src="js/vendor-qrcode.min.js"></script>
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -100,6 +103,7 @@
   <!-- HOME -->
   <div class="view active" id="view-home">
     <div class="panel-header"><h2>لوحة التطبيقات</h2></div>
+    <div id="homeBackupAlert" class="msg err" style="display:none; margin-bottom:16px;"></div>
     <div class="app-grid">
       <div class="app-card" data-open-app="accounting">
         <div class="app-icon" style="background:var(--blue-soft); color:var(--blue);">📊</div>
@@ -836,8 +840,88 @@
         <tbody id="channelsBody"></tbody>
       </table>
     </div>
+
+    <div class="form-card" style="max-width:640px;">
+      <label style="display:block; font-size:13px; font-weight:800; margin-bottom:4px;">النسخ الاحتياطي والاستعادة</label>
+      <div style="font-size:12px; color:var(--muted); margin-bottom:14px; line-height:1.7;">نسخ قاعدة بيانات البرنامج يدوياً أو تلقائياً، واستعادة نسخة سابقة عند الحاجة. متاح فقط في نسخة سطح المكتب.</div>
+
+      <div id="backupStatusBox" style="margin-bottom:14px;"></div>
+
+      <div class="field-row" style="align-items:flex-end;">
+        <button class="btn btn-blue" id="backupExportBtn">تصدير نسخة احتياطية</button>
+        <button class="btn btn-outline" id="backupRestoreBtn" style="color:var(--stamp);">استعادة نسخة احتياطية</button>
+      </div>
+      <div id="backupActionMsg" class="msg" style="display:none;"></div>
+
+      <div class="field-row" style="margin-top:18px;">
+        <div class="field" style="flex:2;">
+          <label>مجلد النسخ الاحتياطي التلقائي</label>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <input id="backupDirDisplay" readonly style="flex:1;">
+            <button class="btn btn-outline btn-sm" id="backupChooseFolderBtn" style="white-space:nowrap;">اختيار مجلد</button>
+          </div>
+          <div style="font-size:11px; color:var(--muted); margin-top:4px;">يُفضَّل اختيار قرص آخر أو فلاش خارجي.</div>
+        </div>
+      </div>
+      <div class="field-row">
+        <div class="field"><label>وقت النسخ اليومي (اختياري)</label><input type="time" id="backupDailyTime"></div>
+        <div class="field"><label>عدد النسخ المحتفظ بها</label><input type="number" id="backupRetentionCount" min="1" step="1"></div>
+      </div>
+      <div style="font-size:11px; color:var(--muted); margin:-6px 0 10px 0;">إن تُرك وقت النسخ فارغاً، تُؤخذ نسخة تلقائية عند أول فتح للبرنامج كل يوم، أو عند إغلاقه إن لم تُؤخذ نسخة بعد في نفس اليوم.</div>
+      <button class="btn btn-outline" id="backupSettingsSaveBtn">حفظ إعدادات النسخ التلقائي</button>
+      <div id="backupSettingsMsg" class="msg" style="display:none;"></div>
+
+      <label style="display:block; font-size:12px; font-weight:800; margin:18px 0 8px 0;">سجل النسخ والاستعادة</label>
+      <table>
+        <thead><tr><th>التاريخ</th><th>النوع</th><th>الحالة</th><th>بواسطة</th><th>الملف</th></tr></thead>
+        <tbody id="backupLogBody"></tbody>
+      </table>
+    </div>
+
+    <div class="form-card" style="max-width:640px;">
+      <label style="display:block; font-size:13px; font-weight:800; margin-bottom:4px;">الطابعات</label>
+      <div style="font-size:12px; color:var(--muted); margin-bottom:14px; line-height:1.7;">اختر طابعة فاتورة العميل وطابعة تذكرة المطبخ (يجوز اختيار نفس الطابعة للاثنتين) — تُطبع الفاتورة والتذكرة صامتةً وتلقائياً عند كل عملية بيع. متاح فقط في نسخة سطح المكتب.</div>
+      <div id="printerStatusBox" style="margin-bottom:10px;"></div>
+
+      <div class="field-row" style="align-items:flex-end;">
+        <div class="field" style="flex:2;"><label>طابعة الكاشير (فاتورة العميل)</label><select id="printerCustomerSelect"></select></div>
+        <button class="btn btn-outline btn-sm" id="printerCustomerTestBtn">طباعة تجريبية</button>
+      </div>
+      <div class="field-row" style="align-items:flex-end;">
+        <div class="field" style="flex:2;"><label>طابعة المطبخ (تذكرة المطبخ)</label><select id="printerKitchenSelect"></select></div>
+        <button class="btn btn-outline btn-sm" id="printerKitchenTestBtn">طباعة تجريبية</button>
+      </div>
+      <button class="btn btn-outline btn-sm" id="printerRefreshBtn" style="margin-top:4px;">تحديث قائمة الطابعات</button>
+
+      <div class="field-row" style="margin-top:14px;">
+        <div class="field"><label>عدد نسخ فاتورة العميل</label><input type="number" id="printerCustomerCopies" min="1" step="1"></div>
+        <div class="field"><label>عرض الورق</label>
+          <select id="printerPaperWidth"><option value="80">80 ملم</option><option value="58">58 ملم</option></select>
+        </div>
+        <div class="field"><label>أرقام الفاتورة</label>
+          <select id="printerDigitStyle"><option value="latin">لاتينية (0-9)</option><option value="arabic">عربية هندية (٠-٩)</option></select>
+        </div>
+      </div>
+      <button class="btn btn-blue" id="printerSettingsSaveBtn">حفظ إعدادات الطابعات</button>
+      <div id="printerSettingsMsg" class="msg" style="display:none;"></div>
+    </div>
   </div>
 </main>
+
+<!-- BACKUP RESTORE CONFIRMATION MODAL -->
+<div class="modal-overlay" id="backupRestoreOverlay">
+  <div class="modal-box">
+    <div class="modal-close-bar"><button id="backupRestoreCloseBtn">✕</button></div>
+    <div style="padding:4px 4px 20px 4px;">
+      <h3 style="margin:0 0 12px 0;">استعادة نسخة احتياطية</h3>
+      <div id="backupRestoreInfo"></div>
+      <div class="msg err" style="display:block; margin:12px 0;">⚠ تحذير: الاستعادة ستستبدل <b>كل</b> بيانات البرنامج الحالية بمحتوى هذا الملف، ولا يمكن التراجع عن ذلك. سيتم أخذ نسخة أمان من البيانات الحالية تلقائياً قبل الاستبدال.</div>
+      <div class="field"><label>كلمة مرور المدير للتأكيد</label><input type="password" id="backupRestorePassword"></div>
+      <button class="btn btn-blue" id="backupRestoreConfirmBtn" style="width:100%; margin-top:10px;">تأكيد الاستعادة وإعادة التشغيل</button>
+      <div id="backupRestoreMsg" class="msg" style="display:none;"></div>
+    </div>
+  </div>
+</div>
 
 <!-- POS RECEIPT MODAL -->
 <div class="modal-overlay" id="posReceiptOverlay">
@@ -863,6 +947,7 @@
 
 </div><!-- /appShell -->
 
+<script src="js/printFonts.js"></script>
 <script src="js/api.js"></script>
 <script src="js/export.js"></script>
 <script src="js/accounting.js"></script>

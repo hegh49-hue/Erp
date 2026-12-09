@@ -157,7 +157,21 @@ function openApp(appKey) {
     openBranchesSub(!allowedBranchTabs || allowedBranchTabs.includes(currentTab) ? currentTab : defaultTab);
   } else if (appKey === 'settings') {
     renderSettings();
+  } else if (appKey === 'home') {
+    checkBackupAlert();
   }
+}
+
+async function checkBackupAlert() {
+  const banner = document.getElementById('homeBackupAlert');
+  if (currentUser.role !== 'admin') { banner.style.display = 'none'; return; }
+  try {
+    const status = await Api.get('/backup/status');
+    if (!status.isStale) { banner.style.display = 'none'; return; }
+    const lastStr = status.lastBackupAt ? `آخر نسخة كانت قبل ${status.daysSinceLastBackup.toFixed(0)} يوم` : 'لم تُؤخذ أي نسخة احتياطية بعد';
+    banner.textContent = `⚠ تنبيه: ${lastStr} — يُرجى أخذ نسخة احتياطية من الإعدادات.`;
+    banner.style.display = 'block';
+  } catch { banner.style.display = 'none'; }
 }
 document.querySelectorAll('#appNav button').forEach((btn) => btn.addEventListener('click', () => openApp(btn.dataset.app)));
 document.querySelectorAll('.app-card').forEach((card) => card.addEventListener('click', () => openApp(card.dataset.openApp)));
