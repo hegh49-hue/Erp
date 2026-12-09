@@ -50,7 +50,174 @@ async function renderSettings() {
   renderLogoPreview();
   document.getElementById('secEmail').value = currentUser?.email || '';
   renderChannelsTable();
+  renderBackupSection();
+  renderPrinterSection();
 }
+
+// ---------- Printers ----------
+async function renderPrinterSection() {
+  const box = document.getElementById('printerStatusBox');
+  document.getElementById('printerCustomerCopies').value = companyCache?.printer_customer_copies ?? 1;
+  document.getElementById('printerPaperWidth').value = companyCache?.printer_paper_width_mm || '80';
+  document.getElementById('printerDigitStyle').value = companyCache?.printer_use_arabic_indic_digits ? 'arabic' : 'latin';
+
+  if (!window.electronPrint) {
+    box.innerHTML = '<div class="msg err" style="display:block;">هذه الميزة متاحة فقط داخل تطبيق سطح المكتب</div>';
+    ['printerCustomerSelect', 'printerKitchenSelect', 'printerCustomerTestBtn', 'printerKitchenTestBtn', 'printerRefreshBtn'].forEach((id) => { document.getElementById(id).disabled = true; });
+    return;
+  }
+  box.innerHTML = '';
+  const printers = await window.electronPrint.listPrinters().catch(() => []);
+  const options = '<option value="">—</option>' + printers.map((p) => `<option value="${escapeHtml(p.name)}">${escapeHtml(p.displayName || p.name)}</option>`).join('');
+  if (printers.length === 0) box.innerHTML = '<div class="msg err" style="display:block;">لم يتم العثور على أي طابعة مثبّتة على هذا الجهاز</div>';
+  document.getElementById('printerCustomerSelect').innerHTML = options;
+  document.getElementById('printerKitchenSelect').innerHTML = options;
+  document.getElementById('printerCustomerSelect').value = companyCache?.printer_customer_name || '';
+  document.getElementById('printerKitchenSelect').value = companyCache?.printer_kitchen_name || '';
+}
+
+function printerTestPageHtml() {
+  return `<h3>${escapeHtml(companyCache?.name || 'منشأتي')}</h3>
+    <div class="r-sub">صفحة طباعة تجريبية</div>
+    <div class="r-line"></div>
+    <div class="r-row r-item"><span>اختبار الخط العريض</span><span>Test 0-9</span></div>
+    <div class="r-row"><span>التاريخ والوقت</span><span>${printDateTime(new Date())}</span></div>
+    <div class="r-line"></div>
+    <div class="r-footer">إذا وصلت هذه الصفحة واضحة ومقصوصة بشكل صحيح، فالإعداد سليم</div>`;
+}
+async function testPrintTo(selectId) {
+  const deviceName = document.getElementById(selectId).value;
+  if (!deviceName) { alert('اختر طابعة أولاً'); return; }
+  try {
+    await window.electronPrint.printHtml({
+      html: buildPrintDocument(printerTestPageHtml()),
+      deviceName,
+      copies: 1,
+      paperWidthSetting: document.getElementById('printerPaperWidth').value,
+    });
+  } catch (err) { alert(`تعذّرت الطباعة التجريبية: ${err.message}`); }
+}
+document.getElementById('printerCustomerTestBtn').onclick = () => testPrintTo('printerCustomerSelect');
+document.getElementById('printerKitchenTestBtn').onclick = () => testPrintTo('printerKitchenSelect');
+document.getElementById('printerRefreshBtn').onclick = () => renderPrinterSection();
+
+document.getElementById('printerSettingsSaveBtn').onclick = async () => {
+  const msg = document.getElementById('printerSettingsMsg');
+  try {
+    companyCache = await Api.put('/settings/printers', {
+      printerCustomerName: document.getElementById('printerCustomerSelect')?.value || null,
+      printerKitchenName: document.getElementById('printerKitchenSelect')?.value || null,
+      printerCustomerCopies: parseInt(document.getElementById('printerCustomerCopies').value, 10) || 1,
+      printerPaperWidthMm: document.getElementById('printerPaperWidth').value,
+      printerUseArabicIndicDigits: document.getElementById('printerDigitStyle').value === 'arabic',
+    });
+    msg.className = 'msg ok'; msg.textContent = '✓ تم الحفظ'; msg.style.display = 'block';
+    setTimeout(() => { msg.style.display = 'none'; }, 2000);
+  } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block'; }
+};
+
+// ---------- Backup / Restore ----------
+const BACKUP_ACTION_LABELS = { export: 'تصدير يدوي', auto: 'تلقائي', pre_restore: 'أمان قبل الاستعادة', restore: 'استعادة' };
+function backupStatusBoxHtml(status) {
+  const lastStr = status.lastBackupAt ? new Date(status.lastBackupAt).toLocaleString('ar-SA') : 'لا توجد نسخة سابقة';
+  const cls = status.isStale ? 'msg err' : 'msg ok';
+  const daysStr = status.daysSinceLastBackup != null ? ` (منذ ${status.daysSinceLastBackup.toFixed(1)} يوم)` : '';
+  return `<div class="${cls}" style="display:block;">آخر نسخة احتياطية: ${lastStr}${daysStr}${status.isStale ? ' — يُنصح بأخذ نسخة الآن' : ''}</div>`;
+}
+async function renderBackupSection() {
+  let status;
+  try { status = await Api.get('/backup/status'); } catch (err) { document.getElementById('backupStatusBox').innerHTML = `<div class="msg err" style="display:block;">${escapeHtml(err.message)}</div>`; return; }
+  document.getElementById('backupStatusBox').innerHTML = backupStatusBoxHtml(status);
+  document.getElementById('backupDirDisplay').value = status.settings.backupDir + (status.settings.usingDefaultDir ? ' (افتراضي محلي)' : '');
+  document.getElementById('backupDailyTime').value = status.settings.backupDailyTime || '';
+  document.getElementById('backupRetentionCount').value = status.settings.backupRetentionCount;
+
+  const log = await Api.get('/backup/log').catch(() => []);
+  const body = document.getElementById('backupLogBody');
+  body.innerHTML = log.length === 0 ? '<tr><td colspan="5" class="empty-note">لا يوجد سجل بعد</td></tr>' : log.map((r) => `
+    <tr>
+      <td>${new Date(r.happened_at).toLocaleString('ar-SA')}</td>
+      <td>${BACKUP_ACTION_LABELS[r.action] || r.action}</td>
+      <td>${r.status === 'success' ? '✓ ناجحة' : `✗ فشلت${r.error_message ? ': ' + escapeHtml(r.error_message) : ''}`}</td>
+      <td>${escapeHtml(r.created_by_name || '-')}</td>
+      <td class="mono" style="font-size:10.5px;">${escapeHtml(r.file_path || '-')}</td>
+    </tr>`).join('');
+}
+
+document.getElementById('backupExportBtn').onclick = async () => {
+  const msg = document.getElementById('backupActionMsg');
+  msg.className = 'msg'; msg.textContent = 'جارٍ إنشاء النسخة الاحتياطية...'; msg.style.display = 'block';
+  try {
+    const result = await Api.post('/backup/export', {});
+    if (result.cancelled) { msg.style.display = 'none'; return; }
+    msg.className = 'msg ok'; msg.textContent = `✓ تم الحفظ في: ${result.path}`;
+    renderBackupSection();
+  } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; }
+};
+
+document.getElementById('backupChooseFolderBtn').onclick = async () => {
+  try {
+    const result = await Api.post('/backup/choose-folder', {});
+    if (result.cancelled) return;
+    document.getElementById('backupDirDisplay').value = result.path;
+  } catch (err) { alert(err.message); }
+};
+
+document.getElementById('backupSettingsSaveBtn').onclick = async () => {
+  const msg = document.getElementById('backupSettingsMsg');
+  const dirValue = document.getElementById('backupDirDisplay').value.replace(/\s*\(افتراضي محلي\)$/, '').trim();
+  try {
+    await Api.put('/settings/backup', {
+      backupDir: dirValue || null,
+      backupDailyTime: document.getElementById('backupDailyTime').value || null,
+      backupRetentionCount: parseInt(document.getElementById('backupRetentionCount').value, 10) || 14,
+    });
+    msg.className = 'msg ok'; msg.textContent = '✓ تم الحفظ'; msg.style.display = 'block';
+    setTimeout(() => { msg.style.display = 'none'; }, 2000);
+    renderBackupSection();
+  } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block'; }
+};
+
+let backupRestoreCandidate = null;
+document.getElementById('backupRestoreBtn').onclick = async () => {
+  const msg = document.getElementById('backupActionMsg');
+  msg.className = 'msg'; msg.textContent = 'اختر ملف النسخة الاحتياطية...'; msg.style.display = 'block';
+  try {
+    const result = await Api.post('/backup/restore/validate', {});
+    msg.style.display = 'none';
+    if (result.cancelled) return;
+    if (!result.ok) { alert(`تعذّرت استعادة هذا الملف:\n${result.reason}`); return; }
+    backupRestoreCandidate = result.path;
+    document.getElementById('backupRestoreInfo').innerHTML = `
+      <div class="field-row"><b>الملف:</b> <span class="mono" style="font-size:11.5px;">${escapeHtml(result.path)}</span></div>
+      <div style="font-size:12px; color:var(--muted); margin-top:6px;">عدد الترحيلات المطبّقة في هذه النسخة: ${result.appliedCount}${result.missingCount > 0 ? ` (سيتم تطبيق ${result.missingCount} ترحيل إضافي تلقائياً بعد الاستعادة)` : ''}</div>`;
+    document.getElementById('backupRestorePassword').value = '';
+    document.getElementById('backupRestoreMsg').style.display = 'none';
+    document.getElementById('backupRestoreOverlay').classList.add('open');
+  } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; }
+};
+document.getElementById('backupRestoreCloseBtn').onclick = () => document.getElementById('backupRestoreOverlay').classList.remove('open');
+
+document.getElementById('backupRestoreConfirmBtn').onclick = async () => {
+  const password = document.getElementById('backupRestorePassword').value;
+  const msg = document.getElementById('backupRestoreMsg');
+  if (!password) { msg.className = 'msg err'; msg.textContent = 'كلمة مرور المدير مطلوبة'; msg.style.display = 'block'; return; }
+  if (!confirm('هل أنت متأكد؟ سيتم استبدال كل البيانات الحالية ولا يمكن التراجع.')) return;
+  msg.className = 'msg'; msg.textContent = 'جارٍ الاستعادة — سيُعاد تشغيل البرنامج تلقائياً...'; msg.style.display = 'block';
+  try {
+    await Api.post('/backup/restore/confirm', { path: backupRestoreCandidate, adminPassword: password });
+    // A successful restore makes the backend process exit (to relaunch) before it can send
+    // a response — reaching here (instead of the catch below) just means it hadn't yet.
+  } catch (err) {
+    // On success, app.exit() kills the process (to relaunch) before any HTTP response is
+    // sent — the browser sees that as a raw network failure (TypeError), not a server error
+    // response, which is exactly the expected outcome here. Only show a message for an
+    // actual server-returned error (wrong password, invalid file, etc).
+    if (!(err instanceof TypeError)) {
+      msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block';
+    }
+  }
+};
 document.getElementById('saveCompanyBtn').onclick = async () => {
   const body = {
     name: document.getElementById('setCompanyName').value.trim(),
