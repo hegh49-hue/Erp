@@ -65,16 +65,16 @@ router.get('/items', asyncHandler(async (req, res) => {
 }));
 
 router.post('/items', adminOnly, asyncHandler(async (req, res) => {
-  const { sku, name, category, nature, itemType, unit, price, taxable, isSellable, isStockTracked, reorderPoint } = req.body;
+  const { sku, name, category, nature, itemType, unit, price, taxable, isSellable, isStockTracked, reorderPoint, isBorrowable, borrowDepositAmount } = req.body;
   if (!name) throw new ApiError(400, 'اسم الصنف مطلوب');
   const finalNature = nature === 'service' ? 'service' : 'goods';
   const finalStockTracked = finalNature === 'service' ? false : (isStockTracked !== false);
   try {
     const { rows } = await pool.query(
-      `INSERT INTO items (sku, name, category, nature, item_type, unit, price, taxable, is_sellable, is_stock_tracked, reorder_point)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+      `INSERT INTO items (sku, name, category, nature, item_type, unit, price, taxable, is_sellable, is_stock_tracked, reorder_point, is_borrowable, borrow_deposit_amount)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
       [sku || null, name, category || 'عام', finalNature, itemType || 'finished', unit || 'قطعة', Number(price) || 0,
-        taxable !== false, isSellable !== false, finalStockTracked, Number(reorderPoint) || 0]
+        taxable !== false, isSellable !== false, finalStockTracked, Number(reorderPoint) || 0, !!isBorrowable, Number(borrowDepositAmount) || 0]
     );
     res.status(201).json(rows[0]);
   } catch (err) {

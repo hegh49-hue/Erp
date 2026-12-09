@@ -21,6 +21,7 @@ const purchaseRequestsRoutes = require('./routes/purchaseRequests');
 const exportRoutes = require('./routes/export');
 const branchOrdersRoutes = require('./routes/branchOrders');
 const productionRoutes = require('./routes/production');
+const reservationsRoutes = require('./routes/reservations');
 
 const app = express();
 app.use(cors({ origin: process.env.CORS_ORIGIN || true, credentials: true }));
@@ -45,6 +46,7 @@ app.use('/api/purchase-requests', requireAuth, purchaseRequestsRoutes);
 app.use('/api/export', requireAuth, exportRoutes);
 app.use('/api/branch-orders', requireAuth, branchOrdersRoutes);
 app.use('/api/production-orders', requireAuth, productionRoutes);
+app.use('/api/reservations', requireAuth, reservationsRoutes);
 
 const frontendDir = path.join(__dirname, '..', '..', 'frontend');
 app.use(express.static(frontendDir));

@@ -84,6 +84,7 @@
   <button data-possub="shifts">شفتات الكاشير</button>
   <button data-possub="disbursements">طلبات الصرف النقدي</button>
   <button data-possub="purchase-requests">طلبات الشراء</button>
+  <button data-possub="reservations">حجوزات العملاء</button>
   <button data-possub="reports">التقارير</button>
   <button data-possub="settings">الإعدادات</button>
 </div>
@@ -309,6 +310,13 @@
           <div class="field"><label>سعر البيع (شامل الضريبة)</label><input id="itPrice" type="number" step="0.01" placeholder="0.00"></div>
           <div class="field"><label>خاضع للضريبة؟</label><select id="itTaxable"><option value="yes">نعم — 15%</option><option value="no">لا</option></select></div>
           <div class="field"><label>يُباع في نقاط البيع؟</label><select id="itSellable"><option value="yes">نعم</option><option value="no">لا (مادة خام)</option></select></div>
+        </div>
+        <div class="field-row" style="align-items:center;">
+          <div class="field" style="flex:0 0 auto; display:flex; align-items:center; gap:8px; margin-bottom:0;">
+            <input type="checkbox" id="itBorrowable" style="width:auto;">
+            <label style="margin-bottom:0;">صنف قابل للإعارة (صواني/طاولات/معدات تُسترد بتأمين)</label>
+          </div>
+          <div class="field"><label>قيمة التأمين الافتراضية لكل وحدة</label><input id="itBorrowDeposit" type="number" step="0.01" value="0"></div>
         </div>
         <button class="btn btn-blue" id="addItemBtn">إضافة صنف</button>
       </div>
@@ -619,6 +627,91 @@
       <div id="prList"></div>
     </div>
 
+    <div class="possub" id="pos-reservations" style="display:none; padding:22px 26px;">
+      <div class="panel-header"><h2>حجوزات العملاء</h2></div>
+      <div class="subtabs">
+        <button class="subtab-btn active" data-ressub="dashboard">اليوم والتنبيهات</button>
+        <button class="subtab-btn" data-ressub="list">كل الحجوزات</button>
+        <button class="subtab-btn" data-ressub="loans">التأمينات القائمة</button>
+        <button class="subtab-btn" data-ressub="reports">التقارير</button>
+        <button class="subtab-btn" data-ressub="settings">إعدادات الإلغاء</button>
+      </div>
+
+      <!-- Dashboard -->
+      <div class="res-subview" id="res-dashboard">
+        <div id="resAlertsWrap"></div>
+        <h3 style="font-size:14px; margin:16px 0 8px 0;">تنبيه: حجوزات غير مدفوعة بالكامل يقترب موعدها</h3>
+        <div id="resUnpaidAlertsWrap"></div>
+        <h3 style="font-size:14px; margin:16px 0 8px 0;">حجوزات اليوم</h3>
+        <div id="resTodayWrap"></div>
+        <h3 style="font-size:14px; margin:16px 0 8px 0;">حجوزات الغد</h3>
+        <div id="resTomorrowWrap"></div>
+        <h3 style="font-size:14px; margin:16px 0 8px 0;">حجوزات هذا الأسبوع</h3>
+        <div id="resWeekWrap"></div>
+      </div>
+
+      <!-- List + create/edit + detail -->
+      <div class="res-subview" id="res-list" style="display:none;">
+        <div id="resListWrap">
+          <div class="field-row" style="align-items:flex-end;">
+            <div class="field"><label>التاريخ (تسليم/استلام)</label><input type="date" id="resFilterDate"></div>
+            <div class="field"><label>الحالة</label>
+              <select id="resFilterStatus">
+                <option value="">الكل</option>
+                <option value="new">حجز جديد</option><option value="confirmed">مؤكد</option>
+                <option value="preparing">قيد التجهيز</option><option value="ready">جاهز</option>
+                <option value="delivered">مسلّم</option><option value="cancelled">ملغى</option>
+              </select>
+            </div>
+            <button class="btn btn-outline" id="resFilterBtn">تصفية</button>
+            <button class="btn btn-blue" id="resNewBtn">+ حجز جديد</button>
+          </div>
+          <div id="resTableWrap" style="margin-top:14px;"></div>
+        </div>
+        <div id="resFormWrap" style="display:none;"></div>
+        <div id="resDetailWrap" style="display:none;"></div>
+      </div>
+
+      <!-- Outstanding loans -->
+      <div class="res-subview" id="res-loans" style="display:none;">
+        <div id="resLoansExport" style="margin-bottom:10px;"></div>
+        <div id="resLoansWrap"></div>
+      </div>
+
+      <!-- Reports -->
+      <div class="res-subview" id="res-reports" style="display:none;">
+        <div class="form-card">
+          <div class="field-row" style="align-items:flex-end;">
+            <div class="field"><label>التاريخ</label><input type="date" id="resRepDate"></div>
+            <button class="btn btn-outline" id="resRepLoadBtn">تحميل التقارير</button>
+          </div>
+        </div>
+        <h3 style="font-size:14px; margin:16px 0 8px 0;">الحجوزات حسب التاريخ والحالة</h3>
+        <div id="resRepListExport" style="margin-bottom:8px;"></div>
+        <div id="resRepListWrap"></div>
+        <h3 style="font-size:14px; margin:16px 0 8px 0;">الدفعات المقدمة المستحقة التسليم</h3>
+        <div id="resRepDepositsExport" style="margin-bottom:8px;"></div>
+        <div id="resRepDepositsWrap"></div>
+      </div>
+
+      <!-- Cancellation settings -->
+      <div class="res-subview" id="res-settings" style="display:none;">
+        <div class="form-card">
+          <div class="field"><label>سياسة الإلغاء الافتراضية</label>
+            <select id="resPolicySelect">
+              <option value="full_refund">استرداد كامل</option>
+              <option value="partial_refund">استرداد جزئي</option>
+              <option value="forfeit">مصادرة العربون بالكامل</option>
+            </select>
+          </div>
+          <div class="field"><label>نسبة مصادرة العربون عند الاسترداد الجزئي (%)</label><input type="number" id="resForfeitPercent" min="0" max="100"></div>
+          <div class="field"><label>تنبيه قبل موعد التسليم بعدد ساعات (لحجز غير مدفوع بالكامل)</label><input type="number" id="resAlertHours" min="1"></div>
+          <button class="btn btn-blue" id="resSettingsSaveBtn">حفظ الإعدادات</button>
+          <div id="resSettingsMsg" class="msg" style="display:none;"></div>
+        </div>
+      </div>
+    </div>
+
     <div class="possub" id="pos-settings" style="display:none; padding:22px 26px;">
       <div class="panel-header"><h2>إعدادات نقاط البيع</h2></div>
       <div class="subtabs">
@@ -781,6 +874,7 @@
 <script src="js/purchaseRequests.js"></script>
 <script src="js/posSettings.js"></script>
 <script src="js/branches.js"></script>
+<script src="js/reservations.js"></script>
 <script src="js/main.js"></script>
 </body>
 </html>

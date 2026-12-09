@@ -25,7 +25,7 @@ const ROLE_APPS = {
 };
 const ROLE_POS_SUBTABS = {
   admin: null, // null = all
-  cashier: ['sell', 'invoices', 'returns', 'shifts', 'disbursements', 'purchase-requests', 'settings'],
+  cashier: ['sell', 'invoices', 'returns', 'shifts', 'disbursements', 'purchase-requests', 'reservations', 'settings'],
   accountant: ['disbursements'],
 };
 const ROLE_BRANCH_SUBTABS = {
@@ -215,6 +215,7 @@ function openPosSub(subKey) {
   if (subKey === 'shifts') initPosShifts();
   if (subKey === 'disbursements') initPosDisbursements();
   if (subKey === 'purchase-requests') initPosPurchaseRequests();
+  if (subKey === 'reservations') initReservations();
   if (subKey === 'reports') renderPosReports();
   if (subKey === 'settings') initPosSettings();
 }

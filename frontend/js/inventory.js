@@ -53,10 +53,13 @@ document.getElementById('addItemBtn').onclick = async () => {
   const price = parseFloat(document.getElementById('itPrice').value) || 0;
   const taxable = document.getElementById('itTaxable').value === 'yes';
   const isSellable = document.getElementById('itSellable').value === 'yes';
+  const isBorrowable = document.getElementById('itBorrowable').checked;
+  const borrowDepositAmount = parseFloat(document.getElementById('itBorrowDeposit').value) || 0;
   if (!name) { alert('يرجى إدخال اسم الصنف'); return; }
   try {
-    await Api.post('/inventory/items', { name, nature, category, itemType, unit, price, taxable, isSellable, isStockTracked: nature !== 'service' });
+    await Api.post('/inventory/items', { name, nature, category, itemType, unit, price, taxable, isSellable, isStockTracked: nature !== 'service', isBorrowable, borrowDepositAmount });
     document.getElementById('itName').value = ''; document.getElementById('itPrice').value = ''; document.getElementById('itCategory').value = '';
+    document.getElementById('itBorrowable').checked = false; document.getElementById('itBorrowDeposit').value = '0';
     renderInventoryItems();
   } catch (err) { alert(err.message); }
 };
