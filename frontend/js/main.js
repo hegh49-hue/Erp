@@ -19,14 +19,18 @@ function showApp() {
 // Which top-level apps and POS sub-tabs each role may open — mirrors the
 // backend's requireRole() gates so the nav never dangles a link that 403s.
 const ROLE_APPS = {
-  admin: ['home', 'accounting', 'pos', 'inventory', 'settings'],
+  admin: ['home', 'accounting', 'pos', 'inventory', 'branches', 'settings'],
   accountant: ['home', 'accounting', 'pos'],
-  cashier: ['home', 'pos'],
+  cashier: ['home', 'pos', 'branches'],
 };
 const ROLE_POS_SUBTABS = {
   admin: null, // null = all
   cashier: ['sell', 'invoices', 'returns', 'shifts', 'disbursements', 'purchase-requests', 'settings'],
   accountant: ['disbursements'],
+};
+const ROLE_BRANCH_SUBTABS = {
+  admin: null, // null = all
+  cashier: ['myorder'],
 };
 function applyRoleVisibility() {
   const allowedApps = ROLE_APPS[currentUser.role] || ['home'];
@@ -39,6 +43,10 @@ function applyRoleVisibility() {
   const allowedPosTabs = ROLE_POS_SUBTABS[currentUser.role];
   document.querySelectorAll('#posSubnav button').forEach((b) => {
     b.style.display = !allowedPosTabs || allowedPosTabs.includes(b.dataset.possub) ? '' : 'none';
+  });
+  const allowedBranchTabs = ROLE_BRANCH_SUBTABS[currentUser.role];
+  document.querySelectorAll('#branchesSubnav button').forEach((b) => {
+    b.style.display = !allowedBranchTabs || allowedBranchTabs.includes(b.dataset.branchview) ? '' : 'none';
   });
 }
 
@@ -127,6 +135,7 @@ function openApp(appKey) {
   document.getElementById('accountingSubnav').style.display = appKey === 'accounting' ? 'flex' : 'none';
   document.getElementById('inventorySubnav').style.display = appKey === 'inventory' ? 'flex' : 'none';
   document.getElementById('posSubnav').style.display = appKey === 'pos' ? 'flex' : 'none';
+  document.getElementById('branchesSubnav').style.display = appKey === 'branches' ? 'flex' : 'none';
 
   if (appKey === 'accounting') {
     const activeSub = document.querySelector('#view-accounting .subview.active');
@@ -140,6 +149,12 @@ function openApp(appKey) {
     const activeSub = document.querySelector('#view-pos .possub.active');
     const currentTab = activeSub ? activeSub.id.replace('pos-', '') : defaultTab;
     openPosSub(!allowedPosTabs || allowedPosTabs.includes(currentTab) ? currentTab : defaultTab);
+  } else if (appKey === 'branches') {
+    const allowedBranchTabs = ROLE_BRANCH_SUBTABS[currentUser.role];
+    const defaultTab = allowedBranchTabs ? allowedBranchTabs[0] : 'myorder';
+    const activeSub = document.querySelector('#view-branches .subview.active');
+    const currentTab = activeSub ? activeSub.id.replace('branch-', '') : defaultTab;
+    openBranchesSub(!allowedBranchTabs || allowedBranchTabs.includes(currentTab) ? currentTab : defaultTab);
   } else if (appKey === 'settings') {
     renderSettings();
   }
@@ -161,6 +176,19 @@ function openAccountingSub(subKey) {
   if (subKey === 'cashier-control') renderCashierControl();
 }
 document.querySelectorAll('#accountingSubnav button').forEach((btn) => btn.addEventListener('click', () => openAccountingSub(btn.dataset.view)));
+
+function openBranchesSub(subKey) {
+  document.querySelectorAll('#branchesSubnav button').forEach((b) => b.classList.toggle('active', b.dataset.branchview === subKey));
+  document.querySelectorAll('#view-branches .subview').forEach((v) => { v.classList.remove('active'); v.style.display = 'none'; });
+  const el = document.getElementById('branch-' + subKey);
+  el.classList.add('active'); el.style.display = 'block';
+  if (subKey === 'myorder') renderMyBranchOrder();
+  if (subKey === 'admin-orders') renderAdminBranchOrders();
+  if (subKey === 'production') renderProductionOrders();
+  if (subKey === 'reports') renderBranchReports();
+  if (subKey === 'settings') renderBranchSettings();
+}
+document.querySelectorAll('#branchesSubnav button').forEach((btn) => btn.addEventListener('click', () => openBranchesSub(btn.dataset.branchview)));
 
 function openInventorySub(subKey) {
   document.querySelectorAll('#inventorySubnav button').forEach((b) => b.classList.toggle('active', b.dataset.invview === subKey));

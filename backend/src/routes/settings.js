@@ -42,4 +42,21 @@ router.put('/company', requireRole('admin'), asyncHandler(async (req, res) => {
   res.json(row);
 }));
 
+// Separate from /company to avoid touching that endpoint's existing, already-tested payload
+// shape — settings for the daily branch-order -> production-order automatic conversion
+// (src/services/scheduler.js).
+router.put('/production', requireRole('admin'), asyncHandler(async (req, res) => {
+  const { autoConvert, autoConvertTime, sourceWarehouseId, targetWarehouseId } = req.body;
+  const { rows: existing } = await pool.query('SELECT * FROM companies ORDER BY created_at LIMIT 1');
+  if (!existing[0]) return res.status(400).json({ error: 'بيانات المنشأة غير مهيأة بعد' });
+  const { rows } = await pool.query(
+    `UPDATE companies SET branch_order_auto_convert=$1, branch_order_auto_convert_time=$2,
+       production_source_warehouse_id=$3, production_target_warehouse_id=$4, updated_at=now()
+     WHERE id=$5 RETURNING *`,
+    [!!autoConvert, autoConvertTime || existing[0].branch_order_auto_convert_time,
+      sourceWarehouseId || null, targetWarehouseId || null, existing[0].id]
+  );
+  res.json(rows[0]);
+}));
+
 module.exports = router;

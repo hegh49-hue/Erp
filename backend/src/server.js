@@ -19,6 +19,8 @@ const customersRoutes = require('./routes/customers');
 const disbursementsRoutes = require('./routes/disbursements');
 const purchaseRequestsRoutes = require('./routes/purchaseRequests');
 const exportRoutes = require('./routes/export');
+const branchOrdersRoutes = require('./routes/branchOrders');
+const productionRoutes = require('./routes/production');
 
 const app = express();
 app.use(cors({ origin: process.env.CORS_ORIGIN || true, credentials: true }));
@@ -41,6 +43,8 @@ app.use('/api/customers', requireAuth, customersRoutes);
 app.use('/api/disbursements', requireAuth, disbursementsRoutes);
 app.use('/api/purchase-requests', requireAuth, purchaseRequestsRoutes);
 app.use('/api/export', requireAuth, exportRoutes);
+app.use('/api/branch-orders', requireAuth, branchOrdersRoutes);
+app.use('/api/production-orders', requireAuth, productionRoutes);
 
 const frontendDir = path.join(__dirname, '..', '..', 'frontend');
 app.use(express.static(frontendDir));
@@ -61,6 +65,7 @@ let resolveReady;
 const readyPromise = new Promise((resolve) => { resolveReady = resolve; });
 const server = app.listen(port, host, () => {
   console.log(`ERP API listening on ${host}:${port}`);
+  require('./services/scheduler').start();
   resolveReady({ port, host });
 });
 
