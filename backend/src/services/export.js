@@ -1,5 +1,6 @@
 const ExcelJS = require('exceljs');
 const puppeteer = require('puppeteer-core');
+const bridge = require('../electronBridge');
 
 async function buildXlsxBuffer({ title, subtitle, columns, rows }) {
   const workbook = new ExcelJS.Workbook();
@@ -51,14 +52,17 @@ async function buildPdfBuffer({ title, subtitle, columns, rows, company }) {
   const html = renderReportHtml({ title, subtitle, columns, rows, company });
 
   // Inside the Electron desktop build there is no separate Chromium to configure —
-  // Electron already bundles one, so a hidden BrowserWindow renders the PDF itself
-  // (zero extra install weight, nothing to point CHROMIUM_PATH at on a Windows PC).
-  // The dev/Docker/CLI path (plain `node src/server.js`, no Electron involved) keeps
-  // using puppeteer-core against a configured Chromium/Chrome exactly as before.
-  let electronLib;
-  try { electronLib = require('electron'); } catch { electronLib = null; }
-  if (electronLib && electronLib.BrowserWindow) {
-    return buildPdfBufferElectron(electronLib, html);
+  // Electron already bundles one, so a hidden BrowserWindow (in the main process, via
+  // electronBridge — this backend process itself has no Electron API) renders the PDF
+  // itself (zero extra install weight, nothing to point CHROMIUM_PATH at on a Windows
+  // PC). The dev/Docker/CLI path (plain `node src/server.js`, no Electron involved)
+  // keeps using puppeteer-core against a configured Chromium/Chrome exactly as before.
+  if (bridge.isAvailable()) {
+    return bridge.printToPdf(html, {
+      pageSize: 'A4',
+      printBackground: true,
+      margins: { marginType: 'custom', top: 0.4, bottom: 0.4, left: 0.3, right: 0.3 },
+    });
   }
 
   const executablePath = process.env.CHROMIUM_PATH;
@@ -71,20 +75,6 @@ async function buildPdfBuffer({ title, subtitle, columns, rows, company }) {
     return pdf;
   } finally {
     await browser.close();
-  }
-}
-
-async function buildPdfBufferElectron({ BrowserWindow }, html) {
-  const win = new BrowserWindow({ show: false, webPreferences: { offscreen: true } });
-  try {
-    await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
-    return await win.webContents.printToPDF({
-      pageSize: 'A4',
-      printBackground: true,
-      margins: { marginType: 'custom', top: 0.4, bottom: 0.4, left: 0.3, right: 0.3 },
-    });
-  } finally {
-    win.destroy();
   }
 }
 

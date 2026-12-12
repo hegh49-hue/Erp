@@ -5,22 +5,20 @@ const { pool, db } = require('../db/pool');
 const { ApiError } = require('../middleware/asyncHandler');
 
 const Database = require('better-sqlite3');
+const bridge = require('../electronBridge');
 
 // This app's shipped brand name — matches frontend/index.html's title and the filename
 // example the backup feature was specced against (hashamco-backup-2026-12-09_2130.db).
 const BRAND = 'hashamco';
 const MIGRATIONS_DIR = path.join(__dirname, '..', '..', 'migrations');
 
-/** Only present when this process is the Electron main process (see electron/main.js,
- * which `require()`s server.js directly) — absent for plain `node src/server.js`
- * (Docker/dev/CI), where backup/restore's file dialogs have nothing to show. */
+/** True only when this backend is running inside the Electron desktop app's forked
+ * backend process (see electron/backendHost.js) — false for plain `node src/server.js`
+ * (Docker/dev/CI), where backup/restore's native file dialogs have nothing to show.
+ * The actual dialog/app calls go through electronBridge, which proxies them to the
+ * Electron main process (a utilityProcess has no direct access to the Electron API). */
 function getElectron() {
-  try {
-    const electronLib = require('electron');
-    return electronLib && electronLib.app ? electronLib : null;
-  } catch {
-    return null;
-  }
+  return bridge.isAvailable() ? bridge : null;
 }
 function requireElectron() {
   const electronLib = getElectron();
@@ -134,6 +132,7 @@ async function getStatus() {
       usingDefaultDir: !company?.backup_dir,
       backupDailyTime: company?.backup_daily_time || null,
       backupRetentionCount: company?.backup_retention_count ?? 14,
+      backupPeakHours: company?.backup_peak_hours ?? '',
     },
   };
 }
@@ -151,9 +150,9 @@ async function getLog(limit = 50) {
 // ---------- Manual export (admin picks where to save, via the native Save dialog) ----------
 async function runManualExport({ createdBy }) {
   const electronLib = requireElectron();
-  const { dialog, app } = electronLib;
-  const defaultPath = uniquePathFor(app.getPath('documents'), 'export');
-  const { canceled, filePath } = await dialog.showSaveDialog({
+  const documentsDir = await electronLib.getPath('documents');
+  const defaultPath = uniquePathFor(documentsDir, 'export');
+  const { canceled, filePath } = await electronLib.showSaveDialog({
     title: 'تصدير نسخة احتياطية',
     defaultPath,
     filters: [{ name: 'قاعدة بيانات SQLite', extensions: ['db'] }],
@@ -173,8 +172,8 @@ async function runManualExport({ createdBy }) {
 }
 
 async function chooseFolder() {
-  const { dialog } = requireElectron();
-  const { canceled, filePaths } = await dialog.showOpenDialog({
+  const electronLib = requireElectron();
+  const { canceled, filePaths } = await electronLib.showOpenDialog({
     title: 'اختيار مجلد النسخ الاحتياطي التلقائي',
     properties: ['openDirectory', 'createDirectory'],
   });
@@ -202,8 +201,8 @@ async function runAutoBackup() {
 
 // ---------- Restore ----------
 async function pickRestoreFile() {
-  const { dialog } = requireElectron();
-  const { canceled, filePaths } = await dialog.showOpenDialog({
+  const electronLib = requireElectron();
+  const { canceled, filePaths } = await electronLib.showOpenDialog({
     title: 'اختيار نسخة احتياطية للاستعادة',
     properties: ['openFile'],
     filters: [{ name: 'قاعدة بيانات SQLite', extensions: ['db'] }],
@@ -313,8 +312,13 @@ async function runRestore({ candidatePath, userId, adminPassword }) {
   }
   fs.copyFileSync(candidatePath, target);
 
-  electronLib.app.relaunch();
-  electronLib.app.exit(0);
+  // Fire-and-forget: the main process performs app.relaunch()+app.exit(0), which tears
+  // down this entire app — including this backend child process — before it could ever
+  // reply. Deliberately never resolve, so the Express handler that called runRestore()
+  // never gets a chance to send a response either (same "process dies first" behaviour
+  // this had when backup.js ran in-process and called app.exit(0) directly).
+  electronLib.relaunchAndExit().catch(() => { /* the process is gone by the time this would fire */ });
+  return new Promise(() => {});
 }
 
 /** Called once at startup (after migrations have run, guaranteeing backup_log exists) —

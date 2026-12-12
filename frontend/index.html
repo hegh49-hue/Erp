@@ -868,6 +868,11 @@
         <div class="field"><label>عدد النسخ المحتفظ بها</label><input type="number" id="backupRetentionCount" min="1" step="1"></div>
       </div>
       <div style="font-size:11px; color:var(--muted); margin:-6px 0 10px 0;">إن تُرك وقت النسخ فارغاً، تُؤخذ نسخة تلقائية عند أول فتح للبرنامج كل يوم، أو عند إغلاقه إن لم تُؤخذ نسخة بعد في نفس اليوم.</div>
+      <div class="field">
+        <label>ساعات الذروة (لا تُشغَّل النسخة التلقائية خلالها)</label>
+        <input id="backupPeakHours" placeholder="مثال: 12:00-15:00,19:00-23:00">
+      </div>
+      <div style="font-size:11px; color:var(--muted); margin:-6px 0 10px 0;">فترات بصيغة HH:MM-HH:MM مفصولة بفاصلة، اتركه فارغاً لتعطيل هذا القيد. لا تُشغَّل النسخة التلقائية أيضاً خلال أول دقيقتين من فتح البرنامج.</div>
       <button class="btn btn-outline" id="backupSettingsSaveBtn">حفظ إعدادات النسخ التلقائي</button>
       <div id="backupSettingsMsg" class="msg" style="display:none;"></div>
 
@@ -904,6 +909,19 @@
       </div>
       <button class="btn btn-blue" id="printerSettingsSaveBtn">حفظ إعدادات الطابعات</button>
       <div id="printerSettingsMsg" class="msg" style="display:none;"></div>
+    </div>
+
+    <div class="form-card" style="max-width:640px;" id="devicePerformanceCard">
+      <label style="display:block; font-size:13px; font-weight:800; margin-bottom:4px;">أداء الجهاز والدعم الفني</label>
+      <div style="font-size:12px; color:var(--muted); margin-bottom:14px; line-height:1.7;">متاح فقط في نسخة سطح المكتب — إن كان الجهاز قديماً أو ضعيفاً ويتجمد البرنامج، فعّل "وضع الأجهزة الضعيفة" (يعطّل تسريع العتاد ويحتاج إعادة تشغيل البرنامج).</div>
+      <label style="display:flex; align-items:center; gap:8px; font-size:13px; margin-bottom:14px;">
+        <input type="checkbox" id="lowSpecModeToggle" style="width:auto;"> وضع الأجهزة الضعيفة
+      </label>
+      <div class="field-row">
+        <button class="btn btn-outline btn-sm" id="openLogsFolderBtn">فتح مجلد السجلات</button>
+        <button class="btn btn-outline btn-sm" id="exportLogsZipBtn">تصدير سجل مضغوط</button>
+      </div>
+      <div id="devicePerformanceMsg" class="msg" style="display:none; margin-top:10px;"></div>
     </div>
   </div>
 </main>

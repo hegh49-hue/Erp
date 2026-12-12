@@ -52,7 +52,48 @@ async function renderSettings() {
   renderChannelsTable();
   renderBackupSection();
   renderPrinterSection();
+  renderDevicePerformanceSection();
 }
+
+// ---------- Device performance / support tools (desktop app only) ----------
+async function renderDevicePerformanceSection() {
+  const card = document.getElementById('devicePerformanceCard');
+  if (!window.electronApp) { card.style.display = 'none'; return; }
+  card.style.display = '';
+  try {
+    const { lowSpecMode } = await window.electronApp.getPrefs();
+    document.getElementById('lowSpecModeToggle').checked = !!lowSpecMode;
+  } catch { /* leave default unchecked */ }
+}
+
+document.getElementById('lowSpecModeToggle').addEventListener('change', async (e) => {
+  const msg = document.getElementById('devicePerformanceMsg');
+  try {
+    await window.electronApp.setLowSpecMode(e.target.checked);
+    msg.className = 'msg ok';
+    msg.textContent = 'تم الحفظ — يلزم إعادة تشغيل البرنامج لتفعيل التغيير.';
+    msg.style.display = 'block';
+    if (confirm('يلزم إعادة تشغيل البرنامج الآن لتطبيق التغيير. إعادة التشغيل الآن؟')) {
+      await window.electronApp.restartNow();
+    }
+  } catch (err) {
+    msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block';
+    e.target.checked = !e.target.checked;
+  }
+});
+
+document.getElementById('openLogsFolderBtn').addEventListener('click', () => window.electronApp.openLogsFolder());
+
+document.getElementById('exportLogsZipBtn').addEventListener('click', async () => {
+  const msg = document.getElementById('devicePerformanceMsg');
+  try {
+    const result = await window.electronApp.exportLogsZip();
+    if (result.cancelled) return;
+    msg.className = 'msg ok'; msg.textContent = `✓ تم الحفظ في: ${result.path}`; msg.style.display = 'block';
+  } catch (err) {
+    msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block';
+  }
+});
 
 // ---------- Printers ----------
 async function renderPrinterSection() {
@@ -131,6 +172,7 @@ async function renderBackupSection() {
   document.getElementById('backupDirDisplay').value = status.settings.backupDir + (status.settings.usingDefaultDir ? ' (افتراضي محلي)' : '');
   document.getElementById('backupDailyTime').value = status.settings.backupDailyTime || '';
   document.getElementById('backupRetentionCount').value = status.settings.backupRetentionCount;
+  document.getElementById('backupPeakHours').value = status.settings.backupPeakHours || '';
 
   const log = await Api.get('/backup/log').catch(() => []);
   const body = document.getElementById('backupLogBody');
@@ -171,6 +213,7 @@ document.getElementById('backupSettingsSaveBtn').onclick = async () => {
       backupDir: dirValue || null,
       backupDailyTime: document.getElementById('backupDailyTime').value || null,
       backupRetentionCount: parseInt(document.getElementById('backupRetentionCount').value, 10) || 14,
+      backupPeakHours: document.getElementById('backupPeakHours').value.trim(),
     });
     msg.className = 'msg ok'; msg.textContent = '✓ تم الحفظ'; msg.style.display = 'block';
     setTimeout(() => { msg.style.display = 'none'; }, 2000);

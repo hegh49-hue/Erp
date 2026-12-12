@@ -83,14 +83,15 @@ router.put('/reservations', requireRole('admin'), asyncHandler(async (req, res) 
 // then saved here), the daily time (empty = the "on close / first open of the day" default),
 // and how many auto-backups to keep (src/services/backup.js, backupScheduler.js).
 router.put('/backup', requireRole('admin'), asyncHandler(async (req, res) => {
-  const { backupDir, backupDailyTime, backupRetentionCount } = req.body;
+  const { backupDir, backupDailyTime, backupRetentionCount, backupPeakHours } = req.body;
   const { rows: existing } = await pool.query('SELECT * FROM companies ORDER BY created_at LIMIT 1');
   if (!existing[0]) return res.status(400).json({ error: 'بيانات المنشأة غير مهيأة بعد' });
   const { rows } = await pool.query(
-    `UPDATE companies SET backup_dir=$1, backup_daily_time=$2, backup_retention_count=$3, updated_at=now() WHERE id=$4 RETURNING *`,
+    `UPDATE companies SET backup_dir=$1, backup_daily_time=$2, backup_retention_count=$3, backup_peak_hours=$4, updated_at=now() WHERE id=$5 RETURNING *`,
     [backupDir !== undefined ? (backupDir || null) : existing[0].backup_dir,
       backupDailyTime !== undefined ? (backupDailyTime || null) : existing[0].backup_daily_time,
       backupRetentionCount !== undefined ? Number(backupRetentionCount) : existing[0].backup_retention_count,
+      backupPeakHours !== undefined ? (backupPeakHours || '') : existing[0].backup_peak_hours,
       existing[0].id]
   );
   res.json(rows[0]);
