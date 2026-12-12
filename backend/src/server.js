@@ -61,18 +61,25 @@ app.use((err, req, res, next) => {
   res.status(status).json({ error: err.message || 'خطأ في الخادم' });
 });
 
-const port = process.env.PORT || 4000;
+// PORT=0 asks the OS for a free ephemeral port instead of a fixed one — the Electron app
+// uses this (see electron/backendHost.js) since nothing external needs to know the port in
+// advance; the window is simply pointed at whatever port actually got bound. Docker/dev
+// keep relying on a fixed, known port, so the default here stays 4000 when PORT is unset.
+const port = process.env.PORT !== undefined ? Number(process.env.PORT) : 4000;
 // The Electron app binds 127.0.0.1 only (no need/desire for LAN exposure); Docker/dev
 // keep the previous 0.0.0.0 default so container port-publishing keeps working.
 const host = process.env.HOST || '0.0.0.0';
 let resolveReady;
 const readyPromise = new Promise((resolve) => { resolveReady = resolve; });
 const server = app.listen(port, host, () => {
-  console.log(`ERP API listening on ${host}:${port}`);
+  // With PORT=0 the OS picks the real port, which server.address().port reports — the
+  // closed-over `port` variable would still just be 0 in that case.
+  const actualPort = server.address().port;
+  console.log(`ERP API listening on ${host}:${actualPort}`);
   require('./services/scheduler').start();
   require('./services/backup').recordPendingRestoreAudit().catch((err) => console.error('recordPendingRestoreAudit error:', err));
   require('./services/backupScheduler').start();
-  resolveReady({ port, host });
+  resolveReady({ port: actualPort, host });
 });
 
 module.exports = { app, server, ready: readyPromise };

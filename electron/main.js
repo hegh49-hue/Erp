@@ -1,8 +1,11 @@
 const path = require('path');
 const fs = require('fs');
+const zlib = require('zlib');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
-const { app, BrowserWindow, Menu, dialog, shell, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, dialog, shell, ipcMain, utilityProcess } = require('electron');
+
+const appStartTs = Date.now();
 
 // The CI self-test passes --user-data-dir=<throwaway folder>. Chromium uses that
 // switch for its own profile, but app.getPath('userData') (our DB + logs) is not
@@ -17,6 +20,8 @@ if (userDataArg) app.setPath('userData', userDataArg.slice('--user-data-dir='.le
 const userDataDir = app.getPath('userData');
 const logsDir = path.join(userDataDir, 'logs');
 const logFile = path.join(logsDir, 'main.log');
+const prefsFile = path.join(userDataDir, 'prefs.json');
+const backendPidFile = path.join(userDataDir, 'backend.pid');
 
 // Everything below this point can run before a window exists and before any
 // console is attached (a packaged Windows app launched by double-clicking the
@@ -35,10 +40,37 @@ function log(level, message) {
   }
   if (level === 'ERROR') console.error(line); else console.log(line);
 }
+function phase(name) { log('INFO', `⏱ ${name}: +${Date.now() - appStartTs}ms`); }
+
+// ---------- Local, DB-independent prefs (وضع الأجهزة الضعيفة + crash-loop counter) ----------
+// Deliberately NOT stored in the SQLite database: disableHardwareAcceleration() must be
+// called before the app is "ready", long before the backend (and its database) exists.
+function readPrefs() {
+  try { return { lowSpecMode: false, consecutiveFailures: 0, ...JSON.parse(fs.readFileSync(prefsFile, 'utf8')) }; }
+  catch { return { lowSpecMode: false, consecutiveFailures: 0 }; }
+}
+function writePrefs(p) {
+  try { fs.mkdirSync(userDataDir, { recursive: true }); fs.writeFileSync(prefsFile, JSON.stringify(p)); } catch { /* best effort */ }
+}
+let prefs = readPrefs();
+if (prefs.lowSpecMode) {
+  app.disableHardwareAcceleration();
+  log('INFO', 'وضع الأجهزة الضعيفة مفعّل — تم تعطيل تسريع العتاد (GPU)');
+}
+function recordFailure() {
+  prefs = { ...readPrefs(), consecutiveFailures: (readPrefs().consecutiveFailures || 0) + 1 };
+  writePrefs(prefs);
+}
+function recordSuccess() {
+  prefs = { ...readPrefs(), consecutiveFailures: 0 };
+  writePrefs(prefs);
+}
 
 function fatal(context, err) {
   const detail = err && err.stack ? err.stack : String(err);
   log('ERROR', `${context}: ${detail}`);
+  recordFailure();
+  try { if (backendProcess && !backendProcess.killed) backendProcess.kill(); } catch { /* best effort */ }
   try {
     dialog.showErrorBox(
       'تعذّر تشغيل البرنامج',
@@ -75,18 +107,14 @@ const backendDir = app.isPackaged
   : path.join(__dirname, '..', 'backend');
 log('INFO', `مجلد الخادم الخلفي: ${backendDir}`);
 
-/** Resolves to the SAME cached module instance server.js's own require() of it produced
- * (Node's require cache is keyed by resolved absolute path) — used to reach into the
- * running backend from main-process event handlers (e.g. before-quit) without an HTTP
- * round-trip or re-executing the module. */
-function backendModule(relPath) {
-  return require('module').createRequire(path.join(backendDir, 'package.json'))(path.join(backendDir, relPath));
-}
-
 process.env.SQLITE_PATH = path.join(userDataDir, 'erp.db');
 process.env.MAIN_LOG_FILE = logFile;
 process.env.HOST = '127.0.0.1';
-process.env.PORT = process.env.PORT || '4000';
+// 0 = ask the OS for a free ephemeral port instead of a fixed one — nothing outside this
+// app needs to know the port in advance (see backend/src/server.js + backendHost.js's
+// 'ready' message), so a previous crashed instance still holding port 4000 can never
+// block this one from starting.
+process.env.PORT = '0';
 
 // A JWT secret only needs to be stable across this one installation's own restarts —
 // nothing else ever talks to this server — so it's generated once on first run and
@@ -103,36 +131,148 @@ try {
 }
 process.env.JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '12h';
 
-// PDF report export: the backend's export service renders those through Electron's
-// own BrowserWindow.webContents.printToPDF() when it detects it's running inside
-// Electron (see backend/src/services/export.js) — no CHROMIUM_PATH needed here.
-
 let mainWindow;
+let splashWindow;
+let backendProcess = null;
+let memoryLogTimer = null;
 
-// Printable width inside each roll size — 80mm roll printers almost universally print a
-// 72mm-wide (576 dots @203dpi) area, and 58mm rolls a 48mm-wide (384 dots) area; this is a
-// near-universal convention across thermal printer drivers, not something this app invents.
+// ---------- Orphan backend detection (point 2) ----------
+// requestSingleInstanceLock (below) stops two Electron MAIN processes from ever running
+// together, but it can't stop a previous run's *backend* child from surviving a hard kill
+// of the main process (Task Manager "End task", a power cut, a driver crash) — Windows
+// does not automatically clean up child processes when their parent dies. So before
+// forking a fresh backend, check whether the last run's pid is still alive and, if so,
+// kill it — otherwise it could still be holding the SQLite file (or the old port) open.
+function killOrphanBackend() {
+  let info;
+  try { info = JSON.parse(fs.readFileSync(backendPidFile, 'utf8')); } catch { return; }
+  if (!info || !info.pid) return;
+  let alive = true;
+  try { process.kill(info.pid, 0); } catch { alive = false; }
+  if (!alive) { try { fs.unlinkSync(backendPidFile); } catch { /* already gone */ } return; }
+  log('WARN', `عملية خادم خلفي سابقة عالقة (pid=${info.pid}) من تشغيل سابق — جارٍ إنهاؤها...`);
+  try {
+    if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(info.pid), '/F', '/T']);
+    else process.kill(info.pid, 'SIGKILL');
+    log('INFO', `تم إنهاء العملية العالقة (pid=${info.pid})`);
+  } catch (err) {
+    log('ERROR', `تعذّر إنهاء العملية العالقة (pid=${info.pid}): ${err.message}`);
+  }
+  try { fs.unlinkSync(backendPidFile); } catch { /* already gone */ }
+}
+
+// ---------- Bridge: lets the backend process (which has no Electron API of its own)
+// ask this main process for native dialogs / PDF rendering / relaunch — see
+// backend/src/electronBridge.js for the other end of this channel. ----------
+async function handleBridgeMethod(method, args) {
+  switch (method) {
+    case 'getPath': return app.getPath(args.name);
+    case 'showSaveDialog': return dialog.showSaveDialog(args.options);
+    case 'showOpenDialog': return dialog.showOpenDialog(args.options);
+    case 'relaunchAndExit': app.relaunch(); app.exit(0); return true;
+    case 'printToPdf': {
+      const win = new BrowserWindow({ show: false, webPreferences: { offscreen: true } });
+      try {
+        await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(args.html));
+        const buf = await win.webContents.printToPDF(args.options || {});
+        return new Uint8Array(buf); // structured-clone-safe across the utilityProcess boundary
+      } finally {
+        if (!win.isDestroyed()) win.destroy();
+      }
+    }
+    default: throw new Error(`طلب غير معروف من الخادم الخلفي: ${method}`);
+  }
+}
+function wireBridge(child) {
+  child.on('message', async (msg) => {
+    if (!msg || !msg.__bridgeRequest) return;
+    try {
+      const result = await handleBridgeMethod(msg.method, msg.args);
+      child.postMessage({ __bridgeResponse: true, id: msg.id, ok: true, result });
+    } catch (err) {
+      child.postMessage({ __bridgeResponse: true, id: msg.id, ok: false, error: err.message });
+    }
+  });
+}
+
+// ---------- Fork the backend into its own process (point 3) ----------
+// This is the actual fix for the freezes: better-sqlite3 is synchronous, and running the
+// Express backend in-process (as this app used to) meant a slow query blocked the very
+// event loop that pumps the main window's native message loop — Windows then shows the
+// window as "لا يستجيب" and the single-instance-lock 'second-instance' handler (which
+// needs that same event loop to run) never gets a chance to focus it either, so clicking
+// the icon again looks like it does nothing.
+const BOOT_TIMEOUT_MS = Number(process.env.ERP_BOOT_TIMEOUT_MS) || (process.argv.includes('--selftest') ? 70000 : 45000);
+function startBackend() {
+  killOrphanBackend();
+  phase('بدء تشغيل عملية الخادم الخلفي');
+  const child = utilityProcess.fork(path.join(__dirname, 'backendHost.js'), [], {
+    serviceName: 'erp-backend',
+    stdio: 'pipe',
+    env: {
+      ...process.env,
+      ERP_BACKEND_DIR: backendDir,
+      ERP_DESKTOP_BRIDGE: '1',
+      ERP_START_TIME: String(appStartTs),
+    },
+  });
+  backendProcess = child;
+  if (child.stdout) child.stdout.on('data', (buf) => log('INFO', `[backend stdout] ${buf.toString().trim()}`));
+  if (child.stderr) child.stderr.on('data', (buf) => log('ERROR', `[backend stderr] ${buf.toString().trim()}`));
+  child.once('spawn', () => {
+    try { fs.writeFileSync(backendPidFile, JSON.stringify({ pid: child.pid })); } catch { /* best effort */ }
+  });
+  child.on('exit', (code) => {
+    if (!shuttingDown) log('ERROR', `توقفت عملية الخادم الخلفي بشكل غير متوقع (exit code ${code})`);
+    try { fs.unlinkSync(backendPidFile); } catch { /* already gone */ }
+  });
+  wireBridge(child);
+
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`تعذّر بدء الخادم الخلفي خلال ${Math.round(BOOT_TIMEOUT_MS / 1000)} ثانية — قد يكون الجهاز بطيئاً جداً أو هناك خلل عالق`));
+    }, BOOT_TIMEOUT_MS);
+    child.on('message', (msg) => {
+      if (!msg || (!('type' in msg))) return;
+      if (msg.type === 'ready') { clearTimeout(timer); phase('الخادم الخلفي جاهز'); resolve({ port: msg.port, host: msg.host }); }
+      else if (msg.type === 'boot-error') { clearTimeout(timer); reject(new Error(msg.message)); }
+    });
+  });
+}
+
+let shuttingDown = false;
+function shutdownBackend({ runFallbackBackup } = {}) {
+  if (!backendProcess || backendProcess.killed) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => { try { backendProcess.kill(); } catch { /* already dead */ } resolve(); };
+    const timer = setTimeout(done, 6000);
+    backendProcess.once('message', (msg) => {
+      if (msg && msg.type === 'shutdown-ack') { clearTimeout(timer); resolve(); }
+    });
+    backendProcess.once('exit', () => { clearTimeout(timer); resolve(); });
+    try { backendProcess.postMessage({ type: 'shutdown', runFallbackBackup: !!runFallbackBackup }); } catch { clearTimeout(timer); done(); }
+  });
+}
+
+// ---------- Printing (point 5): must never hang the whole app if a thermal printer is
+// off/disconnected — every call gets a hard timeout and a graceful Arabic error instead.
 const PRINTABLE_WIDTH_MM = { 58: 48, 80: 72 };
+const PRINT_TIMEOUT_MS = 15000;
 
 ipcMain.handle('printers:list', async () => {
   if (!mainWindow || mainWindow.isDestroyed()) return [];
   return mainWindow.webContents.getPrintersAsync();
 });
 
-/** Silent print of a fully self-contained HTML document (fonts/QR embedded as data URIs —
- * see frontend/js/pos.js's buildPrintDocument()) to a specific installed printer. Renders
- * it in a hidden window sized to the configured paper's printable width, measures the
- * actual rendered content height, and prints at that exact custom page size — so the page
- * is never taller than the receipt (no trailing blank feed) nor shorter (no clipped text),
- * and margins are zeroed at the print-job level (not just in the page's own CSS). */
 ipcMain.handle('print:html', async (event, { html, deviceName, copies, paperWidthSetting } = {}) => {
   if (!html) throw new Error('لا يوجد محتوى للطباعة');
   if (!deviceName) throw new Error('لم يتم اختيار طابعة في الإعدادات');
   const widthMM = PRINTABLE_WIDTH_MM[Number(paperWidthSetting)] || PRINTABLE_WIDTH_MM[80];
   const widthPx = Math.round((widthMM / 25.4) * 96);
 
-  const printWin = new BrowserWindow({ show: false, width: widthPx, height: 600, webPreferences: { sandbox: true } });
-  try {
+  let printWin = null;
+  const work = (async () => {
+    printWin = new BrowserWindow({ show: false, width: widthPx, height: 600, webPreferences: { sandbox: true } });
     await printWin.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
     const contentHeightPx = await printWin.webContents.executeJavaScript('document.documentElement.scrollHeight');
     const heightMM = Math.max(10, (Number(contentHeightPx) || 0) / 96 * 25.4);
@@ -151,13 +291,56 @@ ipcMain.handle('print:html', async (event, { html, deviceName, copies, paperWidt
     });
     log('INFO', `طباعة صامتة ناجحة -> ${deviceName} (${copies || 1} نسخة, ${widthMM}مم × ${heightMM.toFixed(1)}مم)`);
     return { ok: true };
+  })();
+
+  const timeout = new Promise((_, reject) => setTimeout(
+    () => reject(new Error('الطابعة غير متاحة — انتهت المهلة (تحقّق من اتصال الطابعة وتشغيلها)')),
+    PRINT_TIMEOUT_MS
+  ));
+
+  try {
+    return await Promise.race([work, timeout]);
   } catch (err) {
     log('ERROR', `فشلت الطباعة الصامتة -> ${deviceName}: ${err.message}`);
     throw err;
   } finally {
-    if (!printWin.isDestroyed()) printWin.destroy();
+    if (printWin && !printWin.isDestroyed()) printWin.destroy();
   }
 });
+
+// ---------- Low-spec mode / logs tools (points 7 & 8), exposed to the renderer via preload
+ipcMain.handle('app:getPrefs', () => ({ lowSpecMode: !!readPrefs().lowSpecMode }));
+ipcMain.handle('app:setLowSpecMode', (event, enabled) => {
+  writePrefs({ ...readPrefs(), lowSpecMode: !!enabled });
+  return { ok: true };
+});
+ipcMain.handle('app:restartNow', () => { app.relaunch(); app.exit(0); });
+ipcMain.handle('app:openLogsFolder', () => shell.openPath(logsDir));
+ipcMain.handle('app:exportLogsZip', async () => {
+  const { canceled, filePath } = await dialog.showSaveDialog({
+    title: 'تصدير سجل الأخطاء',
+    defaultPath: `erp-logs-${new Date().toISOString().replace(/[:.]/g, '-')}.log.gz`,
+    filters: [{ name: 'سجل مضغوط', extensions: ['gz'] }],
+  });
+  if (canceled || !filePath) return { cancelled: true };
+  const content = fs.existsSync(logFile) ? fs.readFileSync(logFile) : Buffer.from('(no log file yet)');
+  fs.writeFileSync(filePath, zlib.gzipSync(content));
+  return { path: filePath };
+});
+
+// ---------- Memory logging (point 7): one line/minute per process, so a slow leak on a
+// weak machine shows up in main.log instead of only as an eventual freeze. ----------
+function logMemoryUsage() {
+  try {
+    const metrics = app.getAppMetrics();
+    const summary = metrics.map((m) => `${m.type}${m.serviceName ? `(${m.serviceName})` : ''}:${Math.round((m.memory.workingSetSize || 0) / 1024)}MB`).join(' | ');
+    log('INFO', `MEM ${summary}`);
+    const total = metrics.reduce((s, m) => s + (m.memory.workingSetSize || 0), 0) / 1024;
+    if (total > 1536) log('WARN', `استهلاك الذاكرة الإجمالي مرتفع: ${Math.round(total)}MB — راجع السجل لاحتمال وجود تسرّب ذاكرة`);
+  } catch (err) {
+    log('ERROR', `logMemoryUsage: ${err.message}`);
+  }
+}
 
 function buildMenu() {
   const template = [
@@ -177,10 +360,8 @@ function buildMenu() {
     {
       label: 'مساعدة',
       submenu: [
-        {
-          label: 'التحقق من وجود تحديث',
-          click: () => checkForUpdates(true),
-        },
+        { label: 'التحقق من وجود تحديث', click: () => checkForUpdates(true) },
+        { label: 'فتح مجلد السجلات', click: () => shell.openPath(logsDir) },
         {
           label: 'عن البرنامج',
           click: () => dialog.showMessageBox(mainWindow, {
@@ -195,109 +376,26 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-// A native addon that is incompatible with this Electron build (wrong ABI, or a
-// Node-API version newer than Electron's embedded Node supports) does not throw a
-// catchable JS error — it takes the whole process down (segfault / access
-// violation), leaving nothing in the log but the last line written before it.
-// So before touching better-sqlite3 in this process, load it and open an
-// in-memory database in a throwaway child process running this same executable
-// as plain Node (ELECTRON_RUN_AS_NODE). If the child dies, we report exactly why
-// and exit cleanly instead of crashing silently.
-function probeSqliteInChildProcess() {
-  const script = `
-    const req = require('module').createRequire(${JSON.stringify(path.join(backendDir, 'package.json'))});
-    const resolved = req.resolve('better-sqlite3');
-    process.stdout.write('resolved=' + resolved + '\\n');
-    const Database = req('better-sqlite3');
-    process.stdout.write('loaded\\n');
-    const db = new Database(':memory:');
-    const v = db.prepare('select sqlite_version() as v').get().v;
-    db.close();
-    process.stdout.write('PROBE_OK sqlite=' + v + '\\n');
-  `;
-  log('INFO', 'فحص better-sqlite3 في عملية فرعية منفصلة (ELECTRON_RUN_AS_NODE)...');
-  const r = spawnSync(process.execPath, ['-e', script], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-    encoding: 'utf8',
-    timeout: 30000,
-    windowsHide: true,
+// ---------- Splash window (point 4): shown immediately on launch, before the backend is
+// anywhere near ready, so double-clicking the icon always gives instant visible feedback
+// instead of several silent seconds (or, on a weak machine, much longer) of nothing. ----------
+function showSplash() {
+  splashWindow = new BrowserWindow({
+    width: 360, height: 220, frame: false, resizable: false, movable: false,
+    center: true, show: true, backgroundColor: '#2C5A7A', skipTaskbar: true,
+    webPreferences: { sandbox: true },
   });
-  const out = (r.stdout || '').trim();
-  const errOut = (r.stderr || '').trim();
-  if (out) log('INFO', `  probe stdout: ${out.replace(/\n/g, ' | ')}`);
-  if (errOut) log('INFO', `  probe stderr: ${errOut.replace(/\n/g, ' | ')}`);
-  if (r.error || r.status !== 0 || !out.includes('PROBE_OK')) {
-    const code = r.status == null ? 'null' : `${r.status} (0x${(r.status >>> 0).toString(16)})`;
-    throw new Error(
-      `فشل تحميل better-sqlite3 في هذه النسخة من Electron ` +
-      `(electron=${process.versions.electron}, node=${process.versions.node}, napi=${process.versions.napi}). ` +
-      `exit=${code} signal=${r.signal || 'none'}${r.error ? ` error=${r.error.message}` : ''}. ` +
-      `غالباً الوحدة الأصلية غير متوافقة مع إصدار Node/N-API المضمَّن في Electron.`
-    );
-  }
-  log('INFO', 'فحص better-sqlite3 في العملية الفرعية نجح');
+  splashWindow.loadFile(path.join(__dirname, 'splash.html'), { query: { v: app.getVersion() } });
+  splashWindow.on('closed', () => { splashWindow = null; });
 }
-
-function checkDbDirWritable(dbPath) {
-  const dir = path.dirname(dbPath);
-  fs.mkdirSync(dir, { recursive: true });
-  const probe = path.join(dir, `.write-test-${process.pid}`);
-  fs.writeFileSync(probe, 'ok');
-  fs.unlinkSync(probe);
-  log('INFO', `مجلد قاعدة البيانات قابل للكتابة: ${dir} (الملف موجود مسبقاً: ${fs.existsSync(dbPath)})`);
-}
-
-async function bootBackend() {
-  const backendRequire = require('module').createRequire(path.join(backendDir, 'package.json'));
-
-  log('INFO', `1/7 التحقق من مسار قاعدة البيانات: ${process.env.SQLITE_PATH}`);
-  checkDbDirWritable(process.env.SQLITE_PATH);
-
-  const sqlitePath = backendRequire.resolve('better-sqlite3');
-  const sqlitePkgDir = path.dirname(backendRequire.resolve('better-sqlite3/package.json'));
-  const sqliteVersion = JSON.parse(fs.readFileSync(path.join(sqlitePkgDir, 'package.json'), 'utf8')).version;
-  const prebuild = path.join(sqlitePkgDir, 'prebuilds', `${process.platform}-${process.arch}.node`);
-  const compiled = path.join(sqlitePkgDir, 'build', 'Release', 'better_sqlite3.node');
-  log('INFO', `2/7 better-sqlite3 ${sqliteVersion} في ${sqlitePath} — ` +
-    `prebuild=${fs.existsSync(prebuild) ? prebuild : 'غير موجود'}, build/Release=${fs.existsSync(compiled) ? compiled : 'غير موجود'}, ` +
-    `داخل asar: ${sqlitePath.includes('.asar' + path.sep)}`);
-  probeSqliteInChildProcess();
-
-  log('INFO', '3/7 تحميل better-sqlite3 داخل العملية الرئيسية...');
-  backendRequire('better-sqlite3');
-  log('INFO', '    تم تحميل better-sqlite3');
-
-  log('INFO', `4/7 فتح قاعدة البيانات (db/pool.js)...`);
-  require(path.join(backendDir, 'src', 'db', 'pool.js'));
-  log('INFO', '    تم فتح قاعدة البيانات');
-
-  log('INFO', '5/7 تحميل الخادم الخلفي (server.js) وبدء الاستماع...');
-  const { ready, server } = require(path.join(backendDir, 'src', 'server.js'));
-  log('INFO', '    تم تحميل server.js');
-  // server.js never listens for 'error' itself — without this, a port already in
-  // use would leave `ready` pending forever instead of failing loudly.
-  const listening = new Promise((resolve, reject) => {
-    ready.then(resolve);
-    server.once('error', (err) => reject(new Error(`تعذّر الاستماع على ${process.env.HOST}:${process.env.PORT}: ${err.message}`)));
-  });
-
-  log('INFO', '6/7 تطبيق ترحيلات قاعدة البيانات (migrations)...');
-  // Migrations run on every launch — new ones (added by a future update) apply
-  // automatically to the customer's existing database; already-applied ones are
-  // skipped, so nothing already there is ever touched or lost.
-  require(path.join(backendDir, 'scripts', 'migrate.js')).runMigrations();
-  log('INFO', '    الترحيلات مكتملة');
-
-  log('INFO', '7/7 التأكد من وجود حساب المدير (seed) وانتظار جهوزية الخادم...');
-  const seedResult = await require(path.join(backendDir, 'scripts', 'seed.js')).runSeed();
-  log('INFO', `    عدد المستخدمين: ${seedResult.userCount}, تم إنشاء حساب مدير افتراضي الآن: ${seedResult.adminCreated}`);
-  const result = await listening;
-  log('INFO', `الخادم جاهز على ${result.host}:${result.port}`);
-  return result;
+function setSplashStatus(text) {
+  if (!splashWindow || splashWindow.isDestroyed()) return;
+  splashWindow.webContents.executeJavaScript(`window.setStatus && window.setStatus(${JSON.stringify(text)})`).catch(() => {});
 }
 
 async function createWindow() {
-  const { port, host } = await bootBackend();
+  setSplashStatus('جارٍ تشغيل الخادم الخلفي...');
+  const { port, host } = await startBackend();
 
   mainWindow = new BrowserWindow({
     width: 1400,
@@ -306,12 +404,19 @@ async function createWindow() {
     minHeight: 640,
     title: 'نظام المحاسبة ونقاط البيع',
     icon: path.join(__dirname, 'build', 'icon.png'),
+    show: false,
     autoHideMenuBar: false,
     webPreferences: { contextIsolation: true, preload: path.join(__dirname, 'preload.js') },
   });
   buildMenu();
   log('INFO', 'إنشاء النافذة الرئيسية...');
   mainWindow.loadURL(`http://${host}:${port}/`);
+  mainWindow.once('ready-to-show', () => {
+    phase('ظهور النافذة الرئيسية');
+    if (splashWindow && !splashWindow.isDestroyed()) splashWindow.close();
+    mainWindow.show();
+    recordSuccess();
+  });
   mainWindow.webContents.on('did-finish-load', () => log('INFO', 'تم تحميل الواجهة بنجاح'));
   mainWindow.webContents.on('did-fail-load', (_e, code, desc) => log('ERROR', `فشل تحميل الواجهة: ${code} ${desc}`));
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -322,10 +427,14 @@ async function createWindow() {
     shell.openExternal(url);
     return { action: 'deny' };
   });
+
+  if (!memoryLogTimer) { logMemoryUsage(); memoryLogTimer = setInterval(logMemoryUsage, 60 * 1000); }
 }
 
 function checkForUpdates(manual) {
-  autoUpdater.checkForUpdates().catch((err) => {
+  const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('انتهت مهلة التحقق من التحديث')), 20000));
+  Promise.race([autoUpdater.checkForUpdates(), timeout]).catch((err) => {
+    log('ERROR', `auto-update check: ${err.message}`);
     if (manual) dialog.showMessageBox(mainWindow, { type: 'error', title: 'التحديثات', message: `تعذّر التحقق من وجود تحديث: ${err.message}` });
   });
 }
@@ -358,11 +467,49 @@ function setupAutoUpdater() {
   });
   autoUpdater.on('error', (err) => log('ERROR', `auto-update: ${err && err.stack ? err.stack : err}`));
 
-  // Check once shortly after launch, then periodically in the background — a
-  // restaurant's till PC is typically left running for a whole shift or longer, so
-  // relying on "check on startup" alone could miss updates for days at a time.
-  checkForUpdates(false);
+  // Deferred a full minute past startup (point 6) — checking for updates the instant the
+  // app opens competes with the backend/window for CPU and network right when a weak
+  // machine needs both least interrupted; a restaurant's till PC is typically left running
+  // for a whole shift or longer anyway, so there is no real urgency to check immediately.
+  setTimeout(() => checkForUpdates(false), 60 * 1000);
   setInterval(() => checkForUpdates(false), 2 * 60 * 60 * 1000);
+}
+
+// ---------- Safe mode (point 8): two startup failures in a row means something is
+// structurally wrong (incompatible printer driver hook, a corrupt database, antivirus
+// quarantining the native module...) — silently retrying a third time helps no one, so
+// offer a clear way to grab the logs instead of just trying (and failing) again. ----------
+function showSafeModeDialog() {
+  // eslint-disable-next-line no-constant-condition
+  while (true) {
+    const result = dialog.showMessageBoxSync({
+      type: 'warning',
+      title: 'وضع آمن — تعذّر التشغيل مرتين متتاليتين',
+      message: 'فشل تشغيل البرنامج آخر مرتين على التوالي.',
+      detail: `يمكنك فتح مجلد السجلات أو تصدير نسخة مضغوطة من السجل لإرسالها للدعم الفني، أو محاولة التشغيل العادي مرة أخرى.\n\nمجلد السجلات:\n${logsDir}`,
+      buttons: ['محاولة تشغيل عادي', 'فتح مجلد السجلات', 'تصدير سجل مضغوط', 'إغلاق'],
+      defaultId: 0,
+      cancelId: 3,
+      noLink: true,
+    });
+    if (result === 0) return true; // proceed with a normal boot attempt
+    if (result === 1) { shell.openPath(logsDir); continue; }
+    if (result === 2) {
+      try {
+        const { filePath, canceled } = dialog.showSaveDialogSync({
+          title: 'تصدير سجل الأخطاء',
+          defaultPath: `erp-logs-${new Date().toISOString().replace(/[:.]/g, '-')}.log.gz`,
+          filters: [{ name: 'سجل مضغوط', extensions: ['gz'] }],
+        }) || {};
+        if (!canceled && filePath) {
+          const content = fs.existsSync(logFile) ? fs.readFileSync(logFile) : Buffer.from('(no log file yet)');
+          fs.writeFileSync(filePath, zlib.gzipSync(content));
+        }
+      } catch (err) { log('ERROR', `export logs from safe-mode dialog: ${err.message}`); }
+      continue;
+    }
+    return false; // إغلاق / closed the dialog
+  }
 }
 
 if (process.argv.includes('--selftest')) {
@@ -373,8 +520,11 @@ if (process.argv.includes('--selftest')) {
   // an installer that would silently crash on a customer's machine. See
   // .github/workflows/release-windows.yml's "Self-test the packaged app" step.
   app.whenReady().then(async () => {
-    await bootBackend();
-    log('INFO', 'SELFTEST_OK');
+    const { port, host } = await startBackend();
+    log('INFO', `SELFTEST_OK (${host}:${port})`);
+    console.log('SELFTEST_OK');
+    shuttingDown = true;
+    await shutdownBackend({ runFallbackBackup: false });
     app.exit(0);
   }).catch((err) => {
     log('ERROR', `SELFTEST_FAILED: ${err && err.stack ? err.stack : err}`);
@@ -386,6 +536,7 @@ if (process.argv.includes('--selftest')) {
     app.quit();
   } else {
     app.on('second-instance', () => {
+      if (splashWindow && !splashWindow.isDestroyed()) { splashWindow.focus(); return; }
       if (mainWindow) {
         if (mainWindow.isMinimized()) mainWindow.restore();
         mainWindow.focus();
@@ -393,28 +544,48 @@ if (process.argv.includes('--selftest')) {
     });
 
     app.whenReady().then(async () => {
-      await createWindow();
+      phase('بدء التطبيق (app ready)');
+      if (prefs.consecutiveFailures >= 2) {
+        const proceed = showSafeModeDialog();
+        if (!proceed) { app.exit(0); return; }
+      }
+      showSplash();
+      phase('ظهور نافذة التحميل');
+      try {
+        await createWindow();
+      } catch (err) {
+        if (splashWindow && !splashWindow.isDestroyed()) splashWindow.close();
+        throw err;
+      }
       if (app.isPackaged) setupAutoUpdater();
       app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
     }).catch((err) => fatal('بدء التشغيل', err));
 
     app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 
-    // Fallback for the "backup on close" default (no fixed daily backup time configured):
-    // best-effort, time-boxed so a stuck or slow backup never prevents the app from
-    // actually closing. A no-op if a daily_time IS configured, or if today's auto-backup
-    // already ran (see backupScheduler.runFallbackBackupOnQuit).
-    let quitBackupDone = false;
+    // Ensure the backend child process is fully torn down (and, best-effort, gets a last
+    // chance to take its "on close" fallback backup) before the app actually exits —
+    // point 2's "عند إغلاق التطبيق" requirement. Time-boxed so a stuck backend can never
+    // prevent the app from closing.
+    let quitHandled = false;
     app.on('before-quit', (event) => {
-      if (quitBackupDone || !app.isPackaged) return;
+      if (quitHandled) return;
       event.preventDefault();
-      quitBackupDone = true;
-      const timeout = new Promise((resolve) => setTimeout(resolve, 5000));
-      Promise.race([
-        backendModule(path.join('src', 'services', 'backupScheduler.js')).runFallbackBackupOnQuit()
-          .catch((err) => log('ERROR', `fallback backup on quit: ${err.message}`)),
-        timeout,
-      ]).finally(() => app.quit());
+      quitHandled = true;
+      shuttingDown = true;
+      if (memoryLogTimer) clearInterval(memoryLogTimer);
+      shutdownBackend({ runFallbackBackup: app.isPackaged }).finally(() => {
+        try { fs.unlinkSync(backendPidFile); } catch { /* already gone */ }
+        app.quit();
+      });
+    });
+
+    // Last-resort guarantee: even if before-quit's graceful path above never completes
+    // for some reason, never leave the backend process (and its open SQLite handle)
+    // running after the app itself is gone.
+    app.on('will-quit', () => {
+      try { if (backendProcess && !backendProcess.killed) backendProcess.kill(); } catch { /* already dead */ }
+      try { fs.unlinkSync(backendPidFile); } catch { /* already gone */ }
     });
   }
 }

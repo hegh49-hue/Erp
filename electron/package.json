@@ -25,6 +25,8 @@
     "files": [
       "main.js",
       "preload.js",
+      "backendHost.js",
+      "splash.html",
       "package.json",
       "build/icon.png",
       "node_modules/**/*"
