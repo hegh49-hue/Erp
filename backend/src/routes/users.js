@@ -1,8 +1,9 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
-const { pool } = require('../db/pool');
+const { pool, withTransaction } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { getAccountByCode } = require('../services/inventory');
+const recovery = require('../services/recovery');
 
 const router = express.Router();
 
@@ -38,12 +39,24 @@ router.post('/', asyncHandler(async (req, res) => {
 
   const passwordHash = await bcrypt.hash(password, 10);
   try {
-    const { rows } = await pool.query(
-      `INSERT INTO users (email, password_hash, full_name, role, cashier_entity_id) VALUES ($1,$2,$3,$4,$5)
-       RETURNING id, email, full_name, role, is_active, cashier_entity_id, created_at`,
-      [email, passwordHash, fullName, role, cashierEntityId]
-    );
-    res.status(201).json(rows[0]);
+    const result = await withTransaction(async (client) => {
+      const { rows } = await client.query(
+        `INSERT INTO users (email, password_hash, full_name, role, cashier_entity_id) VALUES ($1,$2,$3,$4,$5)
+         RETURNING id, email, full_name, role, is_active, cashier_entity_id, created_at`,
+        [email, passwordHash, fullName, role, cashierEntityId]
+      );
+      const user = rows[0];
+      // Every admin account gets its own recovery code (point 1) — not just the first one
+      // created at setup — returned once here for whoever created the account to hand to
+      // (or print for) the new admin.
+      let recoveryCode = null;
+      if (role === 'admin') {
+        recoveryCode = await recovery.generateAndStoreRecoveryCode(client, user.id);
+        await recovery.logSecurityEvent(client, { eventType: 'recovery_code_regenerated', userId: user.id, email: user.email, detail: 'إنشاء رمز استرداد عند إنشاء حساب مدير جديد' });
+      }
+      return { user, recoveryCode };
+    });
+    res.status(201).json(result);
   } catch (err) {
     if (err.code === 'SQLITE_CONSTRAINT_UNIQUE') throw new ApiError(409, 'البريد الإلكتروني مستخدم مسبقاً');
     throw err;

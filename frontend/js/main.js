@@ -103,11 +103,13 @@ document.getElementById('setupBtn').onclick = async () => {
   if (password.length < 8) { errEl.textContent = 'كلمة المرور يجب ألا تقل عن 8 أحرف'; return; }
   if (password !== confirm) { errEl.textContent = 'كلمة المرور وتأكيدها غير متطابقين'; return; }
   try {
-    await Api.post('/setup/admin', { email, password });
-    document.getElementById('loginEmail').value = email;
-    document.getElementById('loginPassword').value = '';
-    showLogin();
-    document.getElementById('loginError').textContent = 'تم إنشاء حساب المدير — سجّل الدخول الآن';
+    const { user, recoveryCode } = await Api.post('/setup/admin', { email, password });
+    showRecoveryCodeModal(recoveryCode, user.email, () => {
+      document.getElementById('loginEmail').value = email;
+      document.getElementById('loginPassword').value = '';
+      showLogin();
+      document.getElementById('loginError').textContent = 'تم إنشاء حساب المدير — سجّل الدخول الآن';
+    });
   } catch (err) {
     errEl.textContent = err.message;
   }

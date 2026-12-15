@@ -23,6 +23,7 @@
     <div class="field"><label>البريد الإلكتروني</label><input id="loginEmail" type="email" autocomplete="username"></div>
     <div class="field"><label>كلمة المرور</label><input id="loginPassword" type="password" autocomplete="current-password"></div>
     <button class="btn btn-blue" id="loginBtn" style="width:100%;">دخول</button>
+    <div style="text-align:center; margin-top:12px;"><a href="#" id="forgotPasswordLink" style="font-size:12.5px;">نسيت كلمة المرور؟</a></div>
   </div>
 </div>
 
@@ -37,6 +38,69 @@
     <div class="field"><label>كلمة المرور</label><input id="setupPassword" type="password" autocomplete="new-password"></div>
     <div class="field"><label>تأكيد كلمة المرور</label><input id="setupPasswordConfirm" type="password" autocomplete="new-password"></div>
     <button class="btn btn-blue" id="setupBtn" style="width:100%;">إنشاء حساب المدير والمتابعة</button>
+  </div>
+</div>
+
+<!-- FORGOT PASSWORD -->
+<div class="modal-overlay" id="forgotPasswordOverlay">
+  <div class="modal-box wide">
+    <div class="modal-close-bar"><button id="forgotPasswordCloseBtn">✕</button></div>
+    <div style="padding:4px 20px 22px 20px;">
+      <h3 style="margin:0 0 14px 0;">استعادة كلمة مرور المدير</h3>
+
+      <!-- Step: recovery code -->
+      <div id="fpCodeStep">
+        <div class="field"><label>البريد الإلكتروني</label><input id="fpCodeEmail" type="email" autocomplete="username"></div>
+        <div class="field"><label>رمز الاسترداد</label><input id="fpCode" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" style="font-family:'IBM Plex Mono',monospace;"></div>
+        <div class="field"><label>كلمة المرور الجديدة</label><input id="fpCodeNewPassword" type="password" autocomplete="new-password"></div>
+        <div class="field"><label>تأكيد كلمة المرور الجديدة</label><input id="fpCodeNewPasswordConfirm" type="password" autocomplete="new-password"></div>
+        <button class="btn btn-blue" id="fpCodeSubmitBtn" style="width:100%;">إعادة تعيين كلمة المرور</button>
+        <div id="fpCodeMsg" class="msg" style="display:none;"></div>
+        <div style="text-align:center; margin-top:14px;"><a href="#" id="fpNoCodeLink" style="font-size:12.5px;">لا أملك رمز الاسترداد</a></div>
+      </div>
+
+      <!-- Step: vendor challenge/unlock (hidden unless the vendor's public key is configured) -->
+      <div id="fpVendorStep" style="display:none;">
+        <div id="fpVendorUnavailableMsg" class="msg err" style="display:none;">ميزة فتح المورّد غير مفعّلة على هذا الإصدار من البرنامج. تواصل مع المورّد لمزيد من الخيارات.</div>
+        <div id="fpVendorBody" style="display:none;">
+          <div class="field"><label>البريد الإلكتروني</label><input id="fpVendorEmail" type="email" autocomplete="username"></div>
+          <button class="btn btn-outline" id="fpVendorRequestBtn" style="width:100%;">طلب رمز تحدٍّ</button>
+          <div id="fpChallengeBox" style="display:none; margin-top:14px;">
+            <div style="font-size:12px; color:var(--muted); margin-bottom:6px;">انسخ النص التالي وأرسله للمورّد عبر الهاتف أو البريد، واطلب منه "رمز الفتح". صالح حتى <b id="fpChallengeExpiry"></b>.</div>
+            <textarea id="fpChallengeText" readonly rows="3" style="width:100%; font-family:'IBM Plex Mono',monospace; font-size:11px; padding:8px; border:1px solid var(--line); border-radius:8px; box-sizing:border-box;"></textarea>
+            <button class="btn btn-outline btn-sm" id="fpChallengeCopyBtn" style="margin-top:6px;">نسخ</button>
+            <div class="field" style="margin-top:14px;"><label>رمز الفتح من المورّد</label><textarea id="fpUnlockCode" rows="3" style="width:100%; font-family:'IBM Plex Mono',monospace; font-size:11px; padding:8px; border:1px solid var(--line); border-radius:8px; box-sizing:border-box;"></textarea></div>
+            <div class="field"><label>كلمة المرور الجديدة</label><input id="fpVendorNewPassword" type="password" autocomplete="new-password"></div>
+            <div class="field"><label>تأكيد كلمة المرور الجديدة</label><input id="fpVendorNewPasswordConfirm" type="password" autocomplete="new-password"></div>
+            <button class="btn btn-blue" id="fpVendorSubmitBtn" style="width:100%;">إعادة تعيين كلمة المرور</button>
+          </div>
+          <div id="fpVendorMsg" class="msg" style="display:none; margin-top:10px;"></div>
+        </div>
+        <div style="text-align:center; margin-top:14px;"><a href="#" id="fpBackToCodeLink" style="font-size:12.5px;">لدي رمز الاسترداد</a></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- RECOVERY CODE REVEAL (one-time display, shown at setup, on new-admin creation, and
+     after any successful password reset — the code is regenerated every time it's used) -->
+<div class="modal-overlay" id="recoveryCodeOverlay">
+  <div class="modal-box wide">
+    <div style="padding:20px;">
+      <h3 style="margin:0 0 10px 0;">رمز الاسترداد الخاص بك</h3>
+      <div class="msg err" style="display:block; margin-bottom:14px;">⚠ لن يظهر هذا الرمز مرة أخرى. احفظه الآن في مكان آمن (مطبوعاً أو مكتوباً بخط اليد) — ستحتاجه لاستعادة الدخول إذا نسيت كلمة المرور لاحقاً.</div>
+      <div class="printable-report">
+        <div style="text-align:center; border:2px dashed var(--line); border-radius:10px; padding:22px 10px; font-family:'IBM Plex Mono',monospace; font-size:22px; font-weight:800; letter-spacing:2px;" id="recoveryCodeText"></div>
+        <div style="text-align:center; font-size:11px; color:var(--muted); margin-top:8px;" id="recoveryCodeForEmail"></div>
+      </div>
+      <div style="display:flex; gap:10px; margin-top:16px;">
+        <button class="btn btn-outline" id="recoveryCodePrintBtn" style="flex:1;">طباعة</button>
+      </div>
+      <label style="display:flex; align-items:center; gap:8px; font-size:13px; margin-top:16px;">
+        <input type="checkbox" id="recoveryCodeConfirmCheck" style="width:auto;"> لقد حفظت هذا الرمز في مكان آمن
+      </label>
+      <button class="btn btn-blue" id="recoveryCodeContinueBtn" style="width:100%; margin-top:10px;" disabled>متابعة</button>
+    </div>
   </div>
 </div>
 
@@ -967,6 +1031,7 @@
 
 <script src="js/printFonts.js"></script>
 <script src="js/api.js"></script>
+<script src="js/recovery.js"></script>
 <script src="js/export.js"></script>
 <script src="js/accounting.js"></script>
 <script src="js/inventory.js"></script>
