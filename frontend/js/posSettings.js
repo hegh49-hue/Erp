@@ -35,11 +35,12 @@ document.getElementById('usrCreateBtn').onclick = async () => {
   const msg = document.getElementById('usrCreateMsg');
   if (!fullName || !email || !password) { alert('يرجى تعبئة كل الحقول'); return; }
   try {
-    await Api.post('/users', { fullName, email, password, role, cashierName });
+    const { user, recoveryCode } = await Api.post('/users', { fullName, email, password, role, cashierName });
     document.getElementById('usrFullName').value = ''; document.getElementById('usrEmail').value = '';
     document.getElementById('usrPassword').value = ''; document.getElementById('usrCashierName').value = '';
     msg.className = 'msg ok'; msg.textContent = '✓ تمت إضافة المستخدم'; msg.style.display = 'block';
     renderUsersPanel();
+    if (recoveryCode) showRecoveryCodeModal(recoveryCode, user.email, null);
   } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block'; }
 };
 const USER_ROLE_LABELS = { admin: 'مدير نظام', accountant: 'محاسب', cashier: 'كاشير' };

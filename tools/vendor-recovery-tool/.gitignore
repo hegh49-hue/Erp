@@ -1,0 +1,5 @@
+# Safety net: these must never be committed. The private key in particular must never
+# leave the vendor's own machine — see README.md.
+private-key.pem
+public-key.pem
+*.pem

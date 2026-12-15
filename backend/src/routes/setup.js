@@ -1,8 +1,9 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
-const { pool } = require('../db/pool');
+const { pool, withTransaction } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { DEFAULT_EMAIL, DEFAULT_PASSWORD } = require('../config/defaultAdmin');
+const recovery = require('../services/recovery');
 
 const router = express.Router();
 
@@ -32,11 +33,20 @@ router.post('/admin', asyncHandler(async (req, res) => {
 
   const hash = await bcrypt.hash(password, 10);
   try {
-    const { rows } = await pool.query(
-      'UPDATE users SET email = $1, password_hash = $2 WHERE email = $3 RETURNING id, email, full_name, role',
-      [email.trim(), hash, DEFAULT_EMAIL]
-    );
-    res.json({ user: rows[0] });
+    const result = await withTransaction(async (client) => {
+      const { rows } = await client.query(
+        'UPDATE users SET email = $1, password_hash = $2 WHERE email = $3 RETURNING id, email, full_name, role',
+        [email.trim(), hash, DEFAULT_EMAIL]
+      );
+      const user = rows[0];
+      // The very first thing this installation's admin gets: their one-time recovery code
+      // (point 1 of the password-recovery feature) — shown exactly once, by the setup
+      // screen, with a print button and a "احفظه في مكان آمن" warning before continuing.
+      const recoveryCode = await recovery.generateAndStoreRecoveryCode(client, user.id);
+      await recovery.logSecurityEvent(client, { eventType: 'recovery_code_regenerated', userId: user.id, email: user.email, detail: 'إنشاء رمز استرداد عند الإعداد الأول' });
+      return { user, recoveryCode };
+    });
+    res.json(result);
   } catch (err) {
     if (err.code === 'SQLITE_CONSTRAINT_UNIQUE') throw new ApiError(409, 'البريد الإلكتروني مستخدم من حساب آخر');
     throw err;
