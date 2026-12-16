@@ -28,7 +28,7 @@
     </div>
     <div class="field" id="loginFiscalYearField" style="display:none;">
       <label>السنة المالية</label>
-      <input id="loginFiscalYear" type="number" style="text-align:center;">
+      <select id="loginFiscalYear"></select>
     </div>
     <button class="btn btn-blue" id="loginBtn" style="width:100%;">دخول</button>
     <div style="text-align:center; margin-top:12px;"><a href="#" id="forgotPasswordLink" style="font-size:12.5px;">نسيت كلمة المرور؟</a></div>
@@ -356,10 +356,17 @@
         <button class="subtab-btn" data-fs="equity">التغيرات في حقوق الملكية</button>
       </div>
       <div id="fsIncomeFilters" class="form-card" style="display:flex; gap:14px; align-items:flex-end; flex-wrap:wrap;">
+        <div class="field" style="margin-bottom:0;"><label>فترة مالية جاهزة (اختياري)</label>
+          <select id="incPeriodQuick" style="min-width:180px;"><option value="">(تاريخ مخصص)</option></select>
+        </div>
         <div class="field" style="margin-bottom:0;"><label>من تاريخ</label><input type="date" id="incFrom"></div>
         <div class="field" style="margin-bottom:0;"><label>إلى تاريخ</label><input type="date" id="incTo"></div>
+        <label style="display:flex; align-items:center; gap:6px; font-size:13px; margin-bottom:10px;"><input type="checkbox" id="incCompare" style="width:auto;"> مقارنة بنفس الفترة من السنة السابقة</label>
       </div>
       <div id="fsBalanceFilters" class="form-card" style="display:none; gap:14px; align-items:flex-end; flex-wrap:wrap;">
+        <div class="field" style="margin-bottom:0;"><label>نهاية فترة مالية جاهزة (اختياري)</label>
+          <select id="balPeriodQuick" style="min-width:180px;"><option value="">(تاريخ مخصص)</option></select>
+        </div>
         <div class="field" style="margin-bottom:0;"><label>كما في تاريخ</label><input type="date" id="balAsOf"></div>
       </div>
       <div id="fsCashflowFilters" class="form-card" style="display:none; gap:14px; align-items:flex-end; flex-wrap:wrap;">
@@ -834,6 +841,41 @@
             </div>
           </div>
 
+          <!-- عام > السنوات المالية والفترات -->
+          <div class="settings-panel" id="sp-fiscal-years">
+            <div class="panel-header"><h2>السنوات المالية والفترات</h2></div>
+            <div class="form-card" style="max-width:560px;">
+              <div class="field-row">
+                <div class="field"><label>الشهر الذي تبدأ فيه السنة المالية</label>
+                  <select id="fyStartMonth">
+                    <option value="1">يناير (تقويمية عادية)</option>
+                    <option value="2">فبراير</option><option value="3">مارس</option><option value="4">أبريل</option>
+                    <option value="5">مايو</option><option value="6">يونيو</option><option value="7">يوليو</option>
+                    <option value="8">أغسطس</option><option value="9">سبتمبر</option><option value="10">أكتوبر</option>
+                    <option value="11">نوفمبر</option><option value="12">ديسمبر</option>
+                  </select>
+                </div>
+                <div class="field" style="display:flex; align-items:flex-end;">
+                  <label style="display:flex; align-items:center; gap:8px; font-size:13px; margin-bottom:10px;"><input type="checkbox" id="fyShowAtLogin" style="width:auto;"> إظهار حقل السنة المالية في شاشة الدخول</label>
+                </div>
+              </div>
+              <button class="btn btn-outline" id="fySaveSettingsBtn">حفظ</button>
+              <div id="fySettingsMsg" class="msg" style="display:none;"></div>
+            </div>
+
+            <div class="form-card" style="max-width:560px;">
+              <label style="display:block; font-size:13px; font-weight:800; margin-bottom:10px;">إنشاء سنة مالية جديدة</label>
+              <div class="field-row">
+                <div class="field"><label>الاسم (مثال: 2026)</label><input id="fyNewName" placeholder="2026"></div>
+                <div class="field"><label>تاريخ البداية</label><input type="date" id="fyNewStart"></div>
+              </div>
+              <button class="btn btn-blue" id="fyCreateBtn">إنشاء السنة (12 شهراً + 4 فصول تلقائياً)</button>
+              <div id="fyCreateMsg" class="msg" style="display:none;"></div>
+            </div>
+
+            <div id="fyYearsList"></div>
+          </div>
+
           <!-- المستخدمون والصلاحيات > المستخدمون -->
           <div class="settings-panel" id="sp-users-list">
             <div class="panel-header"><h2>المستخدمون</h2></div>
@@ -1173,6 +1215,7 @@
 <script src="js/posSettings.js"></script>
 <script src="js/branches.js"></script>
 <script src="js/reservations.js"></script>
+<script src="js/fiscalYears.js"></script>
 <script src="js/settingsTree.js"></script>
 <script src="js/main.js"></script>
 </body>

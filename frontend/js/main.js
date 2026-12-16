@@ -71,7 +71,15 @@ async function applyLoginScreenOptions() {
       sel.innerHTML = '<option value="">(بدون تحديد)</option>' + (status.branches || []).map((b) => `<option value="${b.id}">${escapeHtml(b.name)}</option>`).join('');
     }
     document.getElementById('loginFiscalYearField').style.display = status.loginShowFiscalYear ? 'block' : 'none';
-    if (status.loginShowFiscalYear) document.getElementById('loginFiscalYear').value = new Date().getFullYear();
+    if (status.loginShowFiscalYear) {
+      const sel = document.getElementById('loginFiscalYear');
+      const years = status.openFiscalYears || [];
+      sel.innerHTML = years.map((y) => `<option value="${y.id}">${escapeHtml(y.name)}</option>`).join('') || '<option value="">(لا توجد سنة مالية مفتوحة)</option>';
+      // Default to whichever open year's own date range actually covers today, if any.
+      const todayStr = todayISO();
+      const current = years.find((y) => y.start_date <= todayStr && y.end_date >= todayStr);
+      if (current) sel.value = current.id;
+    }
   } catch { /* both fields just stay hidden */ }
 }
 
@@ -106,11 +114,11 @@ document.getElementById('loginBtn').onclick = async () => {
   const password = document.getElementById('loginPassword').value;
   const branchWarehouseId = document.getElementById('loginBranch').value || null;
   const fiscalYearField = document.getElementById('loginFiscalYearField');
-  const fiscalYear = fiscalYearField.style.display !== 'none' ? Number(document.getElementById('loginFiscalYear').value) || null : null;
+  const fiscalYearId = fiscalYearField.style.display !== 'none' ? (document.getElementById('loginFiscalYear').value || null) : null;
   const errEl = document.getElementById('loginError');
   errEl.textContent = '';
   try {
-    const { token, user } = await Api.post('/auth/login', { username, password, branchWarehouseId, fiscalYear });
+    const { token, user } = await Api.post('/auth/login', { username, password, branchWarehouseId, fiscalYearId });
     Api.setToken(token);
     currentUser = user;
     if (user.mustChangePassword) { showForcedPasswordChange(); return; }

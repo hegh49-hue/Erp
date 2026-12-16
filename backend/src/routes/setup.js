@@ -24,6 +24,7 @@ router.get('/status', asyncHandler(async (req, res) => {
     `SELECT se.id, se.name FROM subledger_entities se JOIN accounts a ON a.id = se.control_account_id WHERE a.code = '1200' AND se.is_active ORDER BY se.name`
   );
   const { rows: companyRows } = await pool.query('SELECT login_show_fiscal_year FROM companies ORDER BY created_at LIMIT 1');
+  const { rows: openYearRows } = await pool.query("SELECT id, name, start_date, end_date FROM fiscal_years WHERE status = 'open' ORDER BY start_date DESC");
   const multipleBranches = whRows.length > 1;
   res.json({
     needsSetup: await needsSetup(),
@@ -34,6 +35,7 @@ router.get('/status', asyncHandler(async (req, res) => {
     multipleBranches,
     branches: multipleBranches ? whRows.map((w) => ({ id: w.id, name: w.name })) : [],
     loginShowFiscalYear: !!companyRows[0]?.login_show_fiscal_year,
+    openFiscalYears: openYearRows,
   });
 }));
 

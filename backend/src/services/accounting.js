@@ -11,6 +11,11 @@ const EPSILON = 0.005;
 async function postJournalEntry(client, { entryDate, description, reference, sourceType, sourceId, createdBy, lines }) {
   if (!entryDate || !description) throw new ApiError(400, 'التاريخ وبيان القيد مطلوبان');
   if (!Array.isArray(lines) || lines.length < 2) throw new ApiError(400, 'يجب أن يحتوي القيد على سطرين على الأقل');
+  // Lazily required to avoid a load-time circular dependency (fiscalPeriods.js itself calls
+  // postJournalEntry for the year-end closing entry) — every other caller of this single
+  // chokepoint (POS, purchases, disbursements, reservations, production, manual entries...)
+  // gets period-lock enforcement for free, with no changes needed anywhere else.
+  await require('./fiscalPeriods').assertPeriodOpen(client, entryDate);
 
   const accountIds = [...new Set(lines.map((l) => l.accountId))];
   const { rows: accounts } = await client.query(
@@ -80,7 +85,7 @@ async function postJournalEntry(client, { entryDate, description, reference, sou
   return { ...entry, lines: insertedLines };
 }
 
-async function accountBalance(client, { accountId, asOf, from, to, entityId }) {
+async function accountBalance(client, { accountId, asOf, from, to, entityId, excludeSourceTypes }) {
   const params = [accountId];
   let dateFilter = 'TRUE';
   if (asOf) { params.push(asOf); dateFilter = `je.entry_date <= $${params.length}`; }
@@ -88,11 +93,16 @@ async function accountBalance(client, { accountId, asOf, from, to, entityId }) {
   if (to) { params.push(to); dateFilter += ` AND je.entry_date <= $${params.length}`; }
   let entityFilter = 'TRUE';
   if (entityId) { params.push(entityId); entityFilter = `jl.entity_id = $${params.length}`; }
+  // Used only by reports.js's income-statement-style queries, to exclude the year-end
+  // closing entry itself (see services/fiscalPeriods.js) from "how did this period do" —
+  // otherwise closing a year would make that same year's own income statement read as zero.
+  let sourceTypeFilter = 'TRUE';
+  if (excludeSourceTypes?.length) { params.push(excludeSourceTypes); sourceTypeFilter = `je.source_type NOT IN (SELECT value FROM json_each($${params.length}))`; }
   const { rows } = await client.query(
     `SELECT COALESCE(SUM(jl.debit),0)::numeric AS debit, COALESCE(SUM(jl.credit),0)::numeric AS credit
      FROM journal_lines jl
      JOIN journal_entries je ON je.id = jl.entry_id
-     WHERE jl.account_id = $1 AND ${dateFilter} AND ${entityFilter}`,
+     WHERE jl.account_id = $1 AND ${dateFilter} AND ${entityFilter} AND ${sourceTypeFilter}`,
     params
   );
   return { debit: Number(rows[0].debit), credit: Number(rows[0].credit) };

@@ -23,6 +23,7 @@ const SETTINGS_TREE = [
   {
     id: 'general', label: 'عام', children: [
       { id: 'company', label: 'بيانات المنشأة', render: renderCompanyPanel },
+      { id: 'fiscal-years', label: 'السنوات المالية والفترات', render: renderFiscalYearsPanel },
     ],
   },
   {

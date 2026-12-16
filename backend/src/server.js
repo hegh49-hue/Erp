@@ -22,6 +22,7 @@ const exportRoutes = require('./routes/export');
 const branchOrdersRoutes = require('./routes/branchOrders');
 const productionRoutes = require('./routes/production');
 const reservationsRoutes = require('./routes/reservations');
+const fiscalYearsRoutes = require('./routes/fiscalYears');
 const backupRoutes = require('./routes/backup');
 
 const app = express();
@@ -48,6 +49,7 @@ app.use('/api/export', requireAuth, exportRoutes);
 app.use('/api/branch-orders', requireAuth, branchOrdersRoutes);
 app.use('/api/production-orders', requireAuth, productionRoutes);
 app.use('/api/reservations', requireAuth, reservationsRoutes);
+app.use('/api/fiscal-years', requireAuth, requireRole('admin', 'accountant'), fiscalYearsRoutes);
 app.use('/api/backup', requireAuth, requireRole('admin'), backupRoutes);
 
 const frontendDir = path.join(__dirname, '..', '..', 'frontend');

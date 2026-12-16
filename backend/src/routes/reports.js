@@ -3,8 +3,42 @@ const { pool } = require('../db/pool');
 const { asyncHandler } = require('../middleware/asyncHandler');
 const { accountBalance } = require('../services/accounting');
 const { computeBusinessDate } = require('../services/businessDay');
+const { netIncomeFloorDate } = require('../services/fiscalPeriods');
 
 const router = express.Router();
+
+/** Lets any report accept a fiscal year/month/quarter ?periodId=... as an alternative to
+ * explicit from/to dates — resolves to that period's own start_date/end_date. Falls back to
+ * whatever from/to the caller already gave (or undefined) when no periodId is supplied, so
+ * every existing from/to-based call keeps working exactly as before. */
+async function resolveRangeFromQuery(query) {
+  if (query.periodId) {
+    const { rows } = await pool.query('SELECT start_date, end_date FROM fiscal_periods WHERE id = $1', [query.periodId]);
+    if (rows[0]) return { from: rows[0].start_date, to: rows[0].end_date };
+  }
+  return { from: query.from || null, to: query.to || null };
+}
+/** Lets a point-in-time report (trial balance, balance sheet) accept ?periodId=... as an
+ * alternative to ?asOf=... — resolves to that period's own end_date. */
+async function resolveAsOfFromQuery(query) {
+  if (query.periodId) {
+    const { rows } = await pool.query('SELECT end_date FROM fiscal_periods WHERE id = $1', [query.periodId]);
+    if (rows[0]) return rows[0].end_date;
+  }
+  return query.asOf || null;
+}
+/** The same range shifted back exactly one year, for a "مقارنة مع نفس الفترة من السنة
+ * السابقة" column — a plain calendar-year shift (handles Feb 29 by falling back a day,
+ * same as any date library would for a non-existent Feb 29 target). */
+function shiftRangeOneYearBack({ from, to }) {
+  const shift = (d) => {
+    if (!d) return d;
+    const dt = new Date(`${d}T00:00:00Z`);
+    dt.setUTCFullYear(dt.getUTCFullYear() - 1);
+    return dt.toISOString().slice(0, 10);
+  };
+  return { from: shift(from), to: shift(to) };
+}
 
 router.get('/ledger/:accountId', asyncHandler(async (req, res) => {
   const { accountId } = req.params;
@@ -31,7 +65,7 @@ router.get('/ledger/:accountId', asyncHandler(async (req, res) => {
 }));
 
 router.get('/trial-balance', asyncHandler(async (req, res) => {
-  const { asOf } = req.query;
+  const asOf = await resolveAsOfFromQuery(req.query);
   const { rows: accounts } = await pool.query('SELECT * FROM accounts WHERE is_active ORDER BY code');
   let totalDebit = 0, totalCredit = 0;
   const rows = await Promise.all(accounts.map(async (a) => {
@@ -48,7 +82,10 @@ async function incomeStatement(from, to) {
   const { rows: accounts } = await pool.query("SELECT * FROM accounts WHERE type IN ('revenue','expense') AND is_active ORDER BY code");
   const revRows = [], expRows = [];
   for (const a of accounts) {
-    const { debit, credit } = await accountBalance(pool, { accountId: a.id, from, to });
+    // Excludes the year-end closing entry's own zeroing debit/credit (see
+    // services/fiscalPeriods.js's closeFiscalYear) — otherwise asking "how did this exact
+    // year do" right after closing it would read every revenue/expense account as zero.
+    const { debit, credit } = await accountBalance(pool, { accountId: a.id, from, to, excludeSourceTypes: ['year_closing'] });
     if (a.type === 'revenue') revRows.push({ name: a.name, amount: credit - debit });
     else expRows.push({ name: a.name, amount: debit - credit });
   }
@@ -58,12 +95,16 @@ async function incomeStatement(from, to) {
 }
 
 router.get('/income-statement', asyncHandler(async (req, res) => {
-  const { from, to } = req.query;
-  res.json(await incomeStatement(from || null, to || null));
+  const { from, to } = await resolveRangeFromQuery(req.query);
+  const current = await incomeStatement(from, to);
+  if (req.query.compare !== 'true') return res.json(current);
+  const prevRange = shiftRangeOneYearBack({ from, to });
+  const previousYear = await incomeStatement(prevRange.from, prevRange.to);
+  res.json({ ...current, previousYear });
 }));
 
 router.get('/balance-sheet', asyncHandler(async (req, res) => {
-  const { asOf } = req.query;
+  const asOf = await resolveAsOfFromQuery(req.query);
   const { rows: accounts } = await pool.query("SELECT * FROM accounts WHERE is_active ORDER BY code");
   const assetRows = [], liabRows = [], eqRows = [];
   for (const a of accounts) {
@@ -75,7 +116,12 @@ router.get('/balance-sheet', asyncHandler(async (req, res) => {
   const totalAssets = assetRows.reduce((s, r) => s + r.amount, 0);
   const totalLiab = liabRows.reduce((s, r) => s + r.amount, 0);
   const totalEqAccounts = eqRows.reduce((s, r) => s + r.amount, 0);
-  const netIncomeToDate = (await incomeStatement(null, asOf)).netIncome;
+  // "Net income to date" means since the last CLOSED fiscal year, not since account
+  // inception — a closed year's own P&L is already folded into retained earnings (account
+  // 3100) via its closing entry, so re-adding it here from day one would double-count it.
+  // Before any year has ever been closed this is simply null, i.e. unchanged old behavior.
+  const incomeFloor = await netIncomeFloorDate(pool, asOf);
+  const netIncomeToDate = (await incomeStatement(incomeFloor, asOf)).netIncome;
   const totalEquity = totalEqAccounts + netIncomeToDate;
   res.json({
     assetRows, liabRows, eqRows, totalAssets, totalLiab, totalEquity, netIncomeToDate,
@@ -84,7 +130,7 @@ router.get('/balance-sheet', asyncHandler(async (req, res) => {
 }));
 
 router.get('/cash-flow', asyncHandler(async (req, res) => {
-  const { from, to } = req.query;
+  const { from, to } = await resolveRangeFromQuery(req.query);
   const { rows: cashAccounts } = await pool.query("SELECT id FROM accounts WHERE code IN ('1000','1010')");
   const dayBefore = (d) => { const x = new Date(d + 'T00:00:00'); x.setDate(x.getDate() - 1); return x.toISOString().slice(0, 10); };
 
@@ -128,7 +174,7 @@ router.get('/cash-flow', asyncHandler(async (req, res) => {
 }));
 
 router.get('/equity-statement', asyncHandler(async (req, res) => {
-  const { from, to } = req.query;
+  const { from, to } = await resolveRangeFromQuery(req.query);
   const { rows: eqAccounts } = await pool.query("SELECT * FROM accounts WHERE type = 'equity' AND is_active ORDER BY code");
   const dayBefore = (d) => { const x = new Date(d + 'T00:00:00'); x.setDate(x.getDate() - 1); return x.toISOString().slice(0, 10); };
   const rows = [];

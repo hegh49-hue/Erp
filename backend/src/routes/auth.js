@@ -6,6 +6,7 @@ const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { requireAuth } = require('../middleware/auth');
 const recovery = require('../services/recovery');
 const { notifyAdminsOfResetRequest, sendMail, isSmtpConfigured } = require('../services/mailer');
+const { appLog } = require('../services/appLog');
 const crypto = require('crypto');
 
 const router = express.Router();
@@ -43,20 +44,29 @@ async function findRecoverableAdmin(username) {
 }
 
 router.post('/login', asyncHandler(async (req, res) => {
-  const { username, password, branchWarehouseId, fiscalYear } = req.body;
+  const { username, password, branchWarehouseId, fiscalYearId } = req.body;
   if (!username || !password) throw new ApiError(400, 'اسم المستخدم وكلمة المرور مطلوبان');
   const { rows } = await pool.query('SELECT * FROM users WHERE username = $1 AND is_active', [username.trim()]);
   const user = rows[0];
-  if (!user) throw new ApiError(401, 'بيانات الدخول غير صحيحة');
+  // The response to the client is always the same generic message either way (never reveal
+  // whether a username exists) — this distinction is for main.log only, for diagnosing a
+  // locked-out admin who typed the wrong username vs. the wrong password.
+  if (!user) {
+    appLog('INFO', `محاولة دخول فاشلة: اسم المستخدم "${username.trim()}" غير موجود`);
+    throw new ApiError(401, 'بيانات الدخول غير صحيحة');
+  }
   const ok = await bcrypt.compare(password, user.password_hash);
-  if (!ok) throw new ApiError(401, 'بيانات الدخول غير صحيحة');
+  if (!ok) {
+    appLog('INFO', `محاولة دخول فاشلة: كلمة مرور خاطئة لاسم المستخدم "${username.trim()}"`);
+    throw new ApiError(401, 'بيانات الدخول غير صحيحة');
+  }
 
   // A user already fixed to one branch (the common case) always uses that branch, regardless
   // of what the login form submitted — the selector only matters for a user with none set.
   const effectiveBranchId = user.branch_warehouse_id || branchWarehouseId || null;
 
   const token = signToken(user);
-  res.json({ token, user: { ...userResponse(user), branchWarehouseId: effectiveBranchId, fiscalYear: fiscalYear || null } });
+  res.json({ token, user: { ...userResponse(user), branchWarehouseId: effectiveBranchId, fiscalYearId: fiscalYearId || null } });
 }));
 
 router.get('/me', requireAuth, (req, res) => res.json({ user: req.user }));

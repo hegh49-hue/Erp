@@ -2,6 +2,7 @@ const express = require('express');
 const { pool, withTransaction } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { postJournalEntry } = require('../services/accounting');
+const { assertPeriodOpen } = require('../services/fiscalPeriods');
 
 const router = express.Router();
 
@@ -34,9 +35,10 @@ router.post('/', asyncHandler(async (req, res) => {
 
 router.delete('/:id', asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const { rows } = await pool.query('SELECT source_type FROM journal_entries WHERE id = $1', [id]);
+  const { rows } = await pool.query('SELECT source_type, entry_date FROM journal_entries WHERE id = $1', [id]);
   if (!rows[0]) throw new ApiError(404, 'قيد غير موجود');
   if (rows[0].source_type !== 'manual') throw new ApiError(409, 'لا يمكن حذف قيد تلقائي من هنا — احذف المستند المصدر بدلاً منه');
+  await assertPeriodOpen(pool, rows[0].entry_date);
   await pool.query('DELETE FROM journal_entries WHERE id = $1', [id]);
   res.status(204).end();
 }));
