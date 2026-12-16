@@ -6,6 +6,7 @@ const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { requireRole } = require('../middleware/auth');
 const { getAccountByCode } = require('../services/inventory');
 const recovery = require('../services/recovery');
+const { getActiveLicense } = require('../services/licensing');
 
 const router = express.Router();
 
@@ -27,6 +28,14 @@ router.post('/', asyncHandler(async (req, res) => {
   if (!username || !password || !fullName || !role) throw new ApiError(400, 'كل الحقول مطلوبة');
   if (!['admin', 'accountant', 'cashier'].includes(role)) throw new ApiError(400, 'دور غير صالح');
   if (password.length < 8) throw new ApiError(400, 'كلمة المرور يجب ألا تقل عن 8 أحرف');
+
+  const license = await getActiveLicense(pool);
+  if (license && license.max_users) {
+    const { rows: countRows } = await pool.query('SELECT COUNT(*) AS n FROM users WHERE is_active');
+    if (Number(countRows[0].n) >= license.max_users) {
+      throw new ApiError(403, `الترخيص الحالي يسمح بحد أقصى ${license.max_users} مستخدمين نشطين — عطّل حساباً غير مستخدَم أو جدّد الترخيص لزيادة الحد.`);
+    }
+  }
 
   let cashierEntityId = null;
   if (role === 'cashier') {

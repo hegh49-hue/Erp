@@ -32,6 +32,7 @@
     </div>
     <button class="btn btn-blue" id="loginBtn" style="width:100%;">دخول</button>
     <div style="text-align:center; margin-top:12px;"><a href="#" id="forgotPasswordLink" style="font-size:12.5px;">نسيت كلمة المرور؟</a></div>
+    <div style="text-align:center; margin-top:6px;"><a href="#" id="vendorLoginLink" style="font-size:11px; color:var(--muted);">دخول المورّد</a></div>
   </div>
 </div>
 
@@ -131,6 +132,25 @@
   </div>
 </div>
 
+<!-- VENDOR LOGIN (owner/support access — see tools/vendor-license-tool for how the access
+     code is produced; this app only ever verifies a signature, it can never create one) -->
+<div class="modal-overlay" id="vendorLoginOverlay">
+  <div class="modal-box wide">
+    <div class="modal-close-bar"><button id="vendorLoginCloseBtn">✕</button></div>
+    <div style="padding:4px 20px 22px 20px;">
+      <h3 style="margin:0 0 6px 0;">دخول المورّد</h3>
+      <p style="font-size:12px; color:var(--muted); margin-top:0;">لموظفي الدعم الفني ومالك البرنامج المفوَّضين فقط. كل دخول يُسجَّل بشكل دائم ويظهر لمدير المنشأة.</p>
+      <div class="field"><label>رمز الدخول</label><textarea id="vendorAccessCode" rows="3" style="width:100%; font-family:'IBM Plex Mono',monospace; font-size:11px; padding:8px; border:1px solid var(--line); border-radius:8px; box-sizing:border-box;"></textarea></div>
+      <div class="field" id="vendorChallengeFieldWrap" style="display:none;">
+        <label>رقم التحدي (يُعطيك إياه مدير المنشأة بعد موافقته)</label>
+        <textarea id="vendorChallengeInput" rows="2" style="width:100%; font-family:'IBM Plex Mono',monospace; font-size:11px; padding:8px; border:1px solid var(--line); border-radius:8px; box-sizing:border-box;"></textarea>
+      </div>
+      <button class="btn btn-blue" id="vendorLoginBtn" style="width:100%;">دخول</button>
+      <div id="vendorLoginMsg" class="msg" style="display:none;"></div>
+    </div>
+  </div>
+</div>
+
 <!-- RECOVERY CODE REVEAL (one-time display, shown at setup, on new-admin creation, and
      after any successful password reset — the code is regenerated every time it's used) -->
 <div class="modal-overlay" id="recoveryCodeOverlay">
@@ -149,6 +169,29 @@
         <input type="checkbox" id="recoveryCodeConfirmCheck" style="width:auto;"> لقد حفظت هذا الرمز في مكان آمن
       </label>
       <button class="btn btn-blue" id="recoveryCodeContinueBtn" style="width:100%; margin-top:10px;" disabled>متابعة</button>
+    </div>
+  </div>
+</div>
+
+<!-- VENDOR SHELL (owner/support session — structurally separate from the regular app shell
+     on purpose: this is never a "role" inside the normal nav, it's a wholly different kind
+     of access with its own narrow, explicitly-listed set of actions) -->
+<div id="vendorShell" style="display:none; flex-direction:column; height:100vh; overflow:hidden;">
+  <div style="background:var(--stamp, #b23b3b); color:#fff; padding:10px 20px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+    <div>⚠ جلسة دعم فني نشطة — المستوى: <b id="vsLevelLabel"></b> — النطاق: <b id="vsScopeLabel"></b> — تنتهي: <b id="vsExpiryLabel"></b></div>
+    <button class="btn btn-outline btn-sm" id="vendorEndSessionBtn" style="background:#fff;">إنهاء الجلسة</button>
+  </div>
+  <div style="padding:24px; overflow-y:auto; flex:1;">
+    <div class="form-card" style="max-width:600px;">
+      <h3 style="margin-top:0;">نظرة عامة على المنشأة</h3>
+      <div id="vsOverview" class="empty-note">جارٍ التحميل...</div>
+    </div>
+    <div class="form-card" style="max-width:600px;" id="vsResetAdminCard">
+      <h3 style="margin-top:0;">إعادة تعيين كلمة مرور مدير المنشأة</h3>
+      <p style="font-size:12px; color:var(--muted);">هذا الإجراء مسجَّل ومعلن لمدير المنشأة، ويُلزَم بتغيير كلمة المرور فور دخوله.</p>
+      <div class="field"><label>اسم المستخدم</label><input id="vsResetAdminUsername"></div>
+      <button class="btn btn-blue" id="vsResetAdminBtn">إعادة التعيين</button>
+      <div id="vsResetAdminMsg" class="msg" style="display:none;"></div>
     </div>
   </div>
 </div>
@@ -217,6 +260,7 @@
   <div class="view active" id="view-home">
     <div class="panel-header"><h2>لوحة التطبيقات</h2></div>
     <div id="homeBackupAlert" class="msg err" style="display:none; margin-bottom:16px;"></div>
+    <div id="homeLicenseAlert" class="msg err" style="display:none; margin-bottom:16px;"></div>
     <div class="app-grid">
       <div class="app-card" data-open-app="accounting">
         <div class="app-icon" style="background:var(--blue-soft); color:var(--blue);">📊</div>
@@ -931,6 +975,31 @@
             <div id="rrMsg" class="msg" style="display:none;"></div>
           </div>
 
+          <!-- المستخدمون والصلاحيات > حسابات المورّد (قراءة فقط — شفافية غير قابلة للإيقاف) -->
+          <div class="settings-panel" id="sp-vendor-accounts">
+            <div class="panel-header"><h2>حسابات المورّد</h2></div>
+            <div class="form-card" style="max-width:640px;">
+              <p style="font-size:12.5px; color:var(--muted); margin-top:0;">
+                يملك هذا البرنامج مستويي دخول إضافيين لا يظهران في قائمة "المستخدمون": <b>مالك البرنامج</b> و<b>الدعم الفني</b>
+                المفوَّض من قِبَله. لا يملك أي منهما اسم مستخدم أو كلمة مرور في هذه القاعدة — الدخول يتم برمز موقَّع رقمياً
+                خاص بترخيصك وحده، ولا يمكن لأي منهما قراءة كلمات المرور أو تعديل فاتورة صدرت أو حذف قيد محاسبي. كل دخول،
+                وكل إجراء، يُسجَّل بشكل دائم أدناه ولا يمكن حذفه أو تعديله من داخل البرنامج.
+              </p>
+              <div id="vaChallengeArea"></div>
+            </div>
+            <div class="form-card" style="max-width:640px;">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <label style="font-size:13px; font-weight:800;">سجل جلسات الدعم الفني</label>
+                <span id="vaIntegrityBadge" class="badge">جارٍ التحقق...</span>
+              </div>
+              <table style="margin-top:10px;"><thead><tr><th>المستوى</th><th>النطاق</th><th>البداية</th><th>الحالة</th></tr></thead><tbody id="vaSessionsBody"></tbody></table>
+            </div>
+            <div class="form-card" style="max-width:640px;">
+              <label style="font-size:13px; font-weight:800;">سجل التدقيق الكامل</label>
+              <table style="margin-top:10px;"><thead><tr><th>الوقت</th><th>المستوى</th><th>الحدث</th><th>التفاصيل</th></tr></thead><tbody id="vaAuditBody"></tbody></table>
+            </div>
+          </div>
+
           <!-- نقاط البيع > الأصناف والمجموعات -->
           <div class="settings-panel" id="sp-items-shortcut">
             <div class="panel-header"><h2>الأصناف والمجموعات</h2></div>
@@ -1156,6 +1225,23 @@
             </div>
           </div>
 
+          <!-- النظام > الاشتراك والترخيص -->
+          <div class="settings-panel" id="sp-license">
+            <div class="panel-header"><h2>الاشتراك والترخيص</h2></div>
+            <div class="form-card" style="max-width:560px;">
+              <div id="licStatusBox"></div>
+            </div>
+            <div class="form-card" style="max-width:560px;">
+              <label style="display:block; font-size:13px; font-weight:800; margin-bottom:10px;">تفعيل ترخيص جديد</label>
+              <div class="field"><label>الصق محتوى ملف الترخيص، أو اختر الملف</label>
+                <textarea id="licFileText" rows="4" style="width:100%; font-family:'IBM Plex Mono',monospace; font-size:11px; padding:8px; border:1px solid var(--line); border-radius:8px; box-sizing:border-box;"></textarea>
+              </div>
+              <label class="file-btn">اختيار ملف الترخيص<input type="file" id="licFileInput" accept=".lic,.txt"></label>
+              <button class="btn btn-blue" id="licActivateBtn" style="margin-right:10px;">تفعيل الترخيص</button>
+              <div id="licActivateMsg" class="msg" style="display:none; margin-top:10px;"></div>
+            </div>
+          </div>
+
         </div>
       </div>
     </div>
@@ -1216,6 +1302,7 @@
 <script src="js/branches.js"></script>
 <script src="js/reservations.js"></script>
 <script src="js/fiscalYears.js"></script>
+<script src="js/vendorLicensing.js"></script>
 <script src="js/settingsTree.js"></script>
 <script src="js/main.js"></script>
 </body>

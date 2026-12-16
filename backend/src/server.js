@@ -23,6 +23,8 @@ const branchOrdersRoutes = require('./routes/branchOrders');
 const productionRoutes = require('./routes/production');
 const reservationsRoutes = require('./routes/reservations');
 const fiscalYearsRoutes = require('./routes/fiscalYears');
+const licenseRoutes = require('./routes/license');
+const vendorRoutes = require('./routes/vendor');
 const backupRoutes = require('./routes/backup');
 
 const app = express();
@@ -31,25 +33,46 @@ app.use(express.json({ limit: '5mb' }));
 
 app.get('/api/health', (req, res) => res.json({ ok: true }));
 
+// Once a license has lapsed past its grace period with expiry_behavior='read_only_after_grace',
+// block new writes to core business data — but never logins, settings, user management,
+// backup/export, or license activation/vendor access, since point 5 explicitly requires data
+// never to be held hostage and export/backup to always stay available. A missing or still-
+// valid license is the overwhelmingly common case and costs one cheap indexed query.
+const { getActiveLicense, computeLicenseStatus } = require('./services/licensing');
+const { pool: _pool } = require('./db/pool');
+async function blockWritesIfReadOnly(req, res, next) {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+  try {
+    const license = await getActiveLicense(_pool);
+    const status = computeLicenseStatus(license);
+    if (status.isReadOnly) {
+      return res.status(403).json({ error: `انتهت مدة الاشتراك وفترة السماح (${license.grace_period_days} يوماً) — البرنامج في وضع القراءة فقط الآن. التصدير والنسخ الاحتياطي ما زالا متاحين، ولن تُفقد أي بيانات. جدّد الترخيص من الإعدادات ← عام ← الاشتراك والترخيص.` });
+    }
+  } catch { /* licensing not configured on this install at all — never block */ }
+  next();
+}
+
 app.use('/api/setup', setupRoutes);
 app.use('/api/auth', authRoutes);
-app.use('/api/accounts', requireAuth, requireRole('admin', 'accountant'), accountsRoutes);
-app.use('/api/subledger', requireAuth, requireRole('admin', 'accountant'), subledgerRoutes);
-app.use('/api/journal', requireAuth, requireRole('admin', 'accountant'), journalRoutes);
+app.use('/api/accounts', requireAuth, requireRole('admin', 'accountant'), blockWritesIfReadOnly, accountsRoutes);
+app.use('/api/subledger', requireAuth, requireRole('admin', 'accountant'), blockWritesIfReadOnly, subledgerRoutes);
+app.use('/api/journal', requireAuth, requireRole('admin', 'accountant'), blockWritesIfReadOnly, journalRoutes);
 app.use('/api/reports', requireAuth, requireRole('admin', 'accountant'), reportsRoutes);
 app.use('/api/settings', requireAuth, settingsRoutes);
-app.use('/api/channels', requireAuth, channelsRoutes);
-app.use('/api/inventory', requireAuth, inventoryRoutes);
-app.use('/api/pos', requireAuth, posRoutes);
+app.use('/api/channels', requireAuth, blockWritesIfReadOnly, channelsRoutes);
+app.use('/api/inventory', requireAuth, blockWritesIfReadOnly, inventoryRoutes);
+app.use('/api/pos', requireAuth, blockWritesIfReadOnly, posRoutes);
 app.use('/api/users', requireAuth, requireRole('admin'), usersRoutes);
-app.use('/api/customers', requireAuth, customersRoutes);
-app.use('/api/disbursements', requireAuth, disbursementsRoutes);
-app.use('/api/purchase-requests', requireAuth, purchaseRequestsRoutes);
+app.use('/api/customers', requireAuth, blockWritesIfReadOnly, customersRoutes);
+app.use('/api/disbursements', requireAuth, blockWritesIfReadOnly, disbursementsRoutes);
+app.use('/api/purchase-requests', requireAuth, blockWritesIfReadOnly, purchaseRequestsRoutes);
 app.use('/api/export', requireAuth, exportRoutes);
-app.use('/api/branch-orders', requireAuth, branchOrdersRoutes);
-app.use('/api/production-orders', requireAuth, productionRoutes);
-app.use('/api/reservations', requireAuth, reservationsRoutes);
+app.use('/api/branch-orders', requireAuth, blockWritesIfReadOnly, branchOrdersRoutes);
+app.use('/api/production-orders', requireAuth, blockWritesIfReadOnly, productionRoutes);
+app.use('/api/reservations', requireAuth, blockWritesIfReadOnly, reservationsRoutes);
 app.use('/api/fiscal-years', requireAuth, requireRole('admin', 'accountant'), fiscalYearsRoutes);
+app.use('/api/license', requireAuth, licenseRoutes);
+app.use('/api/vendor', vendorRoutes);
 app.use('/api/backup', requireAuth, requireRole('admin'), backupRoutes);
 
 const frontendDir = path.join(__dirname, '..', '..', 'frontend');

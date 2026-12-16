@@ -31,6 +31,7 @@ const SETTINGS_TREE = [
       { id: 'users-list', label: 'المستخدمون', render: renderUsersPanel },
       { id: 'admin-profile', label: 'ملف مدير النظام', render: renderSecurityPanel },
       { id: 'reset-requests', label: 'طلبات استعادة كلمات المرور', render: renderResetRequestsPanel },
+      { id: 'vendor-accounts', label: 'حسابات المورّد', render: renderVendorAccountsPanel },
     ],
   },
   {
@@ -58,6 +59,7 @@ const SETTINGS_TREE = [
       { id: 'backup', label: 'النسخ الاحتياطي والاستعادة', render: renderBackupSection },
       { id: 'device', label: 'أداء الجهاز والدعم الفني', render: renderDevicePerformanceSection },
       { id: 'smtp', label: 'البريد (SMTP)', render: renderSmtpPanel },
+      { id: 'license', label: 'الاشتراك والترخيص', render: renderLicensePanel },
     ],
   },
 ];

@@ -4,25 +4,36 @@ function showLogin() {
   document.getElementById('setupWrap').style.display = 'none';
   document.getElementById('loginWrap').style.display = 'flex';
   document.getElementById('appShell').style.display = 'none';
+  document.getElementById('vendorShell').style.display = 'none';
 }
 function showSetup() {
   document.getElementById('loginWrap').style.display = 'none';
   document.getElementById('setupWrap').style.display = 'flex';
   document.getElementById('appShell').style.display = 'none';
+  document.getElementById('vendorShell').style.display = 'none';
 }
 function showApp() {
   document.getElementById('setupWrap').style.display = 'none';
   document.getElementById('loginWrap').style.display = 'none';
   document.getElementById('forcedChangeWrap').style.display = 'none';
+  document.getElementById('vendorShell').style.display = 'none';
   document.getElementById('appShell').style.display = 'flex';
 }
 function showForcedPasswordChange() {
   document.getElementById('setupWrap').style.display = 'none';
   document.getElementById('loginWrap').style.display = 'none';
   document.getElementById('appShell').style.display = 'none';
+  document.getElementById('vendorShell').style.display = 'none';
   document.getElementById('forcedChangeError').textContent = '';
   ['forcedChangeCurrent', 'forcedChangeNew', 'forcedChangeConfirm'].forEach((id) => { document.getElementById(id).value = ''; });
   document.getElementById('forcedChangeWrap').style.display = 'flex';
+}
+function showVendorShell() {
+  document.getElementById('setupWrap').style.display = 'none';
+  document.getElementById('loginWrap').style.display = 'none';
+  document.getElementById('forcedChangeWrap').style.display = 'none';
+  document.getElementById('appShell').style.display = 'none';
+  document.getElementById('vendorShell').style.display = 'flex';
 }
 
 // Which top-level apps and POS sub-tabs each role may open — mirrors the
@@ -80,6 +91,7 @@ async function applyLoginScreenOptions() {
       const current = years.find((y) => y.start_date <= todayStr && y.end_date >= todayStr);
       if (current) sel.value = current.id;
     }
+    window.vendorChallengeRequired = !!status.vendorChallengeRequired;
   } catch { /* both fields just stay hidden */ }
 }
 
@@ -230,6 +242,7 @@ function openApp(appKey) {
     initSettingsTree();
   } else if (appKey === 'home') {
     checkBackupAlert();
+    checkLicenseAlert();
   }
 }
 

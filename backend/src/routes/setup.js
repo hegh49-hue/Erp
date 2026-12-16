@@ -4,6 +4,7 @@ const { pool, withTransaction } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { DEFAULT_USERNAME, DEFAULT_PASSWORD } = require('../config/defaultAdmin');
 const recovery = require('../services/recovery');
+const licensing = require('../services/licensing');
 
 const router = express.Router();
 
@@ -26,6 +27,8 @@ router.get('/status', asyncHandler(async (req, res) => {
   const { rows: companyRows } = await pool.query('SELECT login_show_fiscal_year FROM companies ORDER BY created_at LIMIT 1');
   const { rows: openYearRows } = await pool.query("SELECT id, name, start_date, end_date FROM fiscal_years WHERE status = 'open' ORDER BY start_date DESC");
   const multipleBranches = whRows.length > 1;
+  const license = await licensing.getActiveLicense(pool);
+  const licenseStatus = licensing.computeLicenseStatus(license);
   res.json({
     needsSetup: await needsSetup(),
     // Lets the login screen decide, before any authentication, whether to show the optional
@@ -36,6 +39,11 @@ router.get('/status', asyncHandler(async (req, res) => {
     branches: multipleBranches ? whRows.map((w) => ({ id: w.id, name: w.name })) : [],
     loginShowFiscalYear: !!companyRows[0]?.login_show_fiscal_year,
     openFiscalYears: openYearRows,
+    // Whether the "دخول المورّد" link at the login screen needs a facility-approved
+    // challenge number alongside the access code — never reveals anything about the
+    // license itself beyond this one yes/no, same minimal-disclosure principle as the
+    // existing vendor-recovery "available" check.
+    vendorChallengeRequired: !!licenseStatus.challengeRequired,
   });
 }));
 
