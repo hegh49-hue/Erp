@@ -1,7 +1,7 @@
 require('dotenv').config();
 const bcrypt = require('bcryptjs');
 const { pool } = require('../src/db/pool');
-const { DEFAULT_EMAIL, DEFAULT_PASSWORD } = require('../src/config/defaultAdmin');
+const { DEFAULT_USERNAME, DEFAULT_EMAIL, DEFAULT_PASSWORD } = require('../src/config/defaultAdmin');
 
 // Runs on every launch (not just the very first one): if the users table is empty —
 // whether because this truly is a fresh install, or because an earlier crash left
@@ -18,10 +18,10 @@ async function runSeed() {
   }
   const hash = await bcrypt.hash(DEFAULT_PASSWORD, 10);
   await pool.query(
-    'INSERT INTO users (email, password_hash, full_name, role) VALUES ($1,$2,$3,$4)',
-    [DEFAULT_EMAIL, hash, 'مدير النظام', 'admin']
+    'INSERT INTO users (username, email, password_hash, full_name, role) VALUES ($1,$2,$3,$4,$5)',
+    [DEFAULT_USERNAME, DEFAULT_EMAIL, hash, 'مدير النظام', 'admin']
   );
-  console.log(`seed: created default admin user: ${DEFAULT_EMAIL} / ${DEFAULT_PASSWORD}`);
+  console.log(`seed: created default admin user: ${DEFAULT_USERNAME} / ${DEFAULT_PASSWORD}`);
   return { userCount: 1, adminCreated: true };
 }
 

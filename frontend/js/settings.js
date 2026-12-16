@@ -51,9 +51,11 @@ async function renderCompanyPanel() {
   renderLogoPreview();
 }
 
-// ---------- المستخدمون والصلاحيات > أماني (حسابي) ----------
+// ---------- المستخدمون والصلاحيات > ملف مدير النظام ----------
 function renderSecurityPanel() {
+  document.getElementById('secUsername').value = currentUser?.username || '';
   document.getElementById('secEmail').value = currentUser?.email || '';
+  document.getElementById('secPhone').value = currentUser?.phone || '';
 }
 
 // ---------- Device performance / support tools (desktop app only) ----------
@@ -281,6 +283,7 @@ document.getElementById('saveCompanyBtn').onclick = async () => {
 
 document.getElementById('saveSecurityBtn').onclick = async () => {
   const newEmail = document.getElementById('secEmail').value.trim();
+  const newPhone = document.getElementById('secPhone').value.trim();
   const currentPassword = document.getElementById('secCurrentPassword').value;
   const newPassword = document.getElementById('secNewPassword').value;
   const confirmPassword = document.getElementById('secConfirmPassword').value;
@@ -288,17 +291,57 @@ document.getElementById('saveSecurityBtn').onclick = async () => {
   if (!currentPassword) { msg.className = 'msg err'; msg.textContent = 'أدخل كلمة المرور الحالية للتأكيد'; msg.style.display = 'block'; return; }
   if (newPassword && newPassword !== confirmPassword) { msg.className = 'msg err'; msg.textContent = 'كلمة المرور الجديدة غير مطابقة للتأكيد'; msg.style.display = 'block'; return; }
   try {
-    await Api.put('/auth/me', { currentPassword, newEmail, newPassword: newPassword || undefined, confirmPassword: newPassword ? confirmPassword : undefined });
+    await Api.put('/auth/me', { currentPassword, newEmail, newPhone, newPassword: newPassword || undefined, confirmPassword: newPassword ? confirmPassword : undefined });
     msg.className = 'msg ok'; msg.textContent = '✓ تم الحفظ — يرجى تسجيل الدخول من جديد'; msg.style.display = 'block';
     setTimeout(() => {
       Api.setToken(null);
       currentUser = null;
-      document.getElementById('loginEmail').value = newEmail;
+      document.getElementById('loginUsername').value = document.getElementById('secUsername').value;
       document.getElementById('loginPassword').value = '';
       showLogin();
+      applyLoginScreenOptions();
     }, 1200);
   } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block'; }
 };
+
+// ---------- النظام > البريد (SMTP) ----------
+async function renderSmtpPanel() {
+  const company = await Api.get('/settings/company').catch(() => null);
+  if (company) {
+    document.getElementById('smtpHost').value = company.smtp_host || '';
+    document.getElementById('smtpPort').value = company.smtp_port || '';
+    document.getElementById('smtpUser').value = company.smtp_user || '';
+    document.getElementById('smtpPassword').value = '';
+    document.getElementById('smtpPassword').placeholder = company.smtp_password_set ? '•••••• (محفوظة — اتركه فارغاً للإبقاء عليها)' : 'اتركه فارغاً إن لم يكن الخادم يتطلب كلمة مرور';
+    document.getElementById('smtpSender').value = company.smtp_sender || '';
+    document.getElementById('smtpSecure').checked = !!company.smtp_secure;
+  }
+}
+document.getElementById('smtpSaveBtn').addEventListener('click', async () => {
+  const msg = document.getElementById('smtpMsg');
+  msg.style.display = 'none';
+  const smtpPassword = document.getElementById('smtpPassword').value;
+  try {
+    await Api.put('/settings/smtp', {
+      smtpHost: document.getElementById('smtpHost').value.trim() || null,
+      smtpPort: Number(document.getElementById('smtpPort').value) || null,
+      smtpUser: document.getElementById('smtpUser').value.trim() || null,
+      smtpPassword: smtpPassword || undefined,
+      smtpSender: document.getElementById('smtpSender').value.trim() || null,
+      smtpSecure: document.getElementById('smtpSecure').checked,
+    });
+    msg.className = 'msg ok'; msg.textContent = '✓ تم الحفظ'; msg.style.display = 'block';
+    renderSmtpPanel();
+  } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block'; }
+});
+document.getElementById('smtpTestBtn').addEventListener('click', async () => {
+  const msg = document.getElementById('smtpMsg');
+  msg.className = 'msg'; msg.textContent = 'جارٍ الإرسال...'; msg.style.display = 'block';
+  try {
+    await Api.post('/settings/smtp/test', {});
+    msg.className = 'msg ok'; msg.textContent = `✓ تم إرسال بريد تجريبي إلى ${currentUser?.email || 'بريد المدير'}`; msg.style.display = 'block';
+  } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block'; }
+});
 
 document.getElementById('addChannelBtn').onclick = async () => {
   const name = document.getElementById('chName').value.trim();

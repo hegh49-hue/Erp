@@ -13,7 +13,16 @@ function showSetup() {
 function showApp() {
   document.getElementById('setupWrap').style.display = 'none';
   document.getElementById('loginWrap').style.display = 'none';
+  document.getElementById('forcedChangeWrap').style.display = 'none';
   document.getElementById('appShell').style.display = 'flex';
+}
+function showForcedPasswordChange() {
+  document.getElementById('setupWrap').style.display = 'none';
+  document.getElementById('loginWrap').style.display = 'none';
+  document.getElementById('appShell').style.display = 'none';
+  document.getElementById('forcedChangeError').textContent = '';
+  ['forcedChangeCurrent', 'forcedChangeNew', 'forcedChangeConfirm'].forEach((id) => { document.getElementById(id).value = ''; });
+  document.getElementById('forcedChangeWrap').style.display = 'flex';
 }
 
 // Which top-level apps and POS sub-tabs each role may open — mirrors the
@@ -50,6 +59,22 @@ function applyRoleVisibility() {
   });
 }
 
+/** Shows/fills the login screen's optional "الفرع"/"السنة المالية" fields from the no-auth
+ * /setup/status check — a user already fixed to one branch never sees the selector anyway
+ * (the server silently overrides whatever it submits, see POST /auth/login). */
+async function applyLoginScreenOptions() {
+  try {
+    const status = await Api.get('/setup/status');
+    document.getElementById('loginBranchField').style.display = status.multipleBranches ? 'block' : 'none';
+    if (status.multipleBranches) {
+      const sel = document.getElementById('loginBranch');
+      sel.innerHTML = '<option value="">(بدون تحديد)</option>' + (status.branches || []).map((b) => `<option value="${b.id}">${escapeHtml(b.name)}</option>`).join('');
+    }
+    document.getElementById('loginFiscalYearField').style.display = status.loginShowFiscalYear ? 'block' : 'none';
+    if (status.loginShowFiscalYear) document.getElementById('loginFiscalYear').value = new Date().getFullYear();
+  } catch { /* both fields just stay hidden */ }
+}
+
 async function tryResumeSession() {
   try {
     const { needsSetup } = await Api.get('/setup/status');
@@ -59,33 +84,41 @@ async function tryResumeSession() {
     // than getting stuck on a blank screen — a real setup need will show up
     // again on the next load.
   }
-  if (!Api.token) { showLogin(); return; }
+  if (!Api.token) { showLogin(); applyLoginScreenOptions(); return; }
   try {
     const { user } = await Api.get('/auth/me');
     currentUser = user;
+    if (user.mustChangePassword) { showForcedPasswordChange(); return; }
     document.getElementById('hdrUserName').textContent = user.fullName;
     showApp();
     applyRoleVisibility();
     await loadCompanyHeader();
+    refreshPendingResetRequestsBadge();
     openApp(ROLE_APPS[user.role]?.includes('home') ? 'home' : ROLE_APPS[user.role][0]);
   } catch (err) {
     showLogin();
+    applyLoginScreenOptions();
   }
 }
 
 document.getElementById('loginBtn').onclick = async () => {
-  const email = document.getElementById('loginEmail').value.trim();
+  const username = document.getElementById('loginUsername').value.trim();
   const password = document.getElementById('loginPassword').value;
+  const branchWarehouseId = document.getElementById('loginBranch').value || null;
+  const fiscalYearField = document.getElementById('loginFiscalYearField');
+  const fiscalYear = fiscalYearField.style.display !== 'none' ? Number(document.getElementById('loginFiscalYear').value) || null : null;
   const errEl = document.getElementById('loginError');
   errEl.textContent = '';
   try {
-    const { token, user } = await Api.post('/auth/login', { email, password });
+    const { token, user } = await Api.post('/auth/login', { username, password, branchWarehouseId, fiscalYear });
     Api.setToken(token);
     currentUser = user;
+    if (user.mustChangePassword) { showForcedPasswordChange(); return; }
     document.getElementById('hdrUserName').textContent = user.fullName;
     showApp();
     applyRoleVisibility();
     await loadCompanyHeader();
+    refreshPendingResetRequestsBadge();
     openApp('home');
   } catch (err) {
     errEl.textContent = err.message;
@@ -94,20 +127,21 @@ document.getElementById('loginBtn').onclick = async () => {
 document.getElementById('loginPassword').addEventListener('keydown', (e) => { if (e.key === 'Enter') document.getElementById('loginBtn').click(); });
 
 document.getElementById('setupBtn').onclick = async () => {
-  const email = document.getElementById('setupEmail').value.trim();
+  const username = document.getElementById('setupUsername').value.trim();
   const password = document.getElementById('setupPassword').value;
   const confirm = document.getElementById('setupPasswordConfirm').value;
   const errEl = document.getElementById('setupError');
   errEl.textContent = '';
-  if (!email || !password) { errEl.textContent = 'البريد وكلمة المرور مطلوبان'; return; }
+  if (!username || !password) { errEl.textContent = 'اسم المستخدم وكلمة المرور مطلوبان'; return; }
   if (password.length < 8) { errEl.textContent = 'كلمة المرور يجب ألا تقل عن 8 أحرف'; return; }
   if (password !== confirm) { errEl.textContent = 'كلمة المرور وتأكيدها غير متطابقين'; return; }
   try {
-    const { user, recoveryCode } = await Api.post('/setup/admin', { email, password });
-    showRecoveryCodeModal(recoveryCode, user.email, () => {
-      document.getElementById('loginEmail').value = email;
+    const { user, recoveryCode } = await Api.post('/setup/admin', { username, password });
+    showRecoveryCodeModal(recoveryCode, user.username, () => {
+      document.getElementById('loginUsername').value = username;
       document.getElementById('loginPassword').value = '';
       showLogin();
+      applyLoginScreenOptions();
       document.getElementById('loginError').textContent = 'تم إنشاء حساب المدير — سجّل الدخول الآن';
     });
   } catch (err) {
@@ -116,7 +150,31 @@ document.getElementById('setupBtn').onclick = async () => {
 };
 document.getElementById('setupPasswordConfirm').addEventListener('keydown', (e) => { if (e.key === 'Enter') document.getElementById('setupBtn').click(); });
 
-document.getElementById('logoutBtn').onclick = () => { Api.setToken(null); currentUser = null; showLogin(); };
+document.getElementById('logoutBtn').onclick = () => { Api.setToken(null); currentUser = null; showLogin(); applyLoginScreenOptions(); };
+
+document.getElementById('forcedChangeBtn').onclick = async () => {
+  const currentPassword = document.getElementById('forcedChangeCurrent').value;
+  const newPassword = document.getElementById('forcedChangeNew').value;
+  const confirmPassword = document.getElementById('forcedChangeConfirm').value;
+  const errEl = document.getElementById('forcedChangeError');
+  errEl.textContent = '';
+  if (!currentPassword || !newPassword) { errEl.textContent = 'كل الحقول مطلوبة'; return; }
+  if (newPassword.length < 8) { errEl.textContent = 'كلمة المرور الجديدة يجب ألا تقل عن 8 أحرف'; return; }
+  if (newPassword !== confirmPassword) { errEl.textContent = 'كلمة المرور الجديدة وتأكيدها غير متطابقين'; return; }
+  try {
+    const { user } = await Api.put('/auth/me', { currentPassword, newPassword, confirmPassword });
+    currentUser = user;
+    document.getElementById('hdrUserName').textContent = user.fullName;
+    showApp();
+    applyRoleVisibility();
+    await loadCompanyHeader();
+    refreshPendingResetRequestsBadge();
+    openApp('home');
+  } catch (err) {
+    errEl.textContent = err.message;
+  }
+};
+document.getElementById('forcedChangeConfirm').addEventListener('keydown', (e) => { if (e.key === 'Enter') document.getElementById('forcedChangeBtn').click(); });
 
 async function loadCompanyHeader() {
   try {

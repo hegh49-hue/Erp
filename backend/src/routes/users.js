@@ -1,16 +1,19 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
 const { pool, withTransaction } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
+const { requireRole } = require('../middleware/auth');
 const { getAccountByCode } = require('../services/inventory');
 const recovery = require('../services/recovery');
 
 const router = express.Router();
 
+const USER_SELECT_COLS = 'u.id, u.username, u.full_name, u.role, u.is_active, u.must_change_password, u.cashier_entity_id, c.name AS cashier_name, u.branch_warehouse_id, w.name AS branch_warehouse_name, u.created_at';
+
 router.get('/', asyncHandler(async (req, res) => {
   const { rows } = await pool.query(
-    `SELECT u.id, u.email, u.full_name, u.role, u.is_active, u.cashier_entity_id, c.name AS cashier_name,
-            u.branch_warehouse_id, w.name AS branch_warehouse_name, u.created_at
+    `SELECT ${USER_SELECT_COLS}
      FROM users u
      LEFT JOIN subledger_entities c ON c.id = u.cashier_entity_id
      LEFT JOIN subledger_entities w ON w.id = u.branch_warehouse_id
@@ -20,8 +23,8 @@ router.get('/', asyncHandler(async (req, res) => {
 }));
 
 router.post('/', asyncHandler(async (req, res) => {
-  const { email, password, fullName, role, cashierName } = req.body;
-  if (!email || !password || !fullName || !role) throw new ApiError(400, 'كل الحقول مطلوبة');
+  const { username, password, fullName, role, cashierName } = req.body;
+  if (!username || !password || !fullName || !role) throw new ApiError(400, 'كل الحقول مطلوبة');
   if (!['admin', 'accountant', 'cashier'].includes(role)) throw new ApiError(400, 'دور غير صالح');
   if (password.length < 8) throw new ApiError(400, 'كلمة المرور يجب ألا تقل عن 8 أحرف');
 
@@ -41,31 +44,32 @@ router.post('/', asyncHandler(async (req, res) => {
   try {
     const result = await withTransaction(async (client) => {
       const { rows } = await client.query(
-        `INSERT INTO users (email, password_hash, full_name, role, cashier_entity_id) VALUES ($1,$2,$3,$4,$5)
-         RETURNING id, email, full_name, role, is_active, cashier_entity_id, created_at`,
-        [email, passwordHash, fullName, role, cashierEntityId]
+        `INSERT INTO users (username, password_hash, full_name, role, cashier_entity_id) VALUES ($1,$2,$3,$4,$5)
+         RETURNING id, username, full_name, role, is_active, cashier_entity_id, created_at`,
+        [username.trim(), passwordHash, fullName, role, cashierEntityId]
       );
       const user = rows[0];
-      // Every admin account gets its own recovery code (point 1) — not just the first one
-      // created at setup — returned once here for whoever created the account to hand to
-      // (or print for) the new admin.
+      // Every admin account gets its own recovery code (point 1 of the earlier recovery
+      // feature) — not just the first one created at setup — returned once here for whoever
+      // created the account to hand to (or print for) the new admin. Regular (non-admin)
+      // accounts never get one: their own recovery is the admin-approved request flow.
       let recoveryCode = null;
       if (role === 'admin') {
         recoveryCode = await recovery.generateAndStoreRecoveryCode(client, user.id);
-        await recovery.logSecurityEvent(client, { eventType: 'recovery_code_regenerated', userId: user.id, email: user.email, detail: 'إنشاء رمز استرداد عند إنشاء حساب مدير جديد' });
+        await recovery.logSecurityEvent(client, { eventType: 'recovery_code_regenerated', userId: user.id, email: user.username, detail: 'إنشاء رمز استرداد عند إنشاء حساب مدير جديد' });
       }
       return { user, recoveryCode };
     });
     res.status(201).json(result);
   } catch (err) {
-    if (err.code === 'SQLITE_CONSTRAINT_UNIQUE') throw new ApiError(409, 'البريد الإلكتروني مستخدم مسبقاً');
+    if (err.code === 'SQLITE_CONSTRAINT_UNIQUE') throw new ApiError(409, 'اسم المستخدم مستخدم مسبقاً');
     throw err;
   }
 }));
 
 router.put('/:id', asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const { fullName, role, isActive, newPassword, branchWarehouseId } = req.body;
+  const { fullName, username, role, isActive, newPassword, branchWarehouseId } = req.body;
   if (role && !['admin', 'accountant', 'cashier'].includes(role)) throw new ApiError(400, 'دور غير صالح');
 
   const { rows: existing } = await pool.query('SELECT * FROM users WHERE id = $1', [id]);
@@ -76,13 +80,87 @@ router.put('/:id', asyncHandler(async (req, res) => {
     if (newPassword.length < 8) throw new ApiError(400, 'كلمة المرور يجب ألا تقل عن 8 أحرف');
     passwordHash = await bcrypt.hash(newPassword, 10);
   }
+  try {
+    const { rows } = await pool.query(
+      `UPDATE users SET full_name = $1, username = $2, role = COALESCE($3, role), is_active = $4, password_hash = $5, branch_warehouse_id = $6 WHERE id = $7
+       RETURNING id, username, full_name, role, is_active, cashier_entity_id, branch_warehouse_id, created_at`,
+      [fullName ?? existing[0].full_name, username?.trim() || existing[0].username, role || null,
+        isActive !== undefined ? !!isActive : existing[0].is_active, passwordHash,
+        branchWarehouseId !== undefined ? (branchWarehouseId || null) : existing[0].branch_warehouse_id, id]
+    );
+    res.json(rows[0]);
+  } catch (err) {
+    if (err.code === 'SQLITE_CONSTRAINT_UNIQUE') throw new ApiError(409, 'اسم المستخدم مستخدم مسبقاً');
+    throw err;
+  }
+}));
+
+// ---------- Password-reset requests (admin review of regular users' "نسيت كلمة المرور؟") ----------
+const TEMP_PASSWORD_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+function randomTempPassword(len = 10) {
+  let out = '';
+  for (let i = 0; i < len; i += 1) out += TEMP_PASSWORD_ALPHABET[crypto.randomInt(TEMP_PASSWORD_ALPHABET.length)];
+  return out;
+}
+
+router.get('/reset-requests', requireRole('admin'), asyncHandler(async (req, res) => {
+  const status = ['pending', 'approved', 'rejected'].includes(req.query.status) ? req.query.status : null;
+  const params = [];
+  let where = '';
+  if (status) { params.push(status); where = 'WHERE r.status = $1'; }
   const { rows } = await pool.query(
-    `UPDATE users SET full_name = $1, role = COALESCE($2, role), is_active = $3, password_hash = $4, branch_warehouse_id = $5 WHERE id = $6
-     RETURNING id, email, full_name, role, is_active, cashier_entity_id, branch_warehouse_id, created_at`,
-    [fullName ?? existing[0].full_name, role || null, isActive !== undefined ? !!isActive : existing[0].is_active, passwordHash,
-      branchWarehouseId !== undefined ? (branchWarehouseId || null) : existing[0].branch_warehouse_id, id]
+    `SELECT r.*, u.full_name AS user_full_name, u.username AS user_username, ru.full_name AS resolved_by_name
+     FROM password_reset_requests r
+     JOIN users u ON u.id = r.user_id
+     LEFT JOIN users ru ON ru.id = r.resolved_by
+     ${where} ORDER BY r.requested_at DESC LIMIT 200`,
+    params
   );
-  res.json(rows[0]);
+  res.json(rows);
+}));
+
+router.get('/reset-requests/pending-count', requireRole('admin'), asyncHandler(async (req, res) => {
+  const { rows } = await pool.query("SELECT COUNT(*) AS n FROM password_reset_requests WHERE status = 'pending'");
+  res.json({ count: Number(rows[0].n) });
+}));
+
+router.post('/reset-requests/:id/approve', requireRole('admin'), asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { newPassword } = req.body;
+  const tempPassword = (newPassword && newPassword.trim()) || randomTempPassword();
+  if (tempPassword.length < 8) throw new ApiError(400, 'كلمة المرور المؤقتة يجب ألا تقل عن 8 أحرف');
+
+  const result = await withTransaction(async (client) => {
+    const { rows } = await client.query("SELECT * FROM password_reset_requests WHERE id = $1 AND status = 'pending'", [id]);
+    const request = rows[0];
+    if (!request) throw new ApiError(404, 'الطلب غير موجود أو تمت معالجته مسبقاً');
+
+    const passwordHash = await bcrypt.hash(tempPassword, 10);
+    await client.query('UPDATE users SET password_hash = $1, must_change_password = true WHERE id = $2', [passwordHash, request.user_id]);
+    await client.query(
+      "UPDATE password_reset_requests SET status = 'approved', resolved_at = $1, resolved_by = $2 WHERE id = $3",
+      [new Date().toISOString(), req.user.id, id]
+    );
+    const { rows: userRows } = await client.query('SELECT username FROM users WHERE id = $1', [request.user_id]);
+    await recovery.logSecurityEvent(client, {
+      eventType: 'password_reset_approved', userId: request.user_id, email: userRows[0]?.username,
+      detail: `كلمة مرور مؤقتة عُيّنت بواسطة ${req.user.fullName || req.user.id}`,
+    });
+    return { tempPassword };
+  });
+  res.json(result);
+}));
+
+router.post('/reset-requests/:id/reject', requireRole('admin'), asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { rows } = await pool.query("SELECT * FROM password_reset_requests WHERE id = $1 AND status = 'pending'", [id]);
+  if (!rows[0]) throw new ApiError(404, 'الطلب غير موجود أو تمت معالجته مسبقاً');
+  await pool.query(
+    "UPDATE password_reset_requests SET status = 'rejected', resolved_at = $1, resolved_by = $2 WHERE id = $3",
+    [new Date().toISOString(), req.user.id, id]
+  );
+  await recovery.logSecurityEvent(pool, { eventType: 'password_reset_rejected', userId: rows[0].user_id, detail: `رفض بواسطة ${req.user.fullName || req.user.id}` });
+  res.json({ ok: true });
 }));
 
 module.exports = router;
