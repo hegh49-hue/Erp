@@ -28,7 +28,8 @@ const SETTINGS_TREE = [
   {
     id: 'users', label: 'المستخدمون والصلاحيات', children: [
       { id: 'users-list', label: 'المستخدمون', render: renderUsersPanel },
-      { id: 'my-security', label: 'أماني (حسابي)', render: renderSecurityPanel },
+      { id: 'admin-profile', label: 'ملف مدير النظام', render: renderSecurityPanel },
+      { id: 'reset-requests', label: 'طلبات استعادة كلمات المرور', render: renderResetRequestsPanel },
     ],
   },
   {
@@ -55,12 +56,39 @@ const SETTINGS_TREE = [
     id: 'system', label: 'النظام', children: [
       { id: 'backup', label: 'النسخ الاحتياطي والاستعادة', render: renderBackupSection },
       { id: 'device', label: 'أداء الجهاز والدعم الفني', render: renderDevicePerformanceSection },
+      { id: 'smtp', label: 'البريد (SMTP)', render: renderSmtpPanel },
     ],
   },
 ];
 
 let settingsOpenNodeId = null;
 let settingsDirty = false;
+
+// Pending password-reset-request count — shown as a badge both on the header's "الإعدادات"
+// nav button and on the "طلبات استعادة كلمات المرور" tree leaf itself, so the admin notices
+// a new request without having to open settings first.
+let pendingResetRequestsCount = 0;
+async function refreshPendingResetRequestsBadge() {
+  if (currentUser?.role !== 'admin') { pendingResetRequestsCount = 0; return; }
+  try {
+    const { count } = await Api.get('/users/reset-requests/pending-count');
+    pendingResetRequestsCount = count || 0;
+  } catch { pendingResetRequestsCount = 0; }
+  const navBtn = document.querySelector('#appNav button[data-app="settings"]');
+  if (navBtn) {
+    navBtn.querySelector('.settings-nav-badge')?.remove();
+    if (pendingResetRequestsCount > 0) {
+      const b = document.createElement('span');
+      b.className = 'badge warn settings-nav-badge';
+      b.style.marginRight = '6px';
+      b.textContent = pendingResetRequestsCount;
+      navBtn.appendChild(b);
+    }
+  }
+  if (document.getElementById('view-settings')?.classList.contains('active')) {
+    renderSettingsTreeSidebar(document.getElementById('settingsTreeSearch').value);
+  }
+}
 
 const SETTINGS_STATE_KEY = 'erp_settings_tree_state';
 function loadSettingsTreeState() {
@@ -110,7 +138,7 @@ function renderSettingsTreeSidebar(filterText) {
         </button>
         <div class="settings-cat-children" style="display:${collapsed ? 'none' : 'block'};">
           ${matched.map((leaf) => `
-            <button class="settings-leaf-btn${leaf.id === settingsOpenNodeId ? ' active' : ''}" data-leaf="${leaf.id}">${escapeHtml(leaf.label)}</button>
+            <button class="settings-leaf-btn${leaf.id === settingsOpenNodeId ? ' active' : ''}" data-leaf="${leaf.id}">${escapeHtml(leaf.label)}${leaf.id === 'reset-requests' && pendingResetRequestsCount > 0 ? ` <span class="badge warn">${pendingResetRequestsCount}</span>` : ''}</button>
           `).join('')}
         </div>
       </div>`;
@@ -163,6 +191,7 @@ async function openSettingsNode(leafId) {
  * leaf is opened (the last one the user had open, remembered per browser profile, or the
  * first available one), never all settings screens at once. */
 async function initSettingsTree() {
+  refreshPendingResetRequestsBadge();
   renderSettingsTreeSidebar('');
   const state = loadSettingsTreeState();
   const wanted = state.lastNode && findLeaf(state.lastNode) && leafAllowed(findLeaf(state.lastNode).leaf) ? state.lastNode : null;
