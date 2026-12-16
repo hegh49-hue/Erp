@@ -22,6 +22,9 @@ function initReservations() {
   openResSub('dashboard');
 }
 function openResSub(key) {
+  // "إعدادات الإلغاء" now lives in the unified settings tree (point 6) instead of its own
+  // in-place subtab screen here.
+  if (key === 'settings') { openApp('settings'); openSettingsNode('reservations-policy'); return; }
   document.querySelectorAll('#pos-reservations .subtab-btn').forEach((b) => b.classList.toggle('active', b.dataset.ressub === key));
   document.querySelectorAll('#pos-reservations .res-subview').forEach((v) => { v.style.display = 'none'; });
   document.getElementById('res-' + key).style.display = 'block';
@@ -29,7 +32,6 @@ function openResSub(key) {
   if (key === 'list') { document.getElementById('resFormWrap').style.display = 'none'; document.getElementById('resDetailWrap').style.display = 'none'; document.getElementById('resListWrap').style.display = 'block'; renderResList(); }
   if (key === 'loans') renderResLoans();
   if (key === 'reports') { /* loaded on demand via button */ }
-  if (key === 'settings') renderResSettings();
 }
 document.querySelectorAll('#pos-reservations .subtab-btn').forEach((btn) => { btn.onclick = () => openResSub(btn.dataset.ressub); });
 

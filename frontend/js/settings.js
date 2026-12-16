@@ -39,7 +39,8 @@ document.getElementById('logoInput').addEventListener('change', async (e) => {
   sel.innerHTML = Array.from({ length: 24 }, (_, h) => `<option value="${h}">${String(h).padStart(2, '0')}:00</option>`).join('');
 })();
 
-async function renderSettings() {
+// ---------- عام > بيانات المنشأة ----------
+async function renderCompanyPanel() {
   companyCache = await Api.get('/settings/company');
   document.getElementById('setCompanyName').value = companyCache?.name || '';
   document.getElementById('setVatNumber').value = companyCache?.vat_number || '';
@@ -48,11 +49,11 @@ async function renderSettings() {
   document.getElementById('setBusinessDayStartHour').value = companyCache?.business_day_start_hour ?? 6;
   pendingLogo = companyCache?.logo || null;
   renderLogoPreview();
+}
+
+// ---------- المستخدمون والصلاحيات > أماني (حسابي) ----------
+function renderSecurityPanel() {
   document.getElementById('secEmail').value = currentUser?.email || '';
-  renderChannelsTable();
-  renderBackupSection();
-  renderPrinterSection();
-  renderDevicePerformanceSection();
 }
 
 // ---------- Device performance / support tools (desktop app only) ----------
