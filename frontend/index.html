@@ -539,24 +539,6 @@
       <div id="brRepVarianceTableWrap"></div>
     </div>
 
-    <div class="subview" id="branch-settings" style="display:none; padding:22px 26px;">
-      <div class="panel-header"><h2>إعدادات التحويل الآلي اليومي</h2></div>
-      <div class="form-card">
-        <div class="field-row" style="align-items:center;">
-          <div class="field" style="flex:0 0 auto; display:flex; align-items:center; gap:8px; margin-bottom:0;">
-            <input type="checkbox" id="psAutoConvert" style="width:auto;">
-            <label style="margin-bottom:0;">تفعيل التحويل الآلي اليومي لأمر إنتاج</label>
-          </div>
-          <div class="field"><label>الوقت اليومي للتحويل</label><input type="time" id="psAutoConvertTime"></div>
-        </div>
-        <div class="field-row">
-          <div class="field"><label>مستودع المواد الخام (المصدر) الافتراضي</label><select id="psSourceWh"></select></div>
-          <div class="field"><label>مستودع المنتج التام (الهدف) الافتراضي</label><select id="psTargetWh"></select></div>
-        </div>
-        <button class="btn btn-blue" id="psSaveBtn">حفظ الإعدادات</button>
-        <div id="psMsg" class="msg" style="display:none;"></div>
-      </div>
-    </div>
   </div><!-- /view-branches -->
 
   <!-- POS -->
@@ -762,230 +744,287 @@
         <div id="resRepDepositsWrap"></div>
       </div>
 
-      <!-- Cancellation settings -->
-      <div class="res-subview" id="res-settings" style="display:none;">
-        <div class="form-card">
-          <div class="field"><label>سياسة الإلغاء الافتراضية</label>
-            <select id="resPolicySelect">
-              <option value="full_refund">استرداد كامل</option>
-              <option value="partial_refund">استرداد جزئي</option>
-              <option value="forfeit">مصادرة العربون بالكامل</option>
-            </select>
-          </div>
-          <div class="field"><label>نسبة مصادرة العربون عند الاسترداد الجزئي (%)</label><input type="number" id="resForfeitPercent" min="0" max="100"></div>
-          <div class="field"><label>تنبيه قبل موعد التسليم بعدد ساعات (لحجز غير مدفوع بالكامل)</label><input type="number" id="resAlertHours" min="1"></div>
-          <button class="btn btn-blue" id="resSettingsSaveBtn">حفظ الإعدادات</button>
-          <div id="resSettingsMsg" class="msg" style="display:none;"></div>
-        </div>
-      </div>
-    </div>
-
-    <div class="possub" id="pos-settings" style="display:none; padding:22px 26px;">
-      <div class="panel-header"><h2>إعدادات نقاط البيع</h2></div>
-      <div class="subtabs">
-        <button class="subtab-btn active" data-possetting="users">المستخدمون والصلاحيات</button>
-        <button class="subtab-btn" data-possetting="items">الأصناف والوصفات</button>
-        <button class="subtab-btn" data-possetting="customers">العملاء وبرنامج الولاء</button>
-        <button class="subtab-btn" data-possetting="delivery">مندوبو التوصيل</button>
-        <button class="subtab-btn" data-possetting="businessday">يوم العمل</button>
-      </div>
-      <div id="possetting-users" class="possetting-panel">
-        <div class="form-card">
-          <div class="field-row">
-            <div class="field"><label>الاسم الكامل</label><input id="usrFullName"></div>
-            <div class="field"><label>البريد الإلكتروني</label><input id="usrEmail" type="email"></div>
-            <div class="field"><label>كلمة المرور</label><input id="usrPassword" type="password"></div>
-          </div>
-          <div class="field-row">
-            <div class="field"><label>الدور</label>
-              <select id="usrRole">
-                <option value="admin">مدير نظام (كل الصلاحيات)</option>
-                <option value="accountant">محاسب (المحاسبة والتقارير فقط)</option>
-                <option value="cashier">كاشير (نقطة البيع وشفته فقط)</option>
-              </select>
-            </div>
-            <div class="field" id="usrCashierNameWrap"><label>اسم صندوقه</label><input id="usrCashierName" placeholder="مثال: صندوق الكاشير الجديد"></div>
-          </div>
-          <button class="btn btn-blue" id="usrCreateBtn">إضافة مستخدم</button>
-          <div id="usrCreateMsg" class="msg" style="display:none;"></div>
-        </div>
-        <table><thead><tr><th>الاسم</th><th>البريد</th><th>الدور</th><th>الصندوق</th><th>مفعّل؟</th><th></th></tr></thead><tbody id="usrTableBody"></tbody></table>
-      </div>
-      <div id="possetting-items" class="possetting-panel" style="display:none;">
-        <div class="stub-wrap" style="margin:20px 0;">
-          <div class="stub-icon">🍔</div>
-          <h3>الأصناف ووصفات التصنيع (BOM)</h3>
-          <p>تُدار الأصناف (تصنيفها، أسعارها، صنفها الخدمي/السلعي) ووصفات التصنيع من وحدة المخزون — نفس الشاشة التي يعتمد عليها خصم المكوّنات تلقائياً عند البيع.</p>
-          <button class="btn btn-blue" id="possettingsGoToItemsBtn">فتح شاشة الأصناف بالمخزون</button>
-          <button class="btn btn-outline" id="possettingsGoToBomBtn" style="margin-top:8px;">فتح شاشة وصفات BOM</button>
-        </div>
-      </div>
-      <div id="possetting-customers" class="possetting-panel" style="display:none;">
-        <div class="form-card" style="max-width:420px;">
-          <label style="display:block; font-size:13px; font-weight:800; margin-bottom:10px;">إعدادات برنامج الولاء</label>
-          <div class="field-row">
-            <div class="field"><label>ريال لكل نقطة</label><input id="loyRiyalPerPoint" type="number" step="0.5"></div>
-            <div class="field"><label>قيمة النقطة عند الاستبدال (ريال)</label><input id="loyPointValue" type="number" step="0.01"></div>
-          </div>
-          <button class="btn btn-outline" id="loySaveBtn">حفظ إعدادات الولاء</button>
-          <div id="loyMsg" class="msg" style="display:none;"></div>
-        </div>
-        <div id="custPanel" data-default-type="regular"></div>
-      </div>
-      <div id="possetting-delivery" class="possetting-panel" style="display:none;">
-        <div id="riderPanel" data-default-type="delivery_rider"></div>
-      </div>
-      <div id="possetting-businessday" class="possetting-panel" style="display:none;">
-        <div class="form-card" style="max-width:420px;">
-          <div class="field"><label>وقت بداية يوم العمل</label><select id="possettingBizDayHour"></select></div>
-          <button class="btn btn-outline" id="possettingBizDaySaveBtn">حفظ</button>
-          <div id="possettingBizDayMsg" class="msg" style="display:none;"></div>
-        </div>
-      </div>
     </div>
   </div><!-- /view-pos -->
 
   <!-- SETTINGS -->
   <div class="view" id="view-settings">
-    <div class="panel-header"><h2>إعدادات المنشأة</h2></div>
-    <div class="form-card" style="max-width:480px;">
-      <div class="field">
-        <label>شعار المنشأة</label>
-        <div style="display:flex; align-items:center; gap:12px;">
-          <div id="logoPreviewSlot"><div style="width:56px;height:56px;border-radius:10px;border:1px dashed var(--line); display:flex; align-items:center; justify-content:center; color:var(--muted); font-size:10px; text-align:center;">لا يوجد</div></div>
-          <label class="file-btn">اختيار صورة<input type="file" id="logoInput" accept="image/*"></label>
-        </div>
-      </div>
-      <div class="field"><label>اسم المنشأة</label><input id="setCompanyName" placeholder="اسم المنشأة"></div>
-      <div class="field-row">
-        <div class="field"><label>الرقم الضريبي (15 رقم)</label><input id="setVatNumber" maxlength="15" placeholder="3xxxxxxxxxxxxx3"></div>
-        <div class="field"><label>الجوال</label><input id="setPhone" placeholder="05xxxxxxxx"></div>
-      </div>
-      <div class="field"><label>العنوان</label><input id="setAddress" placeholder="المدينة، الحي، الشارع"></div>
-      <div class="field">
-        <label>وقت بداية يوم العمل</label>
-        <select id="setBusinessDayStartHour"></select>
-        <div style="font-size:11.5px; color:var(--muted); margin-top:4px;">أي بيع قبل هذا الوقت يُحتسب ضمن يوم العمل السابق (مفيد للشفتات التي تمتد بعد منتصف الليل).</div>
-      </div>
-      <button class="btn btn-blue" id="saveCompanyBtn" style="width:100%;">حفظ</button>
-      <div id="settingsMsg" class="msg ok" style="display:none;">✓ تم الحفظ</div>
-    </div>
+    <div class="settings-shell">
+      <aside class="settings-tree-panel">
+        <div class="settings-tree-search"><input id="settingsTreeSearch" placeholder="بحث في الإعدادات..."></div>
+        <nav id="settingsTree" tabindex="0"></nav>
+      </aside>
+      <div class="settings-main">
+        <div class="settings-breadcrumb" id="settingsBreadcrumb"></div>
+        <div id="settingsContent">
 
-    <div class="form-card" style="max-width:480px;">
-      <label style="display:block; font-size:13px; font-weight:800; margin-bottom:10px;">الأمان / حسابي</label>
-      <div class="field"><label>البريد الإلكتروني (اسم المستخدم)</label><input id="secEmail" type="email"></div>
-      <div class="field"><label>كلمة المرور الحالية</label><input id="secCurrentPassword" type="password" placeholder="مطلوبة لتأكيد أي تغيير"></div>
-      <div class="field-row">
-        <div class="field"><label>كلمة المرور الجديدة (اختياري)</label><input id="secNewPassword" type="password"></div>
-        <div class="field"><label>تأكيد كلمة المرور الجديدة</label><input id="secConfirmPassword" type="password"></div>
-      </div>
-      <button class="btn btn-blue" id="saveSecurityBtn" style="width:100%;">حفظ وتسجيل الدخول من جديد</button>
-      <div id="securityMsg" class="msg" style="display:none;"></div>
-    </div>
-
-    <div class="form-card" style="max-width:640px;">
-      <label style="display:block; font-size:13px; font-weight:800; margin-bottom:4px;">القنوات الخارجية (توصيل / دفع آجل / بوابات دفع)</label>
-      <div style="font-size:12px; color:var(--muted); margin-bottom:14px; line-height:1.7;">أضف أي تطبيق توصيل أو خدمة دفع آجل أو بوابة دفع إلكتروني — يظهر تلقائياً كخيار دفع في نقاط البيع.</div>
-      <div class="field-row">
-        <div class="field"><label>اسم القناة</label><input id="chName" placeholder="مثال: جاهز، تابي، تمارا"></div>
-        <div class="field"><label>النوع</label>
-          <select id="chType"><option value="توصيل خارجي">توصيل خارجي</option><option value="دفع آجل">دفع آجل</option><option value="بوابة دفع">بوابة دفع</option><option value="أخرى">أخرى</option></select>
-        </div>
-      </div>
-      <div class="field-row">
-        <div class="field"><label>نسبة العمولة %</label><input id="chCommission" type="number" step="0.1" placeholder="مثال: 25"></div>
-        <div class="field"><label>دورة التسوية</label>
-          <select id="chCycle"><option value="فوري">فوري</option><option value="يومي">يومي</option><option value="أسبوعي">أسبوعي</option><option value="15 يوم">كل 15 يوم</option></select>
-        </div>
-      </div>
-      <button class="btn btn-outline" id="addChannelBtn">إضافة قناة</button>
-      <table id="channelsTable" style="margin-top:16px;">
-        <thead><tr><th>القناة</th><th>النوع</th><th>العمولة</th><th>الدورة</th><th>المستحق حالياً</th><th></th></tr></thead>
-        <tbody id="channelsBody"></tbody>
-      </table>
-    </div>
-
-    <div class="form-card" style="max-width:640px;">
-      <label style="display:block; font-size:13px; font-weight:800; margin-bottom:4px;">النسخ الاحتياطي والاستعادة</label>
-      <div style="font-size:12px; color:var(--muted); margin-bottom:14px; line-height:1.7;">نسخ قاعدة بيانات البرنامج يدوياً أو تلقائياً، واستعادة نسخة سابقة عند الحاجة. متاح فقط في نسخة سطح المكتب.</div>
-
-      <div id="backupStatusBox" style="margin-bottom:14px;"></div>
-
-      <div class="field-row" style="align-items:flex-end;">
-        <button class="btn btn-blue" id="backupExportBtn">تصدير نسخة احتياطية</button>
-        <button class="btn btn-outline" id="backupRestoreBtn" style="color:var(--stamp);">استعادة نسخة احتياطية</button>
-      </div>
-      <div id="backupActionMsg" class="msg" style="display:none;"></div>
-
-      <div class="field-row" style="margin-top:18px;">
-        <div class="field" style="flex:2;">
-          <label>مجلد النسخ الاحتياطي التلقائي</label>
-          <div style="display:flex; gap:8px; align-items:center;">
-            <input id="backupDirDisplay" readonly style="flex:1;">
-            <button class="btn btn-outline btn-sm" id="backupChooseFolderBtn" style="white-space:nowrap;">اختيار مجلد</button>
+          <!-- عام > بيانات المنشأة -->
+          <div class="settings-panel" id="sp-company">
+            <div class="panel-header"><h2>بيانات المنشأة</h2></div>
+            <div class="form-card" style="max-width:480px;">
+              <div class="field">
+                <label>شعار المنشأة</label>
+                <div style="display:flex; align-items:center; gap:12px;">
+                  <div id="logoPreviewSlot"><div style="width:56px;height:56px;border-radius:10px;border:1px dashed var(--line); display:flex; align-items:center; justify-content:center; color:var(--muted); font-size:10px; text-align:center;">لا يوجد</div></div>
+                  <label class="file-btn">اختيار صورة<input type="file" id="logoInput" accept="image/*"></label>
+                </div>
+              </div>
+              <div class="field"><label>اسم المنشأة</label><input id="setCompanyName" placeholder="اسم المنشأة"></div>
+              <div class="field-row">
+                <div class="field"><label>الرقم الضريبي (15 رقم)</label><input id="setVatNumber" maxlength="15" placeholder="3xxxxxxxxxxxxx3"></div>
+                <div class="field"><label>الجوال</label><input id="setPhone" placeholder="05xxxxxxxx"></div>
+              </div>
+              <div class="field"><label>العنوان</label><input id="setAddress" placeholder="المدينة، الحي، الشارع"></div>
+              <div class="field">
+                <label>وقت بداية يوم العمل</label>
+                <select id="setBusinessDayStartHour"></select>
+                <div style="font-size:11.5px; color:var(--muted); margin-top:4px;">أي بيع قبل هذا الوقت يُحتسب ضمن يوم العمل السابق (مفيد للشفتات التي تمتد بعد منتصف الليل).</div>
+              </div>
+              <button class="btn btn-blue" id="saveCompanyBtn" style="width:100%;">حفظ</button>
+              <div id="settingsMsg" class="msg ok" style="display:none;">✓ تم الحفظ</div>
+            </div>
           </div>
-          <div style="font-size:11px; color:var(--muted); margin-top:4px;">يُفضَّل اختيار قرص آخر أو فلاش خارجي.</div>
+
+          <!-- المستخدمون والصلاحيات > المستخدمون -->
+          <div class="settings-panel" id="sp-users-list">
+            <div class="panel-header"><h2>المستخدمون</h2></div>
+            <div class="form-card">
+              <div class="field-row">
+                <div class="field"><label>الاسم الكامل</label><input id="usrFullName"></div>
+                <div class="field"><label>البريد الإلكتروني</label><input id="usrEmail" type="email"></div>
+                <div class="field"><label>كلمة المرور</label><input id="usrPassword" type="password"></div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>الدور</label>
+                  <select id="usrRole">
+                    <option value="admin">مدير نظام (كل الصلاحيات)</option>
+                    <option value="accountant">محاسب (المحاسبة والتقارير فقط)</option>
+                    <option value="cashier">كاشير (نقطة البيع وشفته فقط)</option>
+                  </select>
+                </div>
+                <div class="field" id="usrCashierNameWrap"><label>اسم صندوقه</label><input id="usrCashierName" placeholder="مثال: صندوق الكاشير الجديد"></div>
+              </div>
+              <button class="btn btn-blue" id="usrCreateBtn">إضافة مستخدم</button>
+              <div id="usrCreateMsg" class="msg" style="display:none;"></div>
+            </div>
+            <table><thead><tr><th>الاسم</th><th>البريد</th><th>الدور</th><th>الصندوق</th><th>مفعّل؟</th><th></th></tr></thead><tbody id="usrTableBody"></tbody></table>
+          </div>
+
+          <!-- المستخدمون والصلاحيات > أماني (حسابي) -->
+          <div class="settings-panel" id="sp-my-security">
+            <div class="panel-header"><h2>أماني (حسابي)</h2></div>
+            <div class="form-card" style="max-width:480px;">
+              <div class="field"><label>البريد الإلكتروني (اسم المستخدم)</label><input id="secEmail" type="email"></div>
+              <div class="field"><label>كلمة المرور الحالية</label><input id="secCurrentPassword" type="password" placeholder="مطلوبة لتأكيد أي تغيير"></div>
+              <div class="field-row">
+                <div class="field"><label>كلمة المرور الجديدة (اختياري)</label><input id="secNewPassword" type="password"></div>
+                <div class="field"><label>تأكيد كلمة المرور الجديدة</label><input id="secConfirmPassword" type="password"></div>
+              </div>
+              <button class="btn btn-blue" id="saveSecurityBtn" style="width:100%;">حفظ وتسجيل الدخول من جديد</button>
+              <div id="securityMsg" class="msg" style="display:none;"></div>
+            </div>
+          </div>
+
+          <!-- نقاط البيع > الأصناف والمجموعات -->
+          <div class="settings-panel" id="sp-items-shortcut">
+            <div class="panel-header"><h2>الأصناف والمجموعات</h2></div>
+            <div class="stub-wrap" style="margin:20px 0;">
+              <div class="stub-icon">🍔</div>
+              <h3>الأصناف</h3>
+              <p>تُدار الأصناف (تصنيفها، أسعارها، صنفها الخدمي/السلعي) من وحدة المخزون — نفس الشاشة التي يعتمد عليها خصم المكوّنات تلقائياً عند البيع.</p>
+              <button class="btn btn-blue" id="possettingsGoToItemsBtn">فتح شاشة الأصناف بالمخزون</button>
+            </div>
+          </div>
+
+          <!-- نقاط البيع > الوصفات (BOM) -->
+          <div class="settings-panel" id="sp-bom-shortcut">
+            <div class="panel-header"><h2>الوصفات (BOM)</h2></div>
+            <div class="stub-wrap" style="margin:20px 0;">
+              <div class="stub-icon">📋</div>
+              <h3>وصفات التصنيع (BOM)</h3>
+              <p>تُدار وصفات التصنيع من وحدة المخزون — نفس الشاشة التي يعتمد عليها خصم المكوّنات تلقائياً عند البيع.</p>
+              <button class="btn btn-blue" id="possettingsGoToBomBtn">فتح شاشة وصفات BOM</button>
+            </div>
+          </div>
+
+          <!-- نقاط البيع > العملاء وبرنامج الولاء -->
+          <div class="settings-panel" id="sp-loyalty">
+            <div class="panel-header"><h2>العملاء وبرنامج الولاء</h2></div>
+            <div class="form-card" style="max-width:420px;">
+              <label style="display:block; font-size:13px; font-weight:800; margin-bottom:10px;">إعدادات برنامج الولاء</label>
+              <div class="field-row">
+                <div class="field"><label>ريال لكل نقطة</label><input id="loyRiyalPerPoint" type="number" step="0.5"></div>
+                <div class="field"><label>قيمة النقطة عند الاستبدال (ريال)</label><input id="loyPointValue" type="number" step="0.01"></div>
+              </div>
+              <button class="btn btn-outline" id="loySaveBtn">حفظ إعدادات الولاء</button>
+              <div id="loyMsg" class="msg" style="display:none;"></div>
+            </div>
+            <div id="custPanel" data-default-type="regular"></div>
+          </div>
+
+          <!-- نقاط البيع > القنوات الخارجية -->
+          <div class="settings-panel" id="sp-channels">
+            <div class="panel-header"><h2>القنوات الخارجية</h2></div>
+            <div class="form-card" style="max-width:640px;">
+              <div style="font-size:12px; color:var(--muted); margin-bottom:14px; line-height:1.7;">أضف أي تطبيق توصيل أو خدمة دفع آجل أو بوابة دفع إلكتروني — يظهر تلقائياً كخيار دفع في نقاط البيع.</div>
+              <div class="field-row">
+                <div class="field"><label>اسم القناة</label><input id="chName" placeholder="مثال: جاهز، تابي، تمارا"></div>
+                <div class="field"><label>النوع</label>
+                  <select id="chType"><option value="توصيل خارجي">توصيل خارجي</option><option value="دفع آجل">دفع آجل</option><option value="بوابة دفع">بوابة دفع</option><option value="أخرى">أخرى</option></select>
+                </div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>نسبة العمولة %</label><input id="chCommission" type="number" step="0.1" placeholder="مثال: 25"></div>
+                <div class="field"><label>دورة التسوية</label>
+                  <select id="chCycle"><option value="فوري">فوري</option><option value="يومي">يومي</option><option value="أسبوعي">أسبوعي</option><option value="15 يوم">كل 15 يوم</option></select>
+                </div>
+              </div>
+              <button class="btn btn-outline" id="addChannelBtn">إضافة قناة</button>
+              <table id="channelsTable" style="margin-top:16px;">
+                <thead><tr><th>القناة</th><th>النوع</th><th>العمولة</th><th>الدورة</th><th>المستحق حالياً</th><th></th></tr></thead>
+                <tbody id="channelsBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- نقاط البيع > مندوبو التوصيل -->
+          <div class="settings-panel" id="sp-delivery">
+            <div class="panel-header"><h2>مندوبو التوصيل</h2></div>
+            <div id="riderPanel" data-default-type="delivery_rider"></div>
+          </div>
+
+          <!-- نقاط البيع > سياسة حجوزات العملاء -->
+          <div class="settings-panel" id="sp-reservations-policy">
+            <div class="panel-header"><h2>سياسة حجوزات العملاء</h2></div>
+            <div class="form-card">
+              <div class="field"><label>سياسة الإلغاء الافتراضية</label>
+                <select id="resPolicySelect">
+                  <option value="full_refund">استرداد كامل</option>
+                  <option value="partial_refund">استرداد جزئي</option>
+                  <option value="forfeit">مصادرة العربون بالكامل</option>
+                </select>
+              </div>
+              <div class="field"><label>نسبة مصادرة العربون عند الاسترداد الجزئي (%)</label><input type="number" id="resForfeitPercent" min="0" max="100"></div>
+              <div class="field"><label>تنبيه قبل موعد التسليم بعدد ساعات (لحجز غير مدفوع بالكامل)</label><input type="number" id="resAlertHours" min="1"></div>
+              <button class="btn btn-blue" id="resSettingsSaveBtn">حفظ الإعدادات</button>
+              <div id="resSettingsMsg" class="msg" style="display:none;"></div>
+            </div>
+          </div>
+
+          <!-- الفروع والإنتاج > التحويل الآلي اليومي -->
+          <div class="settings-panel" id="sp-branch-autoconvert">
+            <div class="panel-header"><h2>التحويل الآلي اليومي</h2></div>
+            <div class="form-card">
+              <div class="field-row" style="align-items:center;">
+                <div class="field" style="flex:0 0 auto; display:flex; align-items:center; gap:8px; margin-bottom:0;">
+                  <input type="checkbox" id="psAutoConvert" style="width:auto;">
+                  <label style="margin-bottom:0;">تفعيل التحويل الآلي اليومي لأمر إنتاج</label>
+                </div>
+                <div class="field"><label>الوقت اليومي للتحويل</label><input type="time" id="psAutoConvertTime"></div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>مستودع المواد الخام (المصدر) الافتراضي</label><select id="psSourceWh"></select></div>
+                <div class="field"><label>مستودع المنتج التام (الهدف) الافتراضي</label><select id="psTargetWh"></select></div>
+              </div>
+              <button class="btn btn-blue" id="psSaveBtn">حفظ الإعدادات</button>
+              <div id="psMsg" class="msg" style="display:none;"></div>
+            </div>
+          </div>
+
+          <!-- الطباعة والأجهزة > الطابعات -->
+          <div class="settings-panel" id="sp-printers">
+            <div class="panel-header"><h2>الطابعات</h2></div>
+            <div class="form-card" style="max-width:640px;">
+              <div style="font-size:12px; color:var(--muted); margin-bottom:14px; line-height:1.7;">اختر طابعة فاتورة العميل وطابعة تذكرة المطبخ (يجوز اختيار نفس الطابعة للاثنتين) — تُطبع الفاتورة والتذكرة صامتةً وتلقائياً عند كل عملية بيع. متاح فقط في نسخة سطح المكتب.</div>
+              <div id="printerStatusBox" style="margin-bottom:10px;"></div>
+
+              <div class="field-row" style="align-items:flex-end;">
+                <div class="field" style="flex:2;"><label>طابعة الكاشير (فاتورة العميل)</label><select id="printerCustomerSelect"></select></div>
+                <button class="btn btn-outline btn-sm" id="printerCustomerTestBtn">طباعة تجريبية</button>
+              </div>
+              <div class="field-row" style="align-items:flex-end;">
+                <div class="field" style="flex:2;"><label>طابعة المطبخ (تذكرة المطبخ)</label><select id="printerKitchenSelect"></select></div>
+                <button class="btn btn-outline btn-sm" id="printerKitchenTestBtn">طباعة تجريبية</button>
+              </div>
+              <button class="btn btn-outline btn-sm" id="printerRefreshBtn" style="margin-top:4px;">تحديث قائمة الطابعات</button>
+
+              <div class="field-row" style="margin-top:14px;">
+                <div class="field"><label>عدد نسخ فاتورة العميل</label><input type="number" id="printerCustomerCopies" min="1" step="1"></div>
+                <div class="field"><label>عرض الورق</label>
+                  <select id="printerPaperWidth"><option value="80">80 ملم</option><option value="58">58 ملم</option></select>
+                </div>
+                <div class="field"><label>أرقام الفاتورة</label>
+                  <select id="printerDigitStyle"><option value="latin">لاتينية (0-9)</option><option value="arabic">عربية هندية (٠-٩)</option></select>
+                </div>
+              </div>
+              <button class="btn btn-blue" id="printerSettingsSaveBtn">حفظ إعدادات الطابعات</button>
+              <div id="printerSettingsMsg" class="msg" style="display:none;"></div>
+            </div>
+          </div>
+
+          <!-- النظام > النسخ الاحتياطي والاستعادة -->
+          <div class="settings-panel" id="sp-backup">
+            <div class="panel-header"><h2>النسخ الاحتياطي والاستعادة</h2></div>
+            <div class="form-card" style="max-width:640px;">
+              <div style="font-size:12px; color:var(--muted); margin-bottom:14px; line-height:1.7;">نسخ قاعدة بيانات البرنامج يدوياً أو تلقائياً، واستعادة نسخة سابقة عند الحاجة. متاح فقط في نسخة سطح المكتب.</div>
+
+              <div id="backupStatusBox" style="margin-bottom:14px;"></div>
+
+              <div class="field-row" style="align-items:flex-end;">
+                <button class="btn btn-blue" id="backupExportBtn">تصدير نسخة احتياطية</button>
+                <button class="btn btn-outline" id="backupRestoreBtn" style="color:var(--stamp);">استعادة نسخة احتياطية</button>
+              </div>
+              <div id="backupActionMsg" class="msg" style="display:none;"></div>
+
+              <div class="field-row" style="margin-top:18px;">
+                <div class="field" style="flex:2;">
+                  <label>مجلد النسخ الاحتياطي التلقائي</label>
+                  <div style="display:flex; gap:8px; align-items:center;">
+                    <input id="backupDirDisplay" readonly style="flex:1;">
+                    <button class="btn btn-outline btn-sm" id="backupChooseFolderBtn" style="white-space:nowrap;">اختيار مجلد</button>
+                  </div>
+                  <div style="font-size:11px; color:var(--muted); margin-top:4px;">يُفضَّل اختيار قرص آخر أو فلاش خارجي.</div>
+                </div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>وقت النسخ اليومي (اختياري)</label><input type="time" id="backupDailyTime"></div>
+                <div class="field"><label>عدد النسخ المحتفظ بها</label><input type="number" id="backupRetentionCount" min="1" step="1"></div>
+              </div>
+              <div style="font-size:11px; color:var(--muted); margin:-6px 0 10px 0;">إن تُرك وقت النسخ فارغاً، تُؤخذ نسخة تلقائية عند أول فتح للبرنامج كل يوم، أو عند إغلاقه إن لم تُؤخذ نسخة بعد في نفس اليوم.</div>
+              <div class="field">
+                <label>ساعات الذروة (لا تُشغَّل النسخة التلقائية خلالها)</label>
+                <input id="backupPeakHours" placeholder="مثال: 12:00-15:00,19:00-23:00">
+              </div>
+              <div style="font-size:11px; color:var(--muted); margin:-6px 0 10px 0;">فترات بصيغة HH:MM-HH:MM مفصولة بفاصلة، اتركه فارغاً لتعطيل هذا القيد. لا تُشغَّل النسخة التلقائية أيضاً خلال أول دقيقتين من فتح البرنامج.</div>
+              <button class="btn btn-outline" id="backupSettingsSaveBtn">حفظ إعدادات النسخ التلقائي</button>
+              <div id="backupSettingsMsg" class="msg" style="display:none;"></div>
+
+              <label style="display:block; font-size:12px; font-weight:800; margin:18px 0 8px 0;">سجل النسخ والاستعادة</label>
+              <table>
+                <thead><tr><th>التاريخ</th><th>النوع</th><th>الحالة</th><th>بواسطة</th><th>الملف</th></tr></thead>
+                <tbody id="backupLogBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- النظام > أداء الجهاز والدعم الفني -->
+          <div class="settings-panel" id="sp-device">
+            <div class="panel-header"><h2>أداء الجهاز والدعم الفني</h2></div>
+            <div class="form-card" style="max-width:640px;" id="devicePerformanceCard">
+              <div style="font-size:12px; color:var(--muted); margin-bottom:14px; line-height:1.7;">متاح فقط في نسخة سطح المكتب — إن كان الجهاز قديماً أو ضعيفاً ويتجمد البرنامج، فعّل "وضع الأجهزة الضعيفة" (يعطّل تسريع العتاد ويحتاج إعادة تشغيل البرنامج).</div>
+              <label style="display:flex; align-items:center; gap:8px; font-size:13px; margin-bottom:14px;">
+                <input type="checkbox" id="lowSpecModeToggle" style="width:auto;"> وضع الأجهزة الضعيفة
+              </label>
+              <div class="field-row">
+                <button class="btn btn-outline btn-sm" id="openLogsFolderBtn">فتح مجلد السجلات</button>
+                <button class="btn btn-outline btn-sm" id="exportLogsZipBtn">تصدير سجل مضغوط</button>
+              </div>
+              <div id="devicePerformanceMsg" class="msg" style="display:none; margin-top:10px;"></div>
+            </div>
+          </div>
+
         </div>
       </div>
-      <div class="field-row">
-        <div class="field"><label>وقت النسخ اليومي (اختياري)</label><input type="time" id="backupDailyTime"></div>
-        <div class="field"><label>عدد النسخ المحتفظ بها</label><input type="number" id="backupRetentionCount" min="1" step="1"></div>
-      </div>
-      <div style="font-size:11px; color:var(--muted); margin:-6px 0 10px 0;">إن تُرك وقت النسخ فارغاً، تُؤخذ نسخة تلقائية عند أول فتح للبرنامج كل يوم، أو عند إغلاقه إن لم تُؤخذ نسخة بعد في نفس اليوم.</div>
-      <div class="field">
-        <label>ساعات الذروة (لا تُشغَّل النسخة التلقائية خلالها)</label>
-        <input id="backupPeakHours" placeholder="مثال: 12:00-15:00,19:00-23:00">
-      </div>
-      <div style="font-size:11px; color:var(--muted); margin:-6px 0 10px 0;">فترات بصيغة HH:MM-HH:MM مفصولة بفاصلة، اتركه فارغاً لتعطيل هذا القيد. لا تُشغَّل النسخة التلقائية أيضاً خلال أول دقيقتين من فتح البرنامج.</div>
-      <button class="btn btn-outline" id="backupSettingsSaveBtn">حفظ إعدادات النسخ التلقائي</button>
-      <div id="backupSettingsMsg" class="msg" style="display:none;"></div>
-
-      <label style="display:block; font-size:12px; font-weight:800; margin:18px 0 8px 0;">سجل النسخ والاستعادة</label>
-      <table>
-        <thead><tr><th>التاريخ</th><th>النوع</th><th>الحالة</th><th>بواسطة</th><th>الملف</th></tr></thead>
-        <tbody id="backupLogBody"></tbody>
-      </table>
-    </div>
-
-    <div class="form-card" style="max-width:640px;">
-      <label style="display:block; font-size:13px; font-weight:800; margin-bottom:4px;">الطابعات</label>
-      <div style="font-size:12px; color:var(--muted); margin-bottom:14px; line-height:1.7;">اختر طابعة فاتورة العميل وطابعة تذكرة المطبخ (يجوز اختيار نفس الطابعة للاثنتين) — تُطبع الفاتورة والتذكرة صامتةً وتلقائياً عند كل عملية بيع. متاح فقط في نسخة سطح المكتب.</div>
-      <div id="printerStatusBox" style="margin-bottom:10px;"></div>
-
-      <div class="field-row" style="align-items:flex-end;">
-        <div class="field" style="flex:2;"><label>طابعة الكاشير (فاتورة العميل)</label><select id="printerCustomerSelect"></select></div>
-        <button class="btn btn-outline btn-sm" id="printerCustomerTestBtn">طباعة تجريبية</button>
-      </div>
-      <div class="field-row" style="align-items:flex-end;">
-        <div class="field" style="flex:2;"><label>طابعة المطبخ (تذكرة المطبخ)</label><select id="printerKitchenSelect"></select></div>
-        <button class="btn btn-outline btn-sm" id="printerKitchenTestBtn">طباعة تجريبية</button>
-      </div>
-      <button class="btn btn-outline btn-sm" id="printerRefreshBtn" style="margin-top:4px;">تحديث قائمة الطابعات</button>
-
-      <div class="field-row" style="margin-top:14px;">
-        <div class="field"><label>عدد نسخ فاتورة العميل</label><input type="number" id="printerCustomerCopies" min="1" step="1"></div>
-        <div class="field"><label>عرض الورق</label>
-          <select id="printerPaperWidth"><option value="80">80 ملم</option><option value="58">58 ملم</option></select>
-        </div>
-        <div class="field"><label>أرقام الفاتورة</label>
-          <select id="printerDigitStyle"><option value="latin">لاتينية (0-9)</option><option value="arabic">عربية هندية (٠-٩)</option></select>
-        </div>
-      </div>
-      <button class="btn btn-blue" id="printerSettingsSaveBtn">حفظ إعدادات الطابعات</button>
-      <div id="printerSettingsMsg" class="msg" style="display:none;"></div>
-    </div>
-
-    <div class="form-card" style="max-width:640px;" id="devicePerformanceCard">
-      <label style="display:block; font-size:13px; font-weight:800; margin-bottom:4px;">أداء الجهاز والدعم الفني</label>
-      <div style="font-size:12px; color:var(--muted); margin-bottom:14px; line-height:1.7;">متاح فقط في نسخة سطح المكتب — إن كان الجهاز قديماً أو ضعيفاً ويتجمد البرنامج، فعّل "وضع الأجهزة الضعيفة" (يعطّل تسريع العتاد ويحتاج إعادة تشغيل البرنامج).</div>
-      <label style="display:flex; align-items:center; gap:8px; font-size:13px; margin-bottom:14px;">
-        <input type="checkbox" id="lowSpecModeToggle" style="width:auto;"> وضع الأجهزة الضعيفة
-      </label>
-      <div class="field-row">
-        <button class="btn btn-outline btn-sm" id="openLogsFolderBtn">فتح مجلد السجلات</button>
-        <button class="btn btn-outline btn-sm" id="exportLogsZipBtn">تصدير سجل مضغوط</button>
-      </div>
-      <div id="devicePerformanceMsg" class="msg" style="display:none; margin-top:10px;"></div>
     </div>
   </div>
 </main>
@@ -1043,6 +1082,7 @@
 <script src="js/posSettings.js"></script>
 <script src="js/branches.js"></script>
 <script src="js/reservations.js"></script>
+<script src="js/settingsTree.js"></script>
 <script src="js/main.js"></script>
 </body>
 </html>

@@ -1,0 +1,203 @@
+// Unified, collapsible settings tree — replaces the old scattered settings screens (a long
+// scrolling page under "الإعدادات", plus separate tabs buried inside POS/Branches/Reservations).
+// Every existing settings feature still exists; this file only organizes how they're reached.
+//
+// ---------- How to add a new settings screen later ----------
+// 1. Add its markup as a new `<div class="settings-panel" id="sp-<yourId>" style="display:none;">
+//      ...your fields...
+//    </div>` inside #settingsContent in index.html (anywhere in that block — order there
+//    doesn't matter, only the tree below controls what order it appears in).
+// 2. Write a normal render function for it (sync or async, no particular signature) that
+//    fills in that markup — exactly like the existing renderXxxPanel functions already do.
+// 3. Add one entry to SETTINGS_TREE below, inside the right category's `children` array:
+//      { id: 'yourId', label: 'اسم الشاشة المعروض', render: renderYourPanel }
+//    A brand-new top-level category is just a new `{ id, label, children: [...] }` object
+//    in SETTINGS_TREE. That's the whole integration — no other file needs to change, and a
+//    category with no visible children (e.g. all its leaves are role-restricted for the
+//    current user) simply doesn't render its header.
+//
+// `roles` on a leaf restricts which logged-in roles may see/open it (defaults to admin-only,
+// matching every existing settings screen today — see main.js's ROLE_APPS/ROLE_POS_SUBTABS).
+
+const SETTINGS_TREE = [
+  {
+    id: 'general', label: 'عام', children: [
+      { id: 'company', label: 'بيانات المنشأة', render: renderCompanyPanel },
+    ],
+  },
+  {
+    id: 'users', label: 'المستخدمون والصلاحيات', children: [
+      { id: 'users-list', label: 'المستخدمون', render: renderUsersPanel },
+      { id: 'my-security', label: 'أماني (حسابي)', render: renderSecurityPanel },
+    ],
+  },
+  {
+    id: 'pos', label: 'نقاط البيع', children: [
+      { id: 'items-shortcut', label: 'الأصناف والمجموعات', render: null },
+      { id: 'bom-shortcut', label: 'الوصفات (BOM)', render: null },
+      { id: 'loyalty', label: 'العملاء وبرنامج الولاء', render: renderCustomerLoyaltyPanel },
+      { id: 'channels', label: 'القنوات الخارجية', render: renderChannelsTable },
+      { id: 'delivery', label: 'مندوبو التوصيل', render: () => renderCustomerPanel('riderPanel', 'delivery_rider') },
+      { id: 'reservations-policy', label: 'سياسة حجوزات العملاء', render: renderResSettings },
+    ],
+  },
+  {
+    id: 'branches', label: 'الفروع والإنتاج', children: [
+      { id: 'branch-autoconvert', label: 'التحويل الآلي اليومي', render: renderBranchSettings },
+    ],
+  },
+  {
+    id: 'printing', label: 'الطباعة والأجهزة', children: [
+      { id: 'printers', label: 'الطابعات', render: renderPrinterSection },
+    ],
+  },
+  {
+    id: 'system', label: 'النظام', children: [
+      { id: 'backup', label: 'النسخ الاحتياطي والاستعادة', render: renderBackupSection },
+      { id: 'device', label: 'أداء الجهاز والدعم الفني', render: renderDevicePerformanceSection },
+    ],
+  },
+];
+
+let settingsOpenNodeId = null;
+let settingsDirty = false;
+
+const SETTINGS_STATE_KEY = 'erp_settings_tree_state';
+function loadSettingsTreeState() {
+  try { return JSON.parse(localStorage.getItem(SETTINGS_STATE_KEY)) || {}; } catch { return {}; }
+}
+function saveSettingsTreeState(patch) {
+  const state = { ...loadSettingsTreeState(), ...patch };
+  try { localStorage.setItem(SETTINGS_STATE_KEY, JSON.stringify(state)); } catch { /* best effort */ }
+  return state;
+}
+
+function leafAllowed(leaf) {
+  return !leaf.roles || leaf.roles.includes(currentUser?.role);
+}
+function categoryVisibleChildren(cat) {
+  return cat.children.filter(leafAllowed);
+}
+function findLeaf(leafId) {
+  for (const cat of SETTINGS_TREE) {
+    const leaf = cat.children.find((l) => l.id === leafId);
+    if (leaf) return { cat, leaf };
+  }
+  return null;
+}
+function flattenAllowedLeaves() {
+  const out = [];
+  SETTINGS_TREE.forEach((cat) => categoryVisibleChildren(cat).forEach((leaf) => out.push({ cat, leaf })));
+  return out;
+}
+
+function renderSettingsTreeSidebar(filterText) {
+  const state = loadSettingsTreeState();
+  const nav = document.getElementById('settingsTree');
+  const q = (filterText || '').trim().toLowerCase();
+
+  const html = SETTINGS_TREE.map((cat) => {
+    const visibleChildren = categoryVisibleChildren(cat);
+    if (visibleChildren.length === 0) return '';
+    const matched = q ? visibleChildren.filter((l) => l.label.toLowerCase().includes(q)) : visibleChildren;
+    if (q && matched.length === 0) return '';
+    const collapsed = q ? false : !!state.collapsed?.[cat.id];
+    return `
+      <div class="settings-cat" data-cat="${cat.id}">
+        <button class="settings-cat-btn" data-cat-toggle="${cat.id}" aria-expanded="${!collapsed}">
+          <span class="settings-cat-arrow">${collapsed ? '◀' : '▼'}</span>
+          <span>${escapeHtml(cat.label)}</span>
+        </button>
+        <div class="settings-cat-children" style="display:${collapsed ? 'none' : 'block'};">
+          ${matched.map((leaf) => `
+            <button class="settings-leaf-btn${leaf.id === settingsOpenNodeId ? ' active' : ''}" data-leaf="${leaf.id}">${escapeHtml(leaf.label)}</button>
+          `).join('')}
+        </div>
+      </div>`;
+  }).join('');
+  nav.innerHTML = html || '<div class="empty-note" style="padding:14px;">لا توجد نتائج</div>';
+
+  nav.querySelectorAll('[data-cat-toggle]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const catId = btn.dataset.catToggle;
+      const st = loadSettingsTreeState();
+      const collapsed = { ...(st.collapsed || {}) };
+      collapsed[catId] = !collapsed[catId];
+      saveSettingsTreeState({ collapsed });
+      renderSettingsTreeSidebar(document.getElementById('settingsTreeSearch').value);
+    });
+  });
+  nav.querySelectorAll('[data-leaf]').forEach((btn) => {
+    btn.addEventListener('click', () => openSettingsNode(btn.dataset.leaf));
+  });
+}
+
+/** Opens a settings leaf by id — the single entry point every "الإعدادات" button across the
+ * app (POS/Branches/Reservations) now calls into, instead of each maintaining its own
+ * in-place settings subview. Confirms before discarding unsaved edits in the panel being left. */
+async function openSettingsNode(leafId) {
+  const found = findLeaf(leafId);
+  if (!found || !leafAllowed(found.leaf)) return;
+  const { cat, leaf } = found;
+
+  if (settingsDirty && settingsOpenNodeId && settingsOpenNodeId !== leafId) {
+    if (!confirm('لديك تغييرات غير محفوظة في هذه الشاشة. هل تريد المغادرة دون حفظ؟')) return;
+  }
+  settingsDirty = false;
+
+  document.querySelectorAll('.settings-panel').forEach((p) => { p.style.display = 'none'; });
+  const panel = document.getElementById('sp-' + leafId);
+  if (panel) panel.style.display = 'block';
+
+  settingsOpenNodeId = leafId;
+  saveSettingsTreeState({ lastNode: leafId });
+  document.getElementById('settingsBreadcrumb').textContent = `الإعدادات › ${cat.label} › ${leaf.label}`;
+  renderSettingsTreeSidebar(document.getElementById('settingsTreeSearch').value);
+
+  if (typeof leaf.render === 'function') {
+    try { await leaf.render(); } catch (err) { console.error(`settings leaf "${leafId}" render error:`, err); }
+  }
+}
+
+/** Entry point for openApp('settings') — lazily renders only the sidebar + whichever single
+ * leaf is opened (the last one the user had open, remembered per browser profile, or the
+ * first available one), never all settings screens at once. */
+async function initSettingsTree() {
+  renderSettingsTreeSidebar('');
+  const state = loadSettingsTreeState();
+  const wanted = state.lastNode && findLeaf(state.lastNode) && leafAllowed(findLeaf(state.lastNode).leaf) ? state.lastNode : null;
+  const fallback = flattenAllowedLeaves()[0]?.leaf.id;
+  const target = wanted || fallback;
+  if (target) await openSettingsNode(target);
+}
+
+/** Used by main.js's openApp() before switching AWAY from the settings app entirely (e.g. to
+ * نقاط البيع) — same unsaved-changes guard as switching between tree nodes. Returns false to
+ * cancel the navigation. */
+function confirmLeaveSettingsTree() {
+  if (!settingsDirty) return true;
+  const ok = confirm('لديك تغييرات غير محفوظة في الإعدادات. هل تريد المغادرة دون حفظ؟');
+  if (ok) settingsDirty = false;
+  return ok;
+}
+
+document.getElementById('settingsTreeSearch').addEventListener('input', (e) => renderSettingsTreeSidebar(e.target.value));
+
+// Any edit inside the currently-open panel marks it dirty; clicking any button inside it
+// (in practice, always either a save action or a self-contained action like "اختبار طباعة")
+// clears that flag again — simple and generic rather than threading state through every
+// individual save handler.
+document.getElementById('settingsContent').addEventListener('input', () => { settingsDirty = true; });
+document.getElementById('settingsContent').addEventListener('change', () => { settingsDirty = true; });
+document.getElementById('settingsContent').addEventListener('click', (e) => { if (e.target.closest('button')) settingsDirty = false; });
+
+// Keyboard navigation: ↑/↓ move focus between visible category/leaf buttons in the tree.
+document.getElementById('settingsTree').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  const buttons = Array.from(document.querySelectorAll('#settingsTree .settings-cat-btn, #settingsTree .settings-leaf-btn'));
+  const idx = buttons.indexOf(document.activeElement);
+  if (idx === -1) return;
+  e.preventDefault();
+  const next = e.key === 'ArrowDown' ? buttons[Math.min(idx + 1, buttons.length - 1)] : buttons[Math.max(idx - 1, 0)];
+  next.focus();
+});

@@ -1,26 +1,7 @@
-let activePosSetting = 'users';
-document.querySelectorAll('#pos-settings .subtab-btn').forEach((b) => {
-  b.onclick = () => {
-    document.querySelectorAll('#pos-settings .subtab-btn').forEach((x) => x.classList.remove('active'));
-    b.classList.add('active');
-    activePosSetting = b.dataset.possetting;
-    document.querySelectorAll('.possetting-panel').forEach((p) => { p.style.display = 'none'; });
-    document.getElementById('possetting-' + activePosSetting).style.display = 'block';
-    renderPosSettingsPanel();
-  };
-});
-
-async function initPosSettings() {
-  document.querySelectorAll('.possetting-panel').forEach((p) => { p.style.display = 'none'; });
-  document.getElementById('possetting-' + activePosSetting).style.display = 'block';
-  await renderPosSettingsPanel();
-}
-async function renderPosSettingsPanel() {
-  if (activePosSetting === 'users') await renderUsersPanel();
-  if (activePosSetting === 'customers') await renderCustomerLoyaltyPanel();
-  if (activePosSetting === 'delivery') await renderCustomerPanel('riderPanel', 'delivery_rider');
-  if (activePosSetting === 'businessday') await renderPosSettingsBizDay();
-}
+// Each of this file's render functions (renderUsersPanel, renderCustomerLoyaltyPanel, the
+// items/BOM shortcut buttons) is now a leaf in the unified settings tree (js/settingsTree.js)
+// instead of a subtab of its own "إعدادات نقاط البيع" screen — see SETTINGS_TREE there. The
+// functions themselves are unchanged; only how/when they're invoked moved.
 
 // ---------- Users & roles (admin only) ----------
 document.getElementById('usrRole').addEventListener('change', (e) => {
@@ -46,7 +27,7 @@ document.getElementById('usrCreateBtn').onclick = async () => {
 const USER_ROLE_LABELS = { admin: 'مدير نظام', accountant: 'محاسب', cashier: 'كاشير' };
 async function renderUsersPanel() {
   if (currentUser.role !== 'admin') {
-    document.getElementById('possetting-users').innerHTML = '<div class="empty-note">هذه الشاشة متاحة لمدير النظام فقط</div>';
+    document.getElementById('sp-users-list').innerHTML = '<div class="empty-note">هذه الشاشة متاحة لمدير النظام فقط</div>';
     return;
   }
   const body = document.getElementById('usrTableBody');
@@ -89,28 +70,6 @@ document.getElementById('loySaveBtn').addEventListener('click', async () => {
       businessDayStartHour: company.business_day_start_hour,
       loyaltyRiyalPerPoint: parseFloat(document.getElementById('loyRiyalPerPoint').value) || 10,
       loyaltyPointValue: parseFloat(document.getElementById('loyPointValue').value) || 0.5,
-    });
-    msg.className = 'msg ok'; msg.textContent = '✓ تم الحفظ'; msg.style.display = 'block';
-  } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block'; }
-});
-
-// ---------- Business day (duplicated single field for convenience) ----------
-async function renderPosSettingsBizDay() {
-  const sel = document.getElementById('possettingBizDayHour');
-  if (!sel.options.length) sel.innerHTML = Array.from({ length: 24 }, (_, h) => `<option value="${h}">${String(h).padStart(2, '0')}:00</option>`).join('');
-  const company = await Api.get('/settings/company').catch(() => null);
-  if (company) sel.value = company.business_day_start_hour;
-  const isAdmin = currentUser.role === 'admin';
-  sel.disabled = !isAdmin;
-  document.getElementById('possettingBizDaySaveBtn').style.display = isAdmin ? 'inline-block' : 'none';
-}
-document.getElementById('possettingBizDaySaveBtn').addEventListener('click', async () => {
-  const msg = document.getElementById('possettingBizDayMsg');
-  try {
-    const company = await Api.get('/settings/company');
-    await Api.put('/settings/company', {
-      name: company.name, vatNumber: company.vat_number, phone: company.phone, address: company.address, logo: company.logo,
-      businessDayStartHour: parseInt(document.getElementById('possettingBizDayHour').value, 10),
     });
     msg.className = 'msg ok'; msg.textContent = '✓ تم الحفظ'; msg.style.display = 'block';
   } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block'; }

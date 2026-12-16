@@ -131,6 +131,9 @@ async function loadCompanyHeader() {
 
 // ---------- App / subnav navigation ----------
 function openApp(appKey) {
+  const leavingSettings = document.getElementById('view-settings').classList.contains('active') && appKey !== 'settings';
+  if (leavingSettings && typeof confirmLeaveSettingsTree === 'function' && !confirmLeaveSettingsTree()) return;
+
   document.querySelectorAll('#appNav button').forEach((b) => b.classList.toggle('active', b.dataset.app === appKey));
   document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
   document.getElementById('view-' + appKey).classList.add('active');
@@ -158,7 +161,7 @@ function openApp(appKey) {
     const currentTab = activeSub ? activeSub.id.replace('branch-', '') : defaultTab;
     openBranchesSub(!allowedBranchTabs || allowedBranchTabs.includes(currentTab) ? currentTab : defaultTab);
   } else if (appKey === 'settings') {
-    renderSettings();
+    initSettingsTree();
   } else if (appKey === 'home') {
     checkBackupAlert();
   }
@@ -194,6 +197,10 @@ function openAccountingSub(subKey) {
 document.querySelectorAll('#accountingSubnav button').forEach((btn) => btn.addEventListener('click', () => openAccountingSub(btn.dataset.view)));
 
 function openBranchesSub(subKey) {
+  // "إعدادات التحويل الآلي" now lives in the unified settings tree (point 6: a module's own
+  // "الإعدادات" button jumps straight into that module's node there) instead of showing an
+  // in-place subview here.
+  if (subKey === 'settings') { openApp('settings'); openSettingsNode('branch-autoconvert'); return; }
   document.querySelectorAll('#branchesSubnav button').forEach((b) => b.classList.toggle('active', b.dataset.branchview === subKey));
   document.querySelectorAll('#view-branches .subview').forEach((v) => { v.classList.remove('active'); v.style.display = 'none'; });
   const el = document.getElementById('branch-' + subKey);
@@ -202,7 +209,6 @@ function openBranchesSub(subKey) {
   if (subKey === 'admin-orders') renderAdminBranchOrders();
   if (subKey === 'production') renderProductionOrders();
   if (subKey === 'reports') renderBranchReports();
-  if (subKey === 'settings') renderBranchSettings();
 }
 document.querySelectorAll('#branchesSubnav button').forEach((btn) => btn.addEventListener('click', () => openBranchesSub(btn.dataset.branchview)));
 
@@ -220,6 +226,9 @@ function openInventorySub(subKey) {
 document.querySelectorAll('#inventorySubnav button').forEach((btn) => btn.addEventListener('click', () => openInventorySub(btn.dataset.invview)));
 
 function openPosSub(subKey) {
+  // "إعدادات نقاط البيع" now lives in the unified settings tree (point 6) instead of its own
+  // in-place subtab screen here — land on "المستخدمون" as a sensible default entry point.
+  if (subKey === 'settings') { openApp('settings'); openSettingsNode('users-list'); return; }
   document.querySelectorAll('#posSubnav button').forEach((b) => b.classList.toggle('active', b.dataset.possub === subKey));
   document.querySelectorAll('#view-pos .possub').forEach((v) => { v.style.display = 'none'; v.classList.remove('active'); });
   const el = document.getElementById('pos-' + subKey);
@@ -233,7 +242,6 @@ function openPosSub(subKey) {
   if (subKey === 'purchase-requests') initPosPurchaseRequests();
   if (subKey === 'reservations') initReservations();
   if (subKey === 'reports') renderPosReports();
-  if (subKey === 'settings') initPosSettings();
 }
 document.querySelectorAll('#posSubnav button').forEach((btn) => btn.addEventListener('click', () => openPosSub(btn.dataset.possub)));
 
