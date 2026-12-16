@@ -262,8 +262,52 @@ async function renderTrialBalance() {
 }
 
 // ---------- Financial statements ----------
-['incFrom', 'incTo', 'balAsOf', 'cfFrom', 'cfTo', 'eqFrom', 'eqTo'].forEach((id) => document.getElementById(id).addEventListener('change', renderStatements));
+['incFrom', 'incTo', 'balAsOf', 'cfFrom', 'cfTo', 'eqFrom', 'eqTo', 'incCompare'].forEach((id) => document.getElementById(id).addEventListener('change', renderStatements));
+
+/** Fills the "فترة مالية جاهزة" quick-select dropdowns with every fiscal year's own periods
+ * (quarters first, then months) — picking one just fills in that period's own start/end
+ * dates into the existing from/to (or asOf) fields, it doesn't change how the report itself
+ * is requested beyond that. Loaded once when the statements screen is first opened. */
+let fiscalPeriodsCache = null;
+async function loadFiscalPeriodsForQuickSelect() {
+  // Already populated (checked via the select's own option count, not just the cache) —
+  // skip re-filling so an in-progress selection in the dropdown isn't wiped out by a
+  // subsequent renderStatements() call triggered by this very same change.
+  if (fiscalPeriodsCache && document.getElementById('incPeriodQuick').options.length > 1) return fiscalPeriodsCache;
+  try {
+    const years = await Api.get('/fiscal-years');
+    const all = [];
+    for (const y of years) {
+      const periods = await Api.get(`/fiscal-years/${y.id}/periods`);
+      periods.forEach((p) => all.push({ ...p, yearName: y.name }));
+    }
+    fiscalPeriodsCache = all;
+  } catch { fiscalPeriodsCache = []; }
+  const optionsHtml = fiscalPeriodsCache.map((p) =>
+    `<option value="${p.id}" data-start="${p.start_date}" data-end="${p.end_date}">${escapeHtml(p.yearName)} — ${escapeHtml(p.name)}</option>`
+  ).join('');
+  ['incPeriodQuick', 'balPeriodQuick'].forEach((id) => {
+    const sel = document.getElementById(id);
+    sel.innerHTML = '<option value="">(تاريخ مخصص)</option>' + optionsHtml;
+  });
+  return fiscalPeriodsCache;
+}
+document.getElementById('incPeriodQuick').addEventListener('change', (e) => {
+  const opt = e.target.selectedOptions[0];
+  if (!opt.value) return;
+  document.getElementById('incFrom').value = opt.dataset.start;
+  document.getElementById('incTo').value = opt.dataset.end;
+  renderStatements();
+});
+document.getElementById('balPeriodQuick').addEventListener('change', (e) => {
+  const opt = e.target.selectedOptions[0];
+  if (!opt.value) return;
+  document.getElementById('balAsOf').value = opt.dataset.end;
+  renderStatements();
+});
+
 async function renderStatements() {
+  await loadFiscalPeriodsForQuickSelect();
   if (!document.getElementById('incFrom').value) {
     const now = new Date();
     document.getElementById('incFrom').value = todayISO(new Date(now.getFullYear(), now.getMonth(), 1));
@@ -330,16 +374,22 @@ async function renderStatements() {
   }
   if (activeFs === 'income') {
     const from = document.getElementById('incFrom').value, to = document.getElementById('incTo').value;
-    const r = await Api.get(`/reports/income-statement?from=${from}&to=${to}`);
+    const compare = document.getElementById('incCompare').checked;
+    const r = await Api.get(`/reports/income-statement?from=${from}&to=${to}${compare ? '&compare=true' : ''}`);
+    const prevCol = (amount, key) => compare ? `<span class="mono" style="color:var(--muted); font-size:12px; margin-right:10px;">(${money(r.previousYear[key] ?? amount)})</span>` : '';
+    const rowLine = (x, list) => {
+      const prevRow = compare ? r.previousYear[list]?.find((p) => p.name === x.name) : null;
+      return `<div class="fs-row"><span>${escapeHtml(x.name)}</span><span>${compare ? `<span class="mono" style="color:var(--muted); font-size:12px; margin-left:10px;">${money(prevRow?.amount ?? 0)}</span>` : ''}<span class="mono">${money(x.amount)}</span></span></div>`;
+    };
     out.innerHTML = `<div class="fs-block">
-      <h3>قائمة الدخل — من ${from} إلى ${to}</h3>
+      <h3>قائمة الدخل — من ${from} إلى ${to}${compare ? ' <span style="font-size:12px; color:var(--muted); font-weight:400;">(بين قوسين: نفس الفترة من السنة السابقة)</span>' : ''}</h3>
       <div class="fs-row section">الإيرادات</div>
-      ${r.revRows.map((x) => `<div class="fs-row"><span>${escapeHtml(x.name)}</span><span class="mono">${money(x.amount)}</span></div>`).join('') || '<div class="fs-row" style="color:var(--muted);">لا توجد بيانات</div>'}
-      <div class="fs-row" style="font-weight:700; border-top:1px dashed var(--line); padding-top:6px;"><span>إجمالي الإيرادات</span><span class="mono">${money(r.totalRev)}</span></div>
+      ${r.revRows.map((x) => rowLine(x, 'revRows')).join('') || '<div class="fs-row" style="color:var(--muted);">لا توجد بيانات</div>'}
+      <div class="fs-row" style="font-weight:700; border-top:1px dashed var(--line); padding-top:6px;"><span>إجمالي الإيرادات</span><span>${prevCol(r.totalRev, 'totalRev')}<span class="mono">${money(r.totalRev)}</span></span></div>
       <div class="fs-row section">المصروفات</div>
-      ${r.expRows.map((x) => `<div class="fs-row"><span>${escapeHtml(x.name)}</span><span class="mono">${money(x.amount)}</span></div>`).join('') || '<div class="fs-row" style="color:var(--muted);">لا توجد بيانات</div>'}
-      <div class="fs-row" style="font-weight:700; border-top:1px dashed var(--line); padding-top:6px;"><span>إجمالي المصروفات</span><span class="mono">${money(r.totalExp)}</span></div>
-      <div class="fs-row grand"><span>صافي الدخل</span><span class="mono" style="color:${r.netIncome >= 0 ? 'var(--green)' : 'var(--stamp)'};">${money(r.netIncome)}</span></div>
+      ${r.expRows.map((x) => rowLine(x, 'expRows')).join('') || '<div class="fs-row" style="color:var(--muted);">لا توجد بيانات</div>'}
+      <div class="fs-row" style="font-weight:700; border-top:1px dashed var(--line); padding-top:6px;"><span>إجمالي المصروفات</span><span>${prevCol(r.totalExp, 'totalExp')}<span class="mono">${money(r.totalExp)}</span></span></div>
+      <div class="fs-row grand"><span>صافي الدخل</span><span>${prevCol(r.netIncome, 'netIncome')}<span class="mono" style="color:${r.netIncome >= 0 ? 'var(--green)' : 'var(--stamp)'};">${money(r.netIncome)}</span></span></div>
     </div>`;
     renderExportButtons('fsExportBtns', () => ({
       title: 'قائمة الدخل', subtitle: `من ${from} إلى ${to}`,
