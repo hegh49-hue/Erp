@@ -19,13 +19,22 @@ function showApp() {
   document.getElementById('vendorShell').style.display = 'none';
   document.getElementById('appShell').style.display = 'flex';
 }
-function showForcedPasswordChange() {
+function showForcedPasswordChange(mustSetupIdentity) {
   document.getElementById('setupWrap').style.display = 'none';
   document.getElementById('loginWrap').style.display = 'none';
   document.getElementById('appShell').style.display = 'none';
   document.getElementById('vendorShell').style.display = 'none';
   document.getElementById('forcedChangeError').textContent = '';
-  ['forcedChangeCurrent', 'forcedChangeNew', 'forcedChangeConfirm'].forEach((id) => { document.getElementById(id).value = ''; });
+  ['forcedChangeCurrent', 'forcedChangeUsername', 'forcedChangeNew', 'forcedChangeConfirm'].forEach((id) => { document.getElementById(id).value = ''; });
+  document.getElementById('forcedChangeUsernameField').style.display = mustSetupIdentity ? 'block' : 'none';
+  if (mustSetupIdentity) {
+    document.getElementById('forcedChangeTitle').textContent = 'إعداد حساب المدير';
+    document.getElementById('forcedChangeSub').textContent = 'تمت إعادة تعيين حسابك — اختر اسم مستخدم وكلمة مرور جديدين قبل المتابعة';
+  } else {
+    document.getElementById('forcedChangeTitle').textContent = 'كلمة مرور جديدة';
+    document.getElementById('forcedChangeSub').textContent = 'تم تعيين كلمة مرور مؤقتة لحسابك — يجب تعيين كلمة مرور جديدة قبل المتابعة';
+  }
+  document.getElementById('forcedChangeWrap').dataset.mustSetupIdentity = mustSetupIdentity ? '1' : '';
   document.getElementById('forcedChangeWrap').style.display = 'flex';
 }
 function showVendorShell() {
@@ -76,6 +85,7 @@ function applyRoleVisibility() {
 async function applyLoginScreenOptions() {
   try {
     const status = await Api.get('/setup/status');
+    if (status.companyName) document.getElementById('loginCompanyName').textContent = status.companyName;
     document.getElementById('loginBranchField').style.display = status.multipleBranches ? 'block' : 'none';
     if (status.multipleBranches) {
       const sel = document.getElementById('loginBranch');
@@ -108,7 +118,7 @@ async function tryResumeSession() {
   try {
     const { user } = await Api.get('/auth/me');
     currentUser = user;
-    if (user.mustChangePassword) { showForcedPasswordChange(); return; }
+    if (user.mustChangePassword) { showForcedPasswordChange(user.mustSetupIdentity); return; }
     document.getElementById('hdrUserName').textContent = user.fullName;
     showApp();
     applyRoleVisibility();
@@ -133,7 +143,7 @@ document.getElementById('loginBtn').onclick = async () => {
     const { token, user } = await Api.post('/auth/login', { username, password, branchWarehouseId, fiscalYearId });
     Api.setToken(token);
     currentUser = user;
-    if (user.mustChangePassword) { showForcedPasswordChange(); return; }
+    if (user.mustChangePassword) { showForcedPasswordChange(user.mustSetupIdentity); return; }
     document.getElementById('hdrUserName').textContent = user.fullName;
     showApp();
     applyRoleVisibility();
@@ -174,15 +184,18 @@ document.getElementById('logoutBtn').onclick = () => { Api.setToken(null); curre
 
 document.getElementById('forcedChangeBtn').onclick = async () => {
   const currentPassword = document.getElementById('forcedChangeCurrent').value;
+  const mustSetupIdentity = document.getElementById('forcedChangeWrap').dataset.mustSetupIdentity === '1';
+  const newUsername = document.getElementById('forcedChangeUsername').value.trim();
   const newPassword = document.getElementById('forcedChangeNew').value;
   const confirmPassword = document.getElementById('forcedChangeConfirm').value;
   const errEl = document.getElementById('forcedChangeError');
   errEl.textContent = '';
   if (!currentPassword || !newPassword) { errEl.textContent = 'كل الحقول مطلوبة'; return; }
+  if (mustSetupIdentity && !newUsername) { errEl.textContent = 'اسم المستخدم الجديد مطلوب'; return; }
   if (newPassword.length < 8) { errEl.textContent = 'كلمة المرور الجديدة يجب ألا تقل عن 8 أحرف'; return; }
   if (newPassword !== confirmPassword) { errEl.textContent = 'كلمة المرور الجديدة وتأكيدها غير متطابقين'; return; }
   try {
-    const { user } = await Api.put('/auth/me', { currentPassword, newPassword, confirmPassword });
+    const { user } = await Api.put('/auth/me', { currentPassword, newUsername: mustSetupIdentity ? newUsername : undefined, newPassword, confirmPassword });
     currentUser = user;
     document.getElementById('hdrUserName').textContent = user.fullName;
     showApp();

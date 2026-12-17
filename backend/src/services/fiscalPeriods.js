@@ -62,6 +62,33 @@ async function createFiscalYear(client, { name, startDate, endDate }) {
   return year;
 }
 
+/** Bootstraps the very first fiscal year (12 months + 4 quarters) on an install that has
+ * none at all yet, covering today's date according to the company's own
+ * fiscal_year_start_month — so the login screen's "السنة المالية" dropdown always has
+ * something sensible to offer without an admin having to find and use the settings screen
+ * first. A no-op the moment ANY fiscal year row exists (including a later one someone
+ * deliberately created without a current one — this never second-guesses that). */
+async function ensureCurrentFiscalYear(client) {
+  const { rows: existing } = await client.query('SELECT COUNT(*) AS n FROM fiscal_years');
+  if (Number(existing[0].n) > 0) return null;
+
+  const { rows: companyRows } = await client.query('SELECT fiscal_year_start_month FROM companies ORDER BY created_at LIMIT 1');
+  const startMonth = companyRows[0]?.fiscal_year_start_month || 1;
+
+  const now = new Date();
+  const todayUtc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  let startYear = todayUtc.getUTCFullYear();
+  let startDate = toDateStr(new Date(Date.UTC(startYear, startMonth - 1, 1)));
+  // If this calendar year's own start-month date is still in the future, today actually
+  // falls inside the fiscal year that began the PREVIOUS calendar year instead.
+  if (toUtcDate(startDate).getTime() > todayUtc.getTime()) {
+    startYear -= 1;
+    startDate = toDateStr(new Date(Date.UTC(startYear, startMonth - 1, 1)));
+  }
+  const name = startMonth === 1 ? String(startYear) : `${startYear}/${startYear + 1}`;
+  return createFiscalYear(client, { name, startDate });
+}
+
 /** The month period and quarter period (if any) covering `date`, plus their fiscal year. */
 async function resolvePeriodsForDate(client, date) {
   const { rows } = await client.query(
@@ -211,6 +238,6 @@ async function netIncomeFloorDate(client, asOf) {
 }
 
 module.exports = {
-  createFiscalYear, generatePeriodsForYear, resolvePeriodsForDate, assertPeriodOpen,
+  createFiscalYear, ensureCurrentFiscalYear, generatePeriodsForYear, resolvePeriodsForDate, assertPeriodOpen,
   lockPeriod, unlockPeriod, closeFiscalYear, reopenFiscalYear, netIncomeFloorDate,
 };

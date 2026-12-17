@@ -21,7 +21,7 @@ function signToken(user) {
     {
       id: user.id, username: user.username, email: user.email, fullName: user.full_name, role: user.role,
       cashierEntityId: user.cashier_entity_id, branchWarehouseId: user.branch_warehouse_id,
-      mustChangePassword: !!user.must_change_password,
+      mustChangePassword: !!user.must_change_password, mustSetupIdentity: !!user.must_setup_identity,
     },
     process.env.JWT_SECRET,
     { expiresIn: process.env.JWT_EXPIRES_IN || '12h' }
@@ -31,7 +31,7 @@ function userResponse(user) {
   return {
     id: user.id, username: user.username, email: user.email, phone: user.phone, fullName: user.full_name, role: user.role,
     cashierEntityId: user.cashier_entity_id, branchWarehouseId: user.branch_warehouse_id,
-    mustChangePassword: !!user.must_change_password,
+    mustChangePassword: !!user.must_change_password, mustSetupIdentity: !!user.must_setup_identity,
   };
 }
 
@@ -72,7 +72,7 @@ router.post('/login', asyncHandler(async (req, res) => {
 router.get('/me', requireAuth, (req, res) => res.json({ user: req.user }));
 
 router.put('/me', requireAuth, asyncHandler(async (req, res) => {
-  const { currentPassword, newEmail, newPhone, newPassword, confirmPassword } = req.body;
+  const { currentPassword, newUsername, newEmail, newPhone, newPassword, confirmPassword } = req.body;
   if (!currentPassword) throw new ApiError(400, 'كلمة المرور الحالية مطلوبة');
   const { rows } = await pool.query('SELECT * FROM users WHERE id = $1', [req.user.id]);
   const user = rows[0];
@@ -82,12 +82,26 @@ router.put('/me', requireAuth, asyncHandler(async (req, res) => {
 
   let passwordHash = user.password_hash;
   let mustChangePassword = user.must_change_password;
-  if (newPassword || confirmPassword) {
+  const passwordChanged = !!(newPassword || confirmPassword);
+  if (passwordChanged) {
     if (newPassword !== confirmPassword) throw new ApiError(400, 'كلمة المرور الجديدة غير مطابقة للتأكيد');
     if (newPassword.length < 8) throw new ApiError(400, 'كلمة المرور الجديدة يجب ألا تقل عن 8 أحرف');
     passwordHash = await bcrypt.hash(newPassword, 10);
     mustChangePassword = false; // the whole point of a forced change — it's now satisfied
   }
+
+  // اسم المستخدم: يمكن تغييره لاحقاً بمفرده من "ملف مدير النظام" في الإعدادات، لكن إن كان
+  // هذا الحساب لا يزال بحاجة لإعداد هويته (بعد إعادة تعيين طارئة عبر ملف العلامة — انظر
+  // services/resetFlag.js)، فلا يُسمح بإكمال تلك الشاشة الإلزامية دون اسم مستخدم وكلمة مرور
+  // جديدين معاً في نفس الطلب.
+  const usernameChanged = newUsername !== undefined && newUsername.trim() !== (user.username || '');
+  if (user.must_setup_identity && (!usernameChanged || !passwordChanged)) {
+    throw new ApiError(400, 'يجب تعيين اسم مستخدم جديد وكلمة مرور جديدة معاً لإكمال إعداد الحساب');
+  }
+  if (usernameChanged && !newUsername.trim()) throw new ApiError(400, 'اسم المستخدم مطلوب');
+  const username = usernameChanged ? newUsername.trim() : user.username;
+  const mustSetupIdentity = user.must_setup_identity && usernameChanged && passwordChanged ? false : user.must_setup_identity;
+
   // email/phone are the admin-only "ملف مدير النظام" profile fields (see settings tree) —
   // harmless no-ops for any other role, since nothing in their own UI ever sends these.
   const emailChanged = newEmail !== undefined && newEmail.trim() !== (user.email || '');
@@ -97,18 +111,20 @@ router.put('/me', requireAuth, asyncHandler(async (req, res) => {
 
   try {
     const { rows: updated } = await pool.query(
-      'UPDATE users SET email = $1, phone = $2, password_hash = $3, must_change_password = $4 WHERE id = $5 RETURNING *',
-      [email || null, phone || null, passwordHash, mustChangePassword, user.id]
+      'UPDATE users SET username = $1, email = $2, phone = $3, password_hash = $4, must_change_password = $5, must_setup_identity = $6 WHERE id = $7 RETURNING *',
+      [username, email || null, phone || null, passwordHash, mustChangePassword, mustSetupIdentity, user.id]
     );
-    if (emailChanged || phoneChanged) {
+    if (emailChanged || phoneChanged || usernameChanged) {
       await recovery.logSecurityEvent(pool, {
         eventType: 'admin_profile_updated', userId: user.id, email: updated[0].email,
-        detail: `تحديث ${emailChanged ? 'البريد' : ''}${emailChanged && phoneChanged ? ' و' : ''}${phoneChanged ? 'الجوال' : ''}`,
+        detail: `تحديث ${usernameChanged ? `اسم المستخدم (إلى "${username}")` : ''}` +
+          `${usernameChanged && (emailChanged || phoneChanged) ? ' و' : ''}` +
+          `${emailChanged ? 'البريد' : ''}${emailChanged && phoneChanged ? ' و' : ''}${phoneChanged ? 'الجوال' : ''}`,
       });
     }
     res.json({ user: userResponse(updated[0]) });
   } catch (err) {
-    if (err.code === 'SQLITE_CONSTRAINT_UNIQUE') throw new ApiError(409, 'البريد الإلكتروني مستخدم من حساب آخر');
+    if (err.code === 'SQLITE_CONSTRAINT_UNIQUE') throw new ApiError(409, 'اسم المستخدم أو البريد الإلكتروني مستخدم من حساب آخر');
     throw err;
   }
 }));
