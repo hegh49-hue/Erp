@@ -17,7 +17,7 @@
 <!-- LOGIN -->
 <div class="login-wrap" id="loginWrap">
   <div class="login-box">
-    <h1>هشامكو</h1>
+    <h1 id="loginCompanyName">هشامكو</h1>
     <div class="sub">نظام إدارة الأعمال المتكامل</div>
     <div class="login-error" id="loginError"></div>
     <div class="field"><label>اسم المستخدم</label><input id="loginUsername" type="text" autocomplete="username"></div>
@@ -54,10 +54,11 @@
      was just set by an admin approving a reset request — see must_change_password) -->
 <div class="login-wrap" id="forcedChangeWrap" style="display:none;">
   <div class="login-box" style="width:380px;">
-    <h1>كلمة مرور جديدة</h1>
-    <div class="sub">تم تعيين كلمة مرور مؤقتة لحسابك — يجب تعيين كلمة مرور جديدة قبل المتابعة</div>
+    <h1 id="forcedChangeTitle">كلمة مرور جديدة</h1>
+    <div class="sub" id="forcedChangeSub">تم تعيين كلمة مرور مؤقتة لحسابك — يجب تعيين كلمة مرور جديدة قبل المتابعة</div>
     <div class="login-error" id="forcedChangeError"></div>
     <div class="field"><label>كلمة المرور الحالية (المؤقتة)</label><input id="forcedChangeCurrent" type="password" autocomplete="current-password"></div>
+    <div class="field" id="forcedChangeUsernameField" style="display:none;"><label>اسم المستخدم الجديد</label><input id="forcedChangeUsername" type="text" autocomplete="username"></div>
     <div class="field"><label>كلمة المرور الجديدة</label><input id="forcedChangeNew" type="password" autocomplete="new-password"></div>
     <div class="field"><label>تأكيد كلمة المرور الجديدة</label><input id="forcedChangeConfirm" type="password" autocomplete="new-password"></div>
     <button class="btn btn-blue" id="forcedChangeBtn" style="width:100%;">تعيين كلمة المرور والمتابعة</button>
@@ -950,7 +951,7 @@
             <div class="panel-header"><h2>ملف مدير النظام</h2></div>
             <div class="form-card" style="max-width:480px;">
               <p style="font-size:12px; color:var(--muted); margin-top:0;">البريد والجوال هنا خاصان بحساب مدير النظام فقط (اختياريان، لكن يُنصح بتعبئتهما لتفعيل إشعار البريد عند طلبات الاستعادة، واستعادة الدخول عبر رمز بريدي). المستخدمون العاديون يسجّلون الدخول باسم المستخدم فقط ولا يملكون بريداً أو جوالاً.</p>
-              <div class="field"><label>اسم المستخدم</label><input id="secUsername" type="text" disabled></div>
+              <div class="field"><label>اسم المستخدم</label><input id="secUsername" type="text" autocomplete="username"></div>
               <div class="field-row">
                 <div class="field"><label>البريد الإلكتروني (اختياري)</label><input id="secEmail" type="email"></div>
                 <div class="field"><label>رقم الجوال (اختياري)</label><input id="secPhone" type="tel"></div>

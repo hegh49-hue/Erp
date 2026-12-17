@@ -282,6 +282,7 @@ document.getElementById('saveCompanyBtn').onclick = async () => {
 };
 
 document.getElementById('saveSecurityBtn').onclick = async () => {
+  const newUsername = document.getElementById('secUsername').value.trim();
   const newEmail = document.getElementById('secEmail').value.trim();
   const newPhone = document.getElementById('secPhone').value.trim();
   const currentPassword = document.getElementById('secCurrentPassword').value;
@@ -289,9 +290,10 @@ document.getElementById('saveSecurityBtn').onclick = async () => {
   const confirmPassword = document.getElementById('secConfirmPassword').value;
   const msg = document.getElementById('securityMsg');
   if (!currentPassword) { msg.className = 'msg err'; msg.textContent = 'أدخل كلمة المرور الحالية للتأكيد'; msg.style.display = 'block'; return; }
+  if (!newUsername) { msg.className = 'msg err'; msg.textContent = 'اسم المستخدم مطلوب'; msg.style.display = 'block'; return; }
   if (newPassword && newPassword !== confirmPassword) { msg.className = 'msg err'; msg.textContent = 'كلمة المرور الجديدة غير مطابقة للتأكيد'; msg.style.display = 'block'; return; }
   try {
-    await Api.put('/auth/me', { currentPassword, newEmail, newPhone, newPassword: newPassword || undefined, confirmPassword: newPassword ? confirmPassword : undefined });
+    await Api.put('/auth/me', { currentPassword, newUsername, newEmail, newPhone, newPassword: newPassword || undefined, confirmPassword: newPassword ? confirmPassword : undefined });
     msg.className = 'msg ok'; msg.textContent = '✓ تم الحفظ — يرجى تسجيل الدخول من جديد'; msg.style.display = 'block';
     setTimeout(() => {
       Api.setToken(null);

@@ -24,13 +24,16 @@ router.get('/status', asyncHandler(async (req, res) => {
   const { rows: whRows } = await pool.query(
     `SELECT se.id, se.name FROM subledger_entities se JOIN accounts a ON a.id = se.control_account_id WHERE a.code = '1200' AND se.is_active ORDER BY se.name`
   );
-  const { rows: companyRows } = await pool.query('SELECT login_show_fiscal_year FROM companies ORDER BY created_at LIMIT 1');
+  const { rows: companyRows } = await pool.query('SELECT name, login_show_fiscal_year FROM companies ORDER BY created_at LIMIT 1');
   const { rows: openYearRows } = await pool.query("SELECT id, name, start_date, end_date FROM fiscal_years WHERE status = 'open' ORDER BY start_date DESC");
   const multipleBranches = whRows.length > 1;
   const license = await licensing.getActiveLicense(pool);
   const licenseStatus = licensing.computeLicenseStatus(license);
   res.json({
     needsSetup: await needsSetup(),
+    // Shown at the top of the login card (no auth needed — the facility's own display
+    // name is no more sensitive than the branch names already exposed right below it).
+    companyName: companyRows[0]?.name || '',
     // Lets the login screen decide, before any authentication, whether to show the optional
     // "الفرع"/"السنة المالية" fields at all — per-user branch restriction is still enforced at
     // login itself (see POST /auth/login). Names only, no auth required, same sensitivity
