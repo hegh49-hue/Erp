@@ -71,6 +71,25 @@ jobs:
           ls -la ../backend/node_modules/better-sqlite3/prebuilds/ || true
           ls -la ../backend/node_modules/better-sqlite3/build/Release/ 2>/dev/null || echo "no build/Release (expected: prebuild is used)"
 
+      # DEFAULT_ADMIN_ONE must be a literal baked into the shipped code, never a runtime
+      # environment variable (see backend/src/config/buildFlags.js) — so the only way to turn
+      # it on for a release is this repository variable, read here BEFORE packaging, which
+      # overwrites that one file's committed `false` with a literal `true`. The committed
+      # source always stays `false`, so any build that skips this step (a local build, a fork,
+      # a future customer-facing pipeline that doesn't set this variable) is safe by default.
+      # See the root README.md ("علم البناء DEFAULT_ADMIN_ONE") for how to set or clear this
+      # variable, and why it must never be on for a build meant for sale.
+      - name: Bake in DEFAULT_ADMIN_ONE build flag
+        shell: bash
+        run: |
+          if [ "${{ vars.DEFAULT_ADMIN_ONE }}" = "1" ]; then
+            echo "::warning::DEFAULT_ADMIN_ONE is ON for this build — every install running it resets its admin account to 1/1 on every boot until an admin deliberately changes the username/password from settings. This must NEVER be on for a build given or sold to a customer."
+            sed -i 's/^const DEFAULT_ADMIN_ONE = false;/const DEFAULT_ADMIN_ONE = true;/' backend/src/config/buildFlags.js
+            grep -n "DEFAULT_ADMIN_ONE =" backend/src/config/buildFlags.js
+          else
+            echo "DEFAULT_ADMIN_ONE is OFF for this build (default, safe for any customer)."
+          fi
+
       - name: Build unpacked app (for self-test)
         working-directory: electron
         run: npx electron-builder --win --dir --publish never --config.extraMetadata.version=${{ steps.version.outputs.version }}

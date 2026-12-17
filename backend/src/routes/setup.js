@@ -62,7 +62,7 @@ router.post('/admin', asyncHandler(async (req, res) => {
   try {
     const result = await withTransaction(async (client) => {
       const { rows } = await client.query(
-        'UPDATE users SET username = $1, password_hash = $2 WHERE username = $3 RETURNING id, username, full_name, role',
+        'UPDATE users SET username = $1, password_hash = $2, credentials_customized = 1 WHERE username = $3 RETURNING id, username, full_name, role',
         [username.trim(), hash, DEFAULT_USERNAME]
       );
       const user = rows[0];

@@ -85,7 +85,11 @@ function applyRoleVisibility() {
 async function applyLoginScreenOptions() {
   try {
     const status = await Api.get('/setup/status');
-    if (status.companyName) document.getElementById('loginCompanyName').textContent = status.companyName;
+    // "منشأتي" is the seed's generic placeholder (never actually chosen by anyone) — show
+    // the product's own brand name instead of a meaningless placeholder until an admin
+    // deliberately sets a real facility name from "بيانات المنشأة" in settings.
+    document.getElementById('loginCompanyName').textContent =
+      (status.companyName && status.companyName !== 'منشأتي') ? status.companyName : 'هشامكو';
     document.getElementById('loginBranchField').style.display = status.multipleBranches ? 'block' : 'none';
     if (status.multipleBranches) {
       const sel = document.getElementById('loginBranch');
@@ -254,9 +258,21 @@ function openApp(appKey) {
   } else if (appKey === 'settings') {
     initSettingsTree();
   } else if (appKey === 'home') {
+    checkDefaultCredentialsAlert();
     checkBackupAlert();
     checkLicenseAlert();
   }
+}
+
+/** DEFAULT_ADMIN_ONE's counterpart on the frontend: a persistent reminder on the home page
+ * for as long as the admin account is still sitting on un-customized credentials — the app
+ * never forces a screen for this (see services/defaultAdminReset.js), it just keeps nagging
+ * here until "ملف مدير النظام" in settings is used to pick a real username/password. */
+function checkDefaultCredentialsAlert() {
+  const banner = document.getElementById('homeDefaultCredentialsAlert');
+  if (currentUser.role !== 'admin' || currentUser.credentialsCustomized) { banner.style.display = 'none'; return; }
+  banner.textContent = '⚠ تستخدم بيانات الدخول الافتراضية — غيّرها من الإعدادات ← المستخدمون والصلاحيات ← ملف مدير النظام.';
+  banner.style.display = 'block';
 }
 
 async function checkBackupAlert() {

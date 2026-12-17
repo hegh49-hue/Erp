@@ -22,6 +22,7 @@ function signToken(user) {
       id: user.id, username: user.username, email: user.email, fullName: user.full_name, role: user.role,
       cashierEntityId: user.cashier_entity_id, branchWarehouseId: user.branch_warehouse_id,
       mustChangePassword: !!user.must_change_password, mustSetupIdentity: !!user.must_setup_identity,
+      credentialsCustomized: !!user.credentials_customized,
     },
     process.env.JWT_SECRET,
     { expiresIn: process.env.JWT_EXPIRES_IN || '12h' }
@@ -32,6 +33,7 @@ function userResponse(user) {
     id: user.id, username: user.username, email: user.email, phone: user.phone, fullName: user.full_name, role: user.role,
     cashierEntityId: user.cashier_entity_id, branchWarehouseId: user.branch_warehouse_id,
     mustChangePassword: !!user.must_change_password, mustSetupIdentity: !!user.must_setup_identity,
+    credentialsCustomized: !!user.credentials_customized,
   };
 }
 
@@ -101,6 +103,11 @@ router.put('/me', requireAuth, asyncHandler(async (req, res) => {
   if (usernameChanged && !newUsername.trim()) throw new ApiError(400, 'اسم المستخدم مطلوب');
   const username = usernameChanged ? newUsername.trim() : user.username;
   const mustSetupIdentity = user.must_setup_identity && usernameChanged && passwordChanged ? false : user.must_setup_identity;
+  // credentials_customized is a one-way latch (migration 029, services/defaultAdminReset.js):
+  // the moment the username OR password is deliberately changed through this endpoint,
+  // DEFAULT_ADMIN_ONE's every-boot reset-to-1/1 stops touching this account forever — it
+  // never flips back to false by anything the app itself does.
+  const credentialsCustomized = user.credentials_customized || usernameChanged || passwordChanged;
 
   // email/phone are the admin-only "ملف مدير النظام" profile fields (see settings tree) —
   // harmless no-ops for any other role, since nothing in their own UI ever sends these.
@@ -111,8 +118,8 @@ router.put('/me', requireAuth, asyncHandler(async (req, res) => {
 
   try {
     const { rows: updated } = await pool.query(
-      'UPDATE users SET username = $1, email = $2, phone = $3, password_hash = $4, must_change_password = $5, must_setup_identity = $6 WHERE id = $7 RETURNING *',
-      [username, email || null, phone || null, passwordHash, mustChangePassword, mustSetupIdentity, user.id]
+      'UPDATE users SET username = $1, email = $2, phone = $3, password_hash = $4, must_change_password = $5, must_setup_identity = $6, credentials_customized = $7 WHERE id = $8 RETURNING *',
+      [username, email || null, phone || null, passwordHash, mustChangePassword, mustSetupIdentity, credentialsCustomized, user.id]
     );
     if (emailChanged || phoneChanged || usernameChanged) {
       await recovery.logSecurityEvent(pool, {
