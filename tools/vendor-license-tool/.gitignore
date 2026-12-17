@@ -1,0 +1,8 @@
+# Safety net: these must never be committed. The root private key, and the whole customer
+# registry (which holds every customer's own private key, encrypted but still), must never
+# leave the vendor's own machine — see README.md.
+license-root-private-key.pem
+license-root-public-key.pem
+*.pem
+*.enc
+*.lic
