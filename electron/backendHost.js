@@ -93,6 +93,14 @@ function checkDbDirWritable(dbPath) {
 }
 
 async function bootBackend() {
+  // A single, impossible-to-miss diagnostic line on every boot, independent of (and in
+  // addition to) the step-by-step log below — this is the first thing to check in main.log
+  // when "1/1 doesn't work" is reported: if DEFAULT_ADMIN_ONE here reads "معطّل", the build
+  // running on this machine simply doesn't have the flag baked in (see config/buildFlags.js
+  // and release-windows.yml) and nothing else in this file can make 1/1 work regardless.
+  const { DEFAULT_ADMIN_ONE } = require(path.join(backendDir, 'src', 'config', 'buildFlags.js'));
+  log('INFO', `DEFAULT_ADMIN_ONE في هذا البناء: ${DEFAULT_ADMIN_ONE ? 'مفعّل' : 'معطّل'} (انظر main.js أعلاه لرقم الإصدار)`);
+
   log('INFO', `1/10 التحقق من مسار قاعدة البيانات: ${process.env.SQLITE_PATH}`);
   checkDbDirWritable(process.env.SQLITE_PATH);
 

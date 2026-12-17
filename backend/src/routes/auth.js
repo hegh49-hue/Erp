@@ -47,14 +47,25 @@ async function findRecoverableAdmin(username) {
 
 router.post('/login', asyncHandler(async (req, res) => {
   const { username, password, branchWarehouseId, fiscalYearId } = req.body;
-  if (!username || !password) throw new ApiError(400, 'اسم المستخدم وكلمة المرور مطلوبان');
-  const { rows } = await pool.query('SELECT * FROM users WHERE username = $1 AND is_active', [username.trim()]);
-  const user = rows[0];
+  if (!username || !password) {
+    appLog('INFO', 'محاولة دخول فاشلة: اسم مستخدم أو كلمة مرور فارغة (فشل تحقق الشروط قبل أي بحث في القاعدة)');
+    throw new ApiError(400, 'اسم المستخدم وكلمة المرور مطلوبان');
+  }
+  // Exact, case-sensitive match on the trimmed username — no minimum length anywhere in
+  // this path (deliberately: the DEFAULT_ADMIN_ONE bootstrap identity is the single
+  // character "1", see services/defaultAdminReset.js, and must never be rejected here).
+  const { rows: allMatches } = await pool.query('SELECT * FROM users WHERE username = $1', [username.trim()]);
+  const user = allMatches.find((u) => u.is_active);
   // The response to the client is always the same generic message either way (never reveal
   // whether a username exists) — this distinction is for main.log only, for diagnosing a
-  // locked-out admin who typed the wrong username vs. the wrong password.
+  // locked-out admin who typed the wrong username vs. the wrong password vs. an account
+  // that exists but is disabled.
   if (!user) {
-    appLog('INFO', `محاولة دخول فاشلة: اسم المستخدم "${username.trim()}" غير موجود`);
+    if (allMatches.length > 0) {
+      appLog('INFO', `محاولة دخول فاشلة: اسم المستخدم "${username.trim()}" موجود لكن الحساب غير مفعّل (is_active=0)`);
+    } else {
+      appLog('INFO', `محاولة دخول فاشلة: اسم المستخدم "${username.trim()}" غير موجود`);
+    }
     throw new ApiError(401, 'بيانات الدخول غير صحيحة');
   }
   const ok = await bcrypt.compare(password, user.password_hash);
