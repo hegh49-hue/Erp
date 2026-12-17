@@ -16,4 +16,5 @@ contextBridge.exposeInMainWorld('electronApp', {
   restartNow: () => ipcRenderer.invoke('app:restartNow'),
   openLogsFolder: () => ipcRenderer.invoke('app:openLogsFolder'),
   exportLogsZip: () => ipcRenderer.invoke('app:exportLogsZip'),
+  getVersion: () => ipcRenderer.invoke('app:getVersion'),
 });
