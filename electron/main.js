@@ -316,6 +316,7 @@ ipcMain.handle('app:setLowSpecMode', (event, enabled) => {
 });
 ipcMain.handle('app:restartNow', () => { app.relaunch(); app.exit(0); });
 ipcMain.handle('app:openLogsFolder', () => shell.openPath(logsDir));
+ipcMain.handle('app:getVersion', () => app.getVersion());
 ipcMain.handle('app:exportLogsZip', async () => {
   const { canceled, filePath } = await dialog.showSaveDialog({
     title: 'تصدير سجل الأخطاء',
@@ -360,9 +361,14 @@ function buildMenu() {
     {
       label: 'مساعدة',
       submenu: [
+        // Label itself carries the version — no click needed, always visible at a glance.
+        { label: `رقم الإصدار: ${app.getVersion()}`, enabled: false },
+        { type: 'separator' },
         { label: 'التحقق من وجود تحديث', click: () => checkForUpdates(true) },
-        { label: 'فتح مجلد بيانات البرنامج', click: () => shell.openPath(userDataDir) },
-        { label: 'فتح مجلد السجلات', click: () => shell.openPath(logsDir) },
+        // userDataDir already contains BOTH the database and the logs/ subfolder, so
+        // opening it once shows everything in the same Explorer window — one unambiguous
+        // item instead of the two separate ones this used to be.
+        { label: 'فتح مجلد السجلات والبيانات', click: () => shell.openPath(userDataDir) },
         {
           label: 'عن البرنامج',
           click: () => dialog.showMessageBox(mainWindow, {

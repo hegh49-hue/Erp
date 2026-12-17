@@ -379,4 +379,14 @@ document.querySelectorAll('#view-statements .subtab-btn').forEach((b) => {
   };
 });
 
+/** Only present inside the packaged Electron app (see electron/preload.js) — the plain
+ * browser dev build (node src/server.js) has no window.electronApp, so the line just stays
+ * empty there rather than erroring. This is the one place the real running app version is
+ * visible to the end user without opening any menu. */
+if (window.electronApp?.getVersion) {
+  window.electronApp.getVersion().then((v) => {
+    document.getElementById('loginVersionLine').textContent = `الإصدار ${v}`;
+  }).catch(() => {});
+}
+
 tryResumeSession();
