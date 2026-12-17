@@ -361,6 +361,7 @@ function buildMenu() {
       label: 'مساعدة',
       submenu: [
         { label: 'التحقق من وجود تحديث', click: () => checkForUpdates(true) },
+        { label: 'فتح مجلد بيانات البرنامج', click: () => shell.openPath(userDataDir) },
         { label: 'فتح مجلد السجلات', click: () => shell.openPath(logsDir) },
         {
           label: 'عن البرنامج',

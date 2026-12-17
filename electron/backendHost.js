@@ -93,7 +93,7 @@ function checkDbDirWritable(dbPath) {
 }
 
 async function bootBackend() {
-  log('INFO', `1/9 التحقق من مسار قاعدة البيانات: ${process.env.SQLITE_PATH}`);
+  log('INFO', `1/10 التحقق من مسار قاعدة البيانات: ${process.env.SQLITE_PATH}`);
   checkDbDirWritable(process.env.SQLITE_PATH);
 
   const sqlitePath = backendRequire.resolve('better-sqlite3');
@@ -101,20 +101,20 @@ async function bootBackend() {
   const sqliteVersion = JSON.parse(fs.readFileSync(path.join(sqlitePkgDir, 'package.json'), 'utf8')).version;
   const prebuild = path.join(sqlitePkgDir, 'prebuilds', `${process.platform}-${process.arch}.node`);
   const compiled = path.join(sqlitePkgDir, 'build', 'Release', 'better_sqlite3.node');
-  log('INFO', `2/9 better-sqlite3 ${sqliteVersion} في ${sqlitePath} — ` +
+  log('INFO', `2/10 better-sqlite3 ${sqliteVersion} في ${sqlitePath} — ` +
     `prebuild=${fs.existsSync(prebuild) ? prebuild : 'غير موجود'}, build/Release=${fs.existsSync(compiled) ? compiled : 'غير موجود'}, ` +
     `داخل asar: ${sqlitePath.includes('.asar' + path.sep)}`);
   probeSqliteInChildProcess();
 
-  log('INFO', '3/9 تحميل better-sqlite3 داخل عملية الخادم الخلفي...');
+  log('INFO', '3/10 تحميل better-sqlite3 داخل عملية الخادم الخلفي...');
   backendRequire('better-sqlite3');
   log('INFO', '    تم تحميل better-sqlite3');
 
-  log('INFO', '4/9 فتح قاعدة البيانات (db/pool.js)...');
+  log('INFO', '4/10 فتح قاعدة البيانات (db/pool.js)...');
   require(path.join(backendDir, 'src', 'db', 'pool.js'));
   log('INFO', '    تم فتح قاعدة البيانات');
 
-  log('INFO', '5/9 تحميل الخادم الخلفي (server.js) وبدء الاستماع...');
+  log('INFO', '5/10 تحميل الخادم الخلفي (server.js) وبدء الاستماع...');
   const { ready, server } = require(path.join(backendDir, 'src', 'server.js'));
   log('INFO', '    تم تحميل server.js');
   const listening = new Promise((resolve, reject) => {
@@ -122,20 +122,25 @@ async function bootBackend() {
     server.once('error', (err) => reject(new Error(`تعذّر الاستماع على ${process.env.HOST}:${process.env.PORT}: ${err.message}`)));
   });
 
-  log('INFO', '6/9 تطبيق ترحيلات قاعدة البيانات (migrations)...');
+  log('INFO', '6/10 تطبيق ترحيلات قاعدة البيانات (migrations)...');
   require(path.join(backendDir, 'scripts', 'migrate.js')).runMigrations();
   log('INFO', '    الترحيلات مكتملة');
 
-  log('INFO', '7/9 التأكد من وجود حساب المدير (seed)...');
+  log('INFO', '7/10 التأكد من وجود حساب المدير (seed)...');
   const seedResult = await require(path.join(backendDir, 'scripts', 'seed.js')).runSeed();
   log('INFO', `    عدد المستخدمين: ${seedResult.userCount}, تم إنشاء حساب مدير افتراضي الآن: ${seedResult.adminCreated}`);
 
-  log('INFO', '8/9 التأكد من وجود سنة مالية حالية (bootstrap)...');
+  log('INFO', '8/10 التحقق من علم DEFAULT_ADMIN_ONE (إعادة ضبط المدير الافتراضي إن لم يُخصَّص بعد)...');
+  const defaultAdminResult = await require(path.join(backendDir, 'src', 'services', 'defaultAdminReset.js')).ensureDefaultAdminIfNotCustomized();
+  if (defaultAdminResult.applied) log('WARN', '    ⚠ DEFAULT_ADMIN_ONE: أُعيد ضبط حساب المدير إلى 1/1 (لم يُخصَّص بعد)');
+  else log('INFO', `    لا تغيير (${defaultAdminResult.reason})`);
+
+  log('INFO', '9/10 التأكد من وجود سنة مالية حالية (bootstrap)...');
   const { withTransaction } = require(path.join(backendDir, 'src', 'db', 'pool.js'));
   const bootstrappedYear = await withTransaction((client) => require(path.join(backendDir, 'src', 'services', 'fiscalPeriods.js')).ensureCurrentFiscalYear(client));
   log('INFO', bootstrappedYear ? `    أُنشئت سنة مالية جديدة: ${bootstrappedYear.name} (${bootstrappedYear.start_date} → ${bootstrappedYear.end_date})` : '    توجد سنة مالية بالفعل — لم يتغيّر شيء');
 
-  log('INFO', '9/9 التحقق من ملف علامة إعادة تعيين المدير الطارئة...');
+  log('INFO', '10/10 التحقق من ملف علامة إعادة تعيين المدير الطارئة...');
   const resetResult = await require(path.join(backendDir, 'src', 'services', 'resetFlag.js')).runResetFlagCheck();
   if (resetResult.triggered) log('WARN', '    ⚠ تم تنفيذ إعادة تعيين المدير الطارئة (1/1) — سيُطلب إعداد حساب جديد عند أول دخول');
   else log('INFO', '    لا يوجد ملف علامة — لم يحدث شيء');
