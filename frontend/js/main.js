@@ -88,8 +88,9 @@ async function applyLoginScreenOptions() {
     // "منشأتي" is the seed's generic placeholder (never actually chosen by anyone) — show
     // the product's own brand name instead of a meaningless placeholder until an admin
     // deliberately sets a real facility name from "بيانات المنشأة" in settings.
-    document.getElementById('loginCompanyName').textContent =
-      (status.companyName && status.companyName !== 'منشأتي') ? status.companyName : 'هشامكو';
+    const loginDisplayName = (status.companyName && status.companyName !== 'منشأتي') ? status.companyName : 'هشامكو';
+    document.getElementById('loginCompanyName').textContent = loginDisplayName;
+    document.title = `${loginDisplayName} — نظام إدارة الأعمال المتكامل`;
     document.getElementById('loginBranchField').style.display = status.multipleBranches ? 'block' : 'none';
     if (status.multipleBranches) {
       const sel = document.getElementById('loginBranch');
@@ -161,16 +162,19 @@ document.getElementById('loginBtn').onclick = async () => {
 document.getElementById('loginPassword').addEventListener('keydown', (e) => { if (e.key === 'Enter') document.getElementById('loginBtn').click(); });
 
 document.getElementById('setupBtn').onclick = async () => {
+  const companyName = document.getElementById('setupCompanyName').value.trim();
+  const businessType = document.getElementById('setupBusinessType').value;
   const username = document.getElementById('setupUsername').value.trim();
   const password = document.getElementById('setupPassword').value;
   const confirm = document.getElementById('setupPasswordConfirm').value;
   const errEl = document.getElementById('setupError');
   errEl.textContent = '';
+  if (!companyName) { errEl.textContent = 'اسم المنشأة مطلوب'; return; }
   if (!username || !password) { errEl.textContent = 'اسم المستخدم وكلمة المرور مطلوبان'; return; }
   if (password.length < 8) { errEl.textContent = 'كلمة المرور يجب ألا تقل عن 8 أحرف'; return; }
   if (password !== confirm) { errEl.textContent = 'كلمة المرور وتأكيدها غير متطابقين'; return; }
   try {
-    const { user, recoveryCode } = await Api.post('/setup/admin', { username, password });
+    const { user, recoveryCode } = await Api.post('/setup/admin', { username, password, companyName, businessType });
     showRecoveryCodeModal(recoveryCode, user.username, () => {
       document.getElementById('loginUsername').value = username;
       document.getElementById('loginPassword').value = '';
@@ -216,7 +220,11 @@ document.getElementById('forcedChangeConfirm').addEventListener('keydown', (e) =
 async function loadCompanyHeader() {
   try {
     companyCache = await Api.get('/settings/company');
-    document.getElementById('hdrCompanyName').textContent = companyCache?.name || 'منشأتي';
+    // Same fallback convention as the login screen: show the product's own brand name
+    // rather than the meaningless seeded placeholder "منشأتي" until a real name is set.
+    const displayName = (companyCache?.name && companyCache.name !== 'منشأتي') ? companyCache.name : 'هشامكو';
+    document.getElementById('hdrCompanyName').textContent = displayName;
+    document.title = `${displayName} — نظام إدارة الأعمال المتكامل`;
     const wrap = document.getElementById('hdrLogoWrap');
     wrap.innerHTML = companyCache?.logo
       ? `<img src="${companyCache.logo}" style="width:100%;height:100%;object-fit:cover;border-radius:8px;">`
@@ -245,7 +253,13 @@ function openApp(appKey) {
     openInventorySub(activeSub ? activeSub.id.replace('inv-', '') : 'warehouses');
   } else if (appKey === 'pos') {
     const allowedPosTabs = ROLE_POS_SUBTABS[currentUser.role];
-    const defaultTab = allowedPosTabs ? allowedPosTabs[0] : 'sell';
+    // Business-type-driven default LANDING tab only — a convenience, never a restriction:
+    // every tab a role can already see stays reachable regardless of this facility's type.
+    // "حجوزات العملاء" is the closest existing screen to order pickup/delivery/status
+    // tracking, so a laundry/services facility lands there by default instead of "بيع".
+    const BUSINESS_TYPE_DEFAULT_POS_TAB = { laundry: 'reservations', services: 'reservations' };
+    const bizDefault = BUSINESS_TYPE_DEFAULT_POS_TAB[companyCache?.business_type] || 'sell';
+    const defaultTab = allowedPosTabs ? (allowedPosTabs.includes(bizDefault) ? bizDefault : allowedPosTabs[0]) : bizDefault;
     const activeSub = document.querySelector('#view-pos .possub.active');
     const currentTab = activeSub ? activeSub.id.replace('pos-', '') : defaultTab;
     openPosSub(!allowedPosTabs || allowedPosTabs.includes(currentTab) ? currentTab : defaultTab);

@@ -22,8 +22,10 @@ router.get('/company', asyncHandler(async (req, res) => {
   res.json(sanitizeCompany(rows[0]) || null);
 }));
 
+const { BUSINESS_TYPES } = require('../config/businessTypes');
+
 router.put('/company', requireRole('admin'), asyncHandler(async (req, res) => {
-  const { name, vatNumber, phone, address, logo, businessDayStartHour, loyaltyRiyalPerPoint, loyaltyPointValue, currencyDenominations, loginShowFiscalYear, fiscalYearStartMonth } = req.body;
+  const { name, vatNumber, phone, address, logo, commercialRegistration, businessType, businessDayStartHour, loyaltyRiyalPerPoint, loyaltyPointValue, currencyDenominations, loginShowFiscalYear, fiscalYearStartMonth } = req.body;
   const { rows: existing } = await pool.query('SELECT * FROM companies ORDER BY created_at LIMIT 1');
   const current = existing[0] || {};
   const startHour = businessDayStartHour !== undefined
@@ -34,20 +36,23 @@ router.put('/company', requireRole('admin'), asyncHandler(async (req, res) => {
   const denominations = currencyDenominations !== undefined ? currencyDenominations : (current.currency_denominations ?? [500, 200, 100, 50, 20, 10, 5, 1, 0.5, 0.25]);
   const showFiscalYear = loginShowFiscalYear !== undefined ? !!loginShowFiscalYear : !!current.login_show_fiscal_year;
   const fyStartMonth = fiscalYearStartMonth !== undefined ? Math.min(12, Math.max(1, Number(fiscalYearStartMonth) || 1)) : (current.fiscal_year_start_month ?? 1);
+  const commReg = commercialRegistration !== undefined ? commercialRegistration : (current.commercial_registration ?? null);
+  const bizType = businessType !== undefined && BUSINESS_TYPES.includes(businessType) ? businessType : (current.business_type ?? 'other');
 
   let row;
   if (existing[0]) {
     const { rows } = await pool.query(
       `UPDATE companies SET name=$1, vat_number=$2, phone=$3, address=$4, logo=$5, business_day_start_hour=$6,
-         loyalty_riyal_per_point=$7, loyalty_point_value=$8, currency_denominations=$9, login_show_fiscal_year=$10, fiscal_year_start_month=$11, updated_at=now() WHERE id=$12 RETURNING *`,
-      [name, vatNumber, phone, address, logo, startHour, riyalPerPoint, pointValue, JSON.stringify(denominations), showFiscalYear, fyStartMonth, existing[0].id]
+         loyalty_riyal_per_point=$7, loyalty_point_value=$8, currency_denominations=$9, login_show_fiscal_year=$10, fiscal_year_start_month=$11,
+         commercial_registration=$12, business_type=$13, updated_at=now() WHERE id=$14 RETURNING *`,
+      [name, vatNumber, phone, address, logo, startHour, riyalPerPoint, pointValue, JSON.stringify(denominations), showFiscalYear, fyStartMonth, commReg, bizType, existing[0].id]
     );
     row = rows[0];
   } else {
     const { rows } = await pool.query(
-      `INSERT INTO companies (name, vat_number, phone, address, logo, business_day_start_hour, loyalty_riyal_per_point, loyalty_point_value, currency_denominations, login_show_fiscal_year, fiscal_year_start_month)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
-      [name, vatNumber, phone, address, logo, startHour, riyalPerPoint, pointValue, JSON.stringify(denominations), showFiscalYear, fyStartMonth]
+      `INSERT INTO companies (name, vat_number, phone, address, logo, business_day_start_hour, loyalty_riyal_per_point, loyalty_point_value, currency_denominations, login_show_fiscal_year, fiscal_year_start_month, commercial_registration, business_type)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+      [name, vatNumber, phone, address, logo, startHour, riyalPerPoint, pointValue, JSON.stringify(denominations), showFiscalYear, fyStartMonth, commReg, bizType]
     );
     row = rows[0];
   }
