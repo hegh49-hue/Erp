@@ -915,6 +915,153 @@
             </div>
           </div>
 
+          <!-- الموردين > قائمة الموردين وبطاقة مورد -->
+          <div class="settings-panel" id="sp-suppliers-list">
+            <div class="panel-header"><h2>الموردين</h2></div>
+
+            <div class="form-card" style="max-width:900px;">
+              <div class="field-row">
+                <div class="field"><label>بحث (الاسم / الكود / الرقم الضريبي)</label><input id="suppSearchInput" placeholder="اكتب للبحث..."></div>
+                <div class="field"><label>الحالة</label>
+                  <select id="suppStatusFilter"><option value="active">نشط</option><option value="archived">موقوف</option><option value="">الكل</option></select>
+                </div>
+              </div>
+              <table style="margin-top:8px;">
+                <thead><tr><th><input type="checkbox" id="suppSelectAll"></th><th>الكود</th><th>الاسم</th><th>النوع</th><th>الرصيد</th><th>الحالة</th><th></th></tr></thead>
+                <tbody id="suppTableBody"></tbody>
+              </table>
+              <div style="display:flex; gap:8px; margin-top:10px;">
+                <button class="btn btn-blue" id="suppNewBtn">+ مورّد جديد</button>
+                <button class="btn" id="suppBulkDeleteBtn" style="color:#B3261E;">حذف المحدّد</button>
+              </div>
+              <div id="suppListMsg" class="msg" style="display:none; margin-top:8px;"></div>
+            </div>
+
+            <div class="form-card" id="suppFormCard" style="max-width:900px; display:none;">
+              <div class="panel-header"><h3 id="suppFormTitle" style="margin:0;">مورّد جديد</h3></div>
+              <input type="hidden" id="suppId">
+
+              <h4>البيانات الأساسية</h4>
+              <div class="field-row">
+                <div class="field"><label>الكود</label><input id="suppCode" disabled placeholder="يُولَّد تلقائياً"></div>
+                <div class="field"><label>الحالة</label>
+                  <select id="suppStatus"><option value="active">نشط</option><option value="archived">موقوف</option></select>
+                </div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>اسم المورّد (عربي)</label><input id="suppName"></div>
+                <div class="field"><label>الاسم (إنجليزي)</label><input id="suppNameEn"></div>
+              </div>
+              <div class="field"><label>النوع</label>
+                <select id="suppType"><option value="company">شركة</option><option value="institution">مؤسسة</option><option value="individual">فرد</option></select>
+              </div>
+
+              <h4>البيانات النظامية</h4>
+              <div class="field-row">
+                <div class="field"><label>الرقم الضريبي (15 رقماً)</label><input id="suppVat" maxlength="15" placeholder="3xxxxxxxxxxxxx3"></div>
+                <div class="field"><label>السجل التجاري</label><input id="suppCr"></div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>تاريخ انتهاء السجل التجاري</label><input id="suppCrExpiry" type="date"></div>
+                <div class="field"><label>رخصة البلدية (اختياري)</label><input id="suppMunicipalLicense"></div>
+              </div>
+
+              <h4>العنوان الوطني السعودي</h4>
+              <div class="field-row">
+                <div class="field"><label>رقم المبنى</label><input id="suppAddrBuilding"></div>
+                <div class="field"><label>اسم الشارع</label><input id="suppAddrStreet"></div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>الحي</label><input id="suppAddrDistrict"></div>
+                <div class="field"><label>المدينة</label><input id="suppAddrCity"></div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>الرمز البريدي (5 أرقام)</label><input id="suppAddrPostal" maxlength="5"></div>
+                <div class="field"><label>الرقم الإضافي (4 أرقام)</label><input id="suppAddrAdditional" maxlength="4"></div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>المنطقة</label><input id="suppAddrRegion"></div>
+                <div class="field"><label>الدولة</label><input id="suppAddrCountry" value="المملكة العربية السعودية"></div>
+              </div>
+
+              <h4>جهات الاتصال</h4>
+              <div id="suppContactsList"></div>
+              <button class="btn" id="suppAddContactBtn" style="margin-bottom:10px;">+ إضافة جهة اتصال</button>
+
+              <h4>خيارات الشراء</h4>
+              <div class="field-row">
+                <div class="field"><label>شروط الدفع</label>
+                  <select id="suppPaymentTerms">
+                    <option value="cash">نقدي</option><option value="net30">آجل 30 يوماً</option>
+                    <option value="net60">آجل 60 يوماً</option><option value="net90">آجل 90 يوماً</option>
+                  </select>
+                </div>
+                <div class="field"><label>الحد الائتماني</label><input id="suppCreditLimit" type="number" step="0.01"></div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>العملة</label><input id="suppCurrency" value="SAR"></div>
+                <div class="field"><label>طريقة السداد المفضلة</label><input id="suppPreferredPaymentMethod" placeholder="تحويل بنكي / شيك / نقدي"></div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>مدة التوريد المعتادة (أيام)</label><input id="suppLeadTime" type="number"></div>
+                <div class="field"><label>الحد الأدنى للطلب</label><input id="suppMinOrder" type="number" step="0.01"></div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>نسبة الخصم الافتراضية (%)</label><input id="suppDefaultDiscount" type="number" step="0.01"></div>
+                <div class="field"><label>حالة ضريبة القيمة المضافة</label>
+                  <select id="suppVatStatus">
+                    <option value="subject">خاضع</option><option value="exempt">غير خاضع</option>
+                    <option value="zero_rated">صفري</option><option value="imported">مستورد</option>
+                  </select>
+                </div>
+              </div>
+              <h5>أصناف يوردها المورّد وأسعارها المتفقة</h5>
+              <div id="suppItemsList"></div>
+              <button class="btn" id="suppAddItemBtn" style="margin-bottom:10px;">+ إضافة صنف</button>
+
+              <h4 id="suppBankSectionHeader">البيانات البنكية</h4>
+              <div id="suppBankSection">
+                <div class="field-row">
+                  <div class="field"><label>اسم البنك</label><input id="suppBankName"></div>
+                  <div class="field"><label>الآيبان</label><input id="suppBankIban"></div>
+                </div>
+                <div class="field"><label>اسم المستفيد</label><input id="suppBankBeneficiary"></div>
+              </div>
+
+              <h4>المرفقات</h4>
+              <div id="suppAttachmentsList"></div>
+              <div class="field-row">
+                <div class="field"><label>نوع المرفق</label>
+                  <select id="suppNewAttachmentType">
+                    <option value="commercial_registration">السجل التجاري</option>
+                    <option value="vat_certificate">شهادة الضريبة</option>
+                    <option value="contract">العقد</option><option value="other">أخرى</option>
+                  </select>
+                </div>
+                <div class="field"><label>تاريخ الانتهاء (اختياري)</label><input id="suppNewAttachmentExpiry" type="date"></div>
+              </div>
+              <label class="file-btn">اختيار ملف للرفع<input type="file" id="suppAttachmentFileInput"></label>
+              <div id="suppAttachmentMsg" class="msg" style="display:none; margin-top:6px;"></div>
+
+              <h4>سداد للمورّد</h4>
+              <div class="field-row">
+                <div class="field"><label>المبلغ</label><input id="suppPaymentAmount" type="number" step="0.01"></div>
+                <div class="field"><label>تاريخ السداد</label><input id="suppPaymentDate" type="date"></div>
+              </div>
+              <div class="field"><label>بيان</label><input id="suppPaymentDescription" placeholder="سداد عبر البنك"></div>
+              <button class="btn" id="suppRecordPaymentBtn">تسجيل السداد (عبر البنك)</button>
+              <div id="suppPaymentMsg" class="msg" style="display:none; margin-top:6px;"></div>
+
+              <div style="display:flex; gap:8px; margin-top:16px;">
+                <button class="btn btn-blue" id="suppSaveBtn">حفظ</button>
+                <button class="btn" id="suppCancelBtn">إلغاء</button>
+                <button class="btn" id="suppArchiveToggleBtn" style="margin-right:auto;"></button>
+                <button class="btn" id="suppDeleteBtn" style="color:#B3261E;">حذف نهائي</button>
+              </div>
+              <div id="suppFormMsg" class="msg" style="display:none; margin-top:8px;"></div>
+            </div>
+          </div>
+
           <!-- عام > السنوات المالية والفترات -->
           <div class="settings-panel" id="sp-fiscal-years">
             <div class="panel-header"><h2>السنوات المالية والفترات</h2></div>
@@ -1324,6 +1471,7 @@
 <script src="js/accounting.js"></script>
 <script src="js/inventory.js"></script>
 <script src="js/customers.js"></script>
+<script src="js/suppliers.js"></script>
 <script src="js/pos.js"></script>
 <script src="js/settings.js"></script>
 <script src="js/disbursements.js"></script>
