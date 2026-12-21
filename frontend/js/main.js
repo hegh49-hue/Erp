@@ -48,8 +48,8 @@ function showVendorShell() {
 // Which top-level apps and POS sub-tabs each role may open — mirrors the
 // backend's requireRole() gates so the nav never dangles a link that 403s.
 const ROLE_APPS = {
-  admin: ['home', 'accounting', 'pos', 'inventory', 'branches', 'settings'],
-  accountant: ['home', 'accounting', 'pos'],
+  admin: ['home', 'accounting', 'pos', 'inventory', 'branches', 'reports', 'settings'],
+  accountant: ['home', 'accounting', 'pos', 'reports'],
   cashier: ['home', 'pos', 'branches'],
 };
 const ROLE_POS_SUBTABS = {
@@ -269,6 +269,8 @@ function openApp(appKey) {
     const activeSub = document.querySelector('#view-branches .subview.active');
     const currentTab = activeSub ? activeSub.id.replace('branch-', '') : defaultTab;
     openBranchesSub(!allowedBranchTabs || allowedBranchTabs.includes(currentTab) ? currentTab : defaultTab);
+  } else if (appKey === 'reports') {
+    initReportsTree();
   } else if (appKey === 'settings') {
     initSettingsTree();
   } else if (appKey === 'home') {

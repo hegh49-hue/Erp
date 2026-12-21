@@ -227,6 +227,7 @@
     <button data-app="pos">نقاط البيع</button>
     <button data-app="inventory">المخزون</button>
     <button data-app="branches">الفروع والإنتاج</button>
+    <button data-app="reports">التقارير</button>
     <button data-app="settings">الإعدادات</button>
   </nav>
   <div class="header-right">
@@ -300,6 +301,12 @@
         <div class="app-icon" style="background:var(--brass-soft); color:var(--brass);">🏭</div>
         <div class="app-name">الفروع والإنتاج</div>
         <div class="app-desc">طلبية الفرع اليومية، تحويلها لأمر إنتاج، وتسليم الفروع</div>
+        <span class="app-status status-ready">جاهز للاستخدام</span>
+      </div>
+      <div class="app-card" data-open-app="reports">
+        <div class="app-icon" style="background:#E4F0E7; color:var(--green);">📊</div>
+        <div class="app-name">التقارير</div>
+        <div class="app-desc">شجرة تقارير شاملة: العملاء، الموردون، المبيعات، المخزون، الحسابات والإدارة</div>
         <span class="app-status status-ready">جاهز للاستخدام</span>
       </div>
       <div class="app-card" data-open-app="settings">
@@ -1556,6 +1563,21 @@
       </div>
     </div>
   </div>
+
+  <div class="view" id="view-reports">
+    <div class="settings-shell">
+      <aside class="settings-tree-panel">
+        <div class="settings-tree-search"><input id="reportsTreeSearch" placeholder="بحث في التقارير..."></div>
+        <nav id="reportsTree" tabindex="0"></nav>
+      </aside>
+      <div class="settings-main">
+        <div class="settings-breadcrumb" id="reportsBreadcrumb"></div>
+        <div id="reportsContent">
+          <div class="settings-panel" id="rp-generic" style="display:block;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
 </main>
 
 <!-- BACKUP RESTORE CONFIRMATION MODAL -->
@@ -1616,6 +1638,8 @@
 <script src="js/fiscalYears.js"></script>
 <script src="js/vendorLicensing.js"></script>
 <script src="js/settingsTree.js"></script>
+<script src="js/reportsCommon.js"></script>
+<script src="js/reportsTree.js"></script>
 <script src="js/main.js"></script>
 </body>
 </html>

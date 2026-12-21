@@ -1,0 +1,150 @@
+// تقارير الأصناف والمخزون. "الأكثر/الأقل مبيعاً" reuses the existing
+// /reports/pos-sales-by-item (already sorted by revenue desc — "الأقل" is the same rows
+// read ascending). "تقرير مجموعات الأصناف" groups by items.category, which is a free-text
+// column in this schema — there is no formal item-groups/sub-groups table yet, so this
+// report is labelled as grouping by that text field, not a real group hierarchy.
+const express = require('express');
+const { pool } = require('../db/pool');
+const { asyncHandler } = require('../middleware/asyncHandler');
+
+const router = express.Router();
+
+// ---------- بطاقة صنف ----------
+router.get('/item-card/:itemId', asyncHandler(async (req, res) => {
+  const { itemId } = req.params;
+  const { rows: itemRows } = await pool.query('SELECT * FROM items WHERE id = $1', [itemId]);
+  const item = itemRows[0];
+  const { rows: balances } = await pool.query(
+    `SELECT sb.warehouse_id, se.name AS warehouse_name, sb.qty, sb.avg_cost
+     FROM stock_balances sb JOIN subledger_entities se ON se.id = sb.warehouse_id
+     WHERE sb.item_id = $1 ORDER BY se.name`,
+    [itemId]
+  );
+  const { rows: moves } = await pool.query(
+    `SELECT sm.move_date, sm.move_type, sm.qty, sm.unit_cost, sm.ref_type, se.name AS warehouse_name, sm.note
+     FROM stock_moves sm JOIN subledger_entities se ON se.id = sm.warehouse_id
+     WHERE sm.item_id = $1 ORDER BY sm.move_date DESC, sm.created_at DESC LIMIT 500`,
+    [itemId]
+  );
+  res.json({
+    item,
+    balances: balances.map((b) => ({ ...b, qty: Number(b.qty), avg_cost: Number(b.avg_cost) })),
+    totalQty: balances.reduce((s, b) => s + Number(b.qty), 0),
+    moves: moves.map((m) => ({ ...m, qty: Number(m.qty), unit_cost: Number(m.unit_cost) })),
+  });
+}));
+
+// ---------- أرصدة المخزون وقيمته ----------
+router.get('/stock-valuation', asyncHandler(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT i.id AS item_id, i.sku, i.name, i.category, i.unit,
+       COALESCE(SUM(sb.qty), 0)::numeric AS qty,
+       COALESCE(SUM(sb.qty * sb.avg_cost), 0)::numeric AS value
+     FROM items i LEFT JOIN stock_balances sb ON sb.item_id = i.id
+     WHERE i.is_stock_tracked
+     GROUP BY i.id, i.sku, i.name, i.category, i.unit
+     ORDER BY i.name`
+  );
+  const mapped = rows.map((r) => ({ ...r, qty: Number(r.qty), value: Number(r.value) }));
+  res.json({ rows: mapped, totalValue: mapped.reduce((s, r) => s + r.value, 0) });
+}));
+
+// ---------- الأصناف الراكدة (لا حركة خلال N يوماً) ----------
+router.get('/stale-items', asyncHandler(async (req, res) => {
+  const withinDays = Math.max(1, Number(req.query.withinDays) || 90);
+  const { rows } = await pool.query(
+    `SELECT i.id AS item_id, i.sku, i.name, i.category,
+       COALESCE(SUM(sb.qty), 0)::numeric AS qty,
+       MAX(sm.move_date) AS last_move_date
+     FROM items i
+     LEFT JOIN stock_balances sb ON sb.item_id = i.id
+     LEFT JOIN stock_moves sm ON sm.item_id = i.id
+     WHERE i.is_stock_tracked AND i.is_active
+     GROUP BY i.id, i.sku, i.name, i.category
+     HAVING MAX(sm.move_date) IS NULL OR date(MAX(sm.move_date)) <= date('now', '-' || $1 || ' days')
+     ORDER BY last_move_date`,
+    [withinDays]
+  );
+  res.json(rows.map((r) => ({ ...r, qty: Number(r.qty) })));
+}));
+
+// ---------- الأصناف تحت حد الطلب ----------
+router.get('/under-reorder-point', asyncHandler(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT i.id AS item_id, i.sku, i.name, i.category, i.reorder_point,
+       COALESCE(SUM(sb.qty), 0)::numeric AS qty
+     FROM items i LEFT JOIN stock_balances sb ON sb.item_id = i.id
+     WHERE i.is_stock_tracked AND i.is_active AND i.reorder_point > 0
+     GROUP BY i.id, i.sku, i.name, i.category, i.reorder_point
+     HAVING COALESCE(SUM(sb.qty), 0) <= i.reorder_point
+     ORDER BY i.name`
+  );
+  res.json(rows.map((r) => ({ ...r, qty: Number(r.qty), reorder_point: Number(r.reorder_point) })));
+}));
+
+// ---------- ربحية الأصناف ----------
+router.get('/profitability', asyncHandler(async (req, res) => {
+  const { from, to } = req.query;
+  const { rows } = await pool.query(
+    `SELECT i.id AS item_id, i.sku, i.name, i.category,
+       COALESCE(SUM(CASE WHEN inv.doc_type = 'sale' THEN l.qty ELSE -l.qty END), 0)::numeric AS qty,
+       COALESCE(SUM(CASE WHEN inv.doc_type = 'sale' THEN l.qty * l.unit_price ELSE -(l.qty * l.unit_price) END), 0)::numeric AS revenue,
+       COALESCE(SUM(CASE WHEN inv.doc_type = 'sale' THEN l.qty * l.unit_cost ELSE -(l.qty * l.unit_cost) END), 0)::numeric AS cost
+     FROM pos_invoice_lines l
+     JOIN pos_invoices inv ON inv.id = l.invoice_id
+     JOIN items i ON i.id = l.item_id
+     WHERE ($1::date IS NULL OR inv.business_date >= $1) AND ($2::date IS NULL OR inv.business_date <= $2)
+     GROUP BY i.id, i.sku, i.name, i.category
+     ORDER BY (SUM(CASE WHEN inv.doc_type = 'sale' THEN l.qty * l.unit_price ELSE -(l.qty * l.unit_price) END)
+             - SUM(CASE WHEN inv.doc_type = 'sale' THEN l.qty * l.unit_cost ELSE -(l.qty * l.unit_cost) END)) DESC`,
+    [from || null, to || null]
+  );
+  const mapped = rows.map((r) => {
+    const revenue = Number(r.revenue), cost = Number(r.cost);
+    const profit = revenue - cost;
+    return { ...r, qty: Number(r.qty), revenue, cost, profit, marginPct: revenue !== 0 ? (profit / revenue) * 100 : 0 };
+  });
+  res.json(mapped);
+}));
+
+// ---------- جرد وتسوية المخزون ----------
+router.get('/stock-counts', asyncHandler(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT sc.id, sc.count_date, sc.status, se.name AS warehouse_name,
+       (SELECT COUNT(*) FROM stock_count_lines scl WHERE scl.count_id = sc.id) AS line_count,
+       (SELECT COALESCE(SUM((COALESCE(scl.counted_qty, scl.system_qty) - scl.system_qty) * scl.unit_cost), 0) FROM stock_count_lines scl WHERE scl.count_id = sc.id) AS adjustment_value
+     FROM stock_counts sc JOIN subledger_entities se ON se.id = sc.warehouse_id
+     ORDER BY sc.count_date DESC`
+  );
+  res.json(rows.map((r) => ({ ...r, line_count: Number(r.line_count), adjustment_value: Number(r.adjustment_value) })));
+}));
+
+router.get('/stock-counts/:id', asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { rows: lines } = await pool.query(
+    `SELECT i.name, i.sku, i.unit, scl.system_qty, scl.counted_qty, scl.unit_cost
+     FROM stock_count_lines scl JOIN items i ON i.id = scl.item_id
+     WHERE scl.count_id = $1 ORDER BY i.name`,
+    [id]
+  );
+  res.json(lines.map((l) => ({
+    ...l, system_qty: Number(l.system_qty), counted_qty: l.counted_qty == null ? null : Number(l.counted_qty), unit_cost: Number(l.unit_cost),
+    variance: (l.counted_qty == null ? 0 : Number(l.counted_qty)) - Number(l.system_qty),
+  })));
+}));
+
+// ---------- تقرير مجموعات الأصناف (بحسب حقل الفئة النصي) ----------
+router.get('/by-category', asyncHandler(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT i.category,
+       COUNT(*)::int AS item_count,
+       COALESCE(SUM(sb.qty), 0)::numeric AS total_qty,
+       COALESCE(SUM(sb.qty * sb.avg_cost), 0)::numeric AS total_value
+     FROM items i LEFT JOIN stock_balances sb ON sb.item_id = i.id
+     WHERE i.is_active
+     GROUP BY i.category ORDER BY i.category`
+  );
+  res.json(rows.map((r) => ({ ...r, total_qty: Number(r.total_qty), total_value: Number(r.total_value) })));
+}));
+
+module.exports = router;

@@ -4,51 +4,22 @@ const { asyncHandler } = require('../middleware/asyncHandler');
 const { accountBalance } = require('../services/accounting');
 const { computeBusinessDate } = require('../services/businessDay');
 const { netIncomeFloorDate } = require('../services/fiscalPeriods');
+const { resolveRangeFromQuery, resolveAsOfFromQuery, shiftRangeOneYearBack } = require('../services/reportRanges');
 
 const router = express.Router();
 
-/** Lets any report accept a fiscal year/month/quarter ?periodId=... as an alternative to
- * explicit from/to dates — resolves to that period's own start_date/end_date. Falls back to
- * whatever from/to the caller already gave (or undefined) when no periodId is supplied, so
- * every existing from/to-based call keeps working exactly as before. */
-async function resolveRangeFromQuery(query) {
-  if (query.periodId) {
-    const { rows } = await pool.query('SELECT start_date, end_date FROM fiscal_periods WHERE id = $1', [query.periodId]);
-    if (rows[0]) return { from: rows[0].start_date, to: rows[0].end_date };
-  }
-  return { from: query.from || null, to: query.to || null };
-}
-/** Lets a point-in-time report (trial balance, balance sheet) accept ?periodId=... as an
- * alternative to ?asOf=... — resolves to that period's own end_date. */
-async function resolveAsOfFromQuery(query) {
-  if (query.periodId) {
-    const { rows } = await pool.query('SELECT end_date FROM fiscal_periods WHERE id = $1', [query.periodId]);
-    if (rows[0]) return rows[0].end_date;
-  }
-  return query.asOf || null;
-}
-/** The same range shifted back exactly one year, for a "مقارنة مع نفس الفترة من السنة
- * السابقة" column — a plain calendar-year shift (handles Feb 29 by falling back a day,
- * same as any date library would for a non-existent Feb 29 target). */
-function shiftRangeOneYearBack({ from, to }) {
-  const shift = (d) => {
-    if (!d) return d;
-    const dt = new Date(`${d}T00:00:00Z`);
-    dt.setUTCFullYear(dt.getUTCFullYear() - 1);
-    return dt.toISOString().slice(0, 10);
-  };
-  return { from: shift(from), to: shift(to) };
-}
-
 router.get('/ledger/:accountId', asyncHandler(async (req, res) => {
   const { accountId } = req.params;
-  const { from, to } = req.query;
+  const { from, to, entityId } = req.query;
   const { rows: accountRows } = await pool.query('SELECT * FROM accounts WHERE id = $1', [accountId]);
   const account = accountRows[0];
   const params = [accountId];
   let where = 'jl.account_id = $1';
   if (from) { params.push(from); where += ` AND je.entry_date >= $${params.length}`; }
   if (to) { params.push(to); where += ` AND je.entry_date <= $${params.length}`; }
+  // entityId scopes the ledger to one subledger entity (customer/supplier/employee/…) —
+  // same query, used as "كشف حساب عميل/مورد" by the reports tree.
+  if (entityId) { params.push(entityId); where += ` AND jl.entity_id = $${params.length}`; }
   const { rows } = await pool.query(
     `SELECT je.entry_date, je.description, jl.debit, jl.credit
      FROM journal_lines jl JOIN journal_entries je ON je.id = jl.entry_id
