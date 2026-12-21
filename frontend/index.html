@@ -1062,6 +1062,139 @@
             </div>
           </div>
 
+          <!-- الموظفون > قائمة الموظفين وبطاقة موظف -->
+          <div class="settings-panel" id="sp-employees-list">
+            <div class="panel-header"><h2>الموظفون</h2></div>
+
+            <div class="form-card" style="max-width:900px;">
+              <div class="field-row">
+                <div class="field"><label>بحث (الاسم / الرقم الوظيفي)</label><input id="empSearchInput" placeholder="اكتب للبحث..."></div>
+                <div class="field"><label>الحالة</label>
+                  <select id="empStatusFilter"><option value="active">نشط</option><option value="archived">موقوف</option><option value="">الكل</option></select>
+                </div>
+              </div>
+              <table style="margin-top:8px;">
+                <thead><tr><th><input type="checkbox" id="empSelectAll"></th><th>الرقم الوظيفي</th><th>الاسم</th><th>القسم</th><th>المسمى الوظيفي</th><th>الحالة</th><th></th></tr></thead>
+                <tbody id="empTableBody"></tbody>
+              </table>
+              <div style="display:flex; gap:8px; margin-top:10px;">
+                <button class="btn btn-blue" id="empNewBtn">+ موظف جديد</button>
+                <button class="btn" id="empBulkDeleteBtn" style="color:#B3261E;">حذف المحدّد</button>
+              </div>
+              <div id="empListMsg" class="msg" style="display:none; margin-top:8px;"></div>
+            </div>
+
+            <div class="form-card" id="empFormCard" style="max-width:900px; display:none;">
+              <div class="panel-header"><h3 id="empFormTitle" style="margin:0;">موظف جديد</h3></div>
+              <input type="hidden" id="empId">
+
+              <h4>البيانات الأساسية</h4>
+              <div class="field-row">
+                <div class="field"><label>الرقم الوظيفي</label><input id="empCode" placeholder="يُولَّد تلقائياً إن تُرك فارغاً"></div>
+                <div class="field"><label>الحالة (نشط/موقوف في النظام)</label>
+                  <select id="empStatus"><option value="active">نشط</option><option value="archived">موقوف</option></select>
+                </div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>اسم الموظف (عربي)</label><input id="empName"></div>
+                <div class="field"><label>الاسم (إنجليزي)</label><input id="empNameEn"></div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>الجنسية</label><input id="empNationality"></div>
+                <div class="field"><label>الجنس</label>
+                  <select id="empGender"><option value="">—</option><option value="male">ذكر</option><option value="female">أنثى</option></select>
+                </div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>تاريخ الميلاد</label><input id="empBirthDate" type="date"></div>
+                <div class="field"><label>الحالة الاجتماعية</label>
+                  <select id="empMaritalStatus">
+                    <option value="">—</option><option value="single">أعزب</option><option value="married">متزوج</option>
+                    <option value="divorced">مطلّق</option><option value="widowed">أرمل</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field">
+                <label>الصورة الشخصية</label>
+                <div style="display:flex; align-items:center; gap:10px;">
+                  <div id="empPhotoPreview" style="width:56px; height:56px; border-radius:10px; border:1px dashed var(--line); display:flex; align-items:center; justify-content:center; color:var(--muted); font-size:10px; text-align:center; overflow:hidden;">لا يوجد</div>
+                  <label class="file-btn">اختيار صورة<input type="file" id="empPhotoInput" accept="image/*"></label>
+                </div>
+              </div>
+
+              <h4>العمل</h4>
+              <div class="field-row">
+                <div class="field"><label>الفرع</label>
+                  <select id="empBranch"><option value="">—</option></select>
+                </div>
+                <div class="field"><label>القسم</label><input id="empDepartment"></div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>المسمى الوظيفي</label><input id="empJobTitle"></div>
+                <div class="field"><label>المدير المباشر</label>
+                  <select id="empManager"><option value="">—</option></select>
+                </div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>تاريخ التعيين</label><input id="empHireDate" type="date"></div>
+                <div class="field"><label>نهاية فترة التجربة</label><input id="empProbationEndDate" type="date"></div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>حالة الموظف</label>
+                  <select id="empEmploymentStatus">
+                    <option value="active">على رأس العمل</option><option value="on_leave">إجازة</option>
+                    <option value="suspended">موقوف</option><option value="terminated">منتهي الخدمة</option>
+                  </select>
+                </div>
+                <div class="field" id="empTerminationWrap" style="display:none;"><label>تاريخ انتهاء الخدمة</label><input id="empTerminationDate" type="date"></div>
+              </div>
+              <div class="field" id="empTerminationReasonWrap" style="display:none;"><label>سبب انتهاء الخدمة</label><input id="empTerminationReason"></div>
+
+              <h4>الاتصال</h4>
+              <div class="field-row">
+                <div class="field"><label>الجوال</label><input id="empMobile"></div>
+                <div class="field"><label>جوال بديل</label><input id="empAltMobile"></div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>البريد الإلكتروني</label><input id="empEmail"></div>
+                <div class="field"><label>العنوان</label><input id="empAddress"></div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>جهة اتصال للطوارئ (الاسم)</label><input id="empEmergencyName"></div>
+                <div class="field"><label>هاتف الطوارئ</label><input id="empEmergencyPhone"></div>
+                <div class="field"><label>صلة القرابة</label><input id="empEmergencyRelation"></div>
+              </div>
+              <div class="field"><label>المهنة المدوّنة (للمقيمين)</label><input id="empStatedProfession"></div>
+
+              <h4>الوثائق</h4>
+              <div id="empDocumentsList"></div>
+              <div class="field-row">
+                <div class="field"><label>نوع الوثيقة</label>
+                  <select id="empNewDocType">
+                    <option value="national_id">الهوية الوطنية</option><option value="iqama">الإقامة</option>
+                    <option value="passport">جواز السفر</option><option value="work_permit">رخصة العمل</option>
+                    <option value="certificate">شهادة</option><option value="other">أخرى</option>
+                  </select>
+                </div>
+                <div class="field"><label>رقم الوثيقة</label><input id="empNewDocNumber"></div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>تاريخ الإصدار</label><input id="empNewDocIssue" type="date"></div>
+                <div class="field"><label>تاريخ الانتهاء</label><input id="empNewDocExpiry" type="date"></div>
+              </div>
+              <label class="file-btn">اختيار ملف للرفع<input type="file" id="empDocFileInput"></label>
+              <div id="empDocMsg" class="msg" style="display:none; margin-top:6px;"></div>
+
+              <div style="display:flex; gap:8px; margin-top:16px;">
+                <button class="btn btn-blue" id="empSaveBtn">حفظ</button>
+                <button class="btn" id="empCancelBtn">إلغاء</button>
+                <button class="btn" id="empArchiveToggleBtn" style="margin-right:auto;"></button>
+                <button class="btn" id="empDeleteBtn" style="color:#B3261E;">حذف نهائي</button>
+              </div>
+              <div id="empFormMsg" class="msg" style="display:none; margin-top:8px;"></div>
+            </div>
+          </div>
+
           <!-- عام > السنوات المالية والفترات -->
           <div class="settings-panel" id="sp-fiscal-years">
             <div class="panel-header"><h2>السنوات المالية والفترات</h2></div>
@@ -1472,6 +1605,7 @@
 <script src="js/inventory.js"></script>
 <script src="js/customers.js"></script>
 <script src="js/suppliers.js"></script>
+<script src="js/employees.js"></script>
 <script src="js/pos.js"></script>
 <script src="js/settings.js"></script>
 <script src="js/disbursements.js"></script>

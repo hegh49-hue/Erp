@@ -50,6 +50,11 @@ const SETTINGS_TREE = [
     ],
   },
   {
+    id: 'employees', label: 'الموظفون', children: [
+      { id: 'employees-list', label: 'قائمة الموظفين وبطاقة موظف', roles: ['admin', 'accountant'], render: renderEmployeesPanel },
+    ],
+  },
+  {
     id: 'branches', label: 'الفروع والإنتاج', children: [
       { id: 'branch-autoconvert', label: 'التحويل الآلي اليومي', render: renderBranchSettings },
     ],
