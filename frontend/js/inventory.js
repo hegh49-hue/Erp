@@ -3,7 +3,17 @@ let cachedWarehouses = [];
 let cachedItems = [];
 
 async function loadWarehouses() { cachedWarehouses = await Api.get('/inventory/warehouses'); return cachedWarehouses; }
+// Always active-only — every existing caller (POS, reservations, branch orders, BOM pickers)
+// needs that and must never be affected by the items MANAGEMENT screen's own status filter
+// below (loadItemsForManagement/cachedItemsManagement are kept separate on purpose).
 async function loadItems() { cachedItems = await Api.get('/inventory/items'); return cachedItems; }
+
+let cachedItemsManagement = [];
+async function loadItemsForManagement() {
+  const status = document.getElementById('itemsStatusFilter')?.value || 'active';
+  cachedItemsManagement = await Api.get(`/inventory/items?status=${status}`);
+  return cachedItemsManagement;
+}
 
 function warehouseOptionsHtml(selectedId) {
   return cachedWarehouses.map((w) => `<option value="${w.id}" ${w.id === selectedId ? 'selected' : ''}>${escapeHtml(w.code)} - ${escapeHtml(w.name)}</option>`).join('') || '<option value="">لا توجد مستودعات — أضف واحداً أولاً</option>';
@@ -65,28 +75,118 @@ document.getElementById('addItemBtn').onclick = async () => {
 };
 async function renderInventoryItems() {
   const body = document.getElementById('itemsBody');
-  body.innerHTML = '<tr><td colspan="6" class="empty-note">جارٍ التحميل...</td></tr>';
-  await Promise.all([loadItems(), loadWarehouses()]);
+  body.innerHTML = '<tr><td colspan="10" class="empty-note">جارٍ التحميل...</td></tr>';
+  await Promise.all([loadItemsForManagement(), loadItems(), loadWarehouses()]);
   body.innerHTML = '';
-  if (cachedItems.length === 0) { body.innerHTML = '<tr><td colspan="7" class="empty-note">لا توجد أصناف بعد</td></tr>'; }
-  cachedItems.forEach((it) => {
+  document.getElementById('itemsSelectAll').checked = false;
+  if (cachedItemsManagement.length === 0) { body.innerHTML = '<tr><td colspan="10" class="empty-note">لا توجد أصناف بعد</td></tr>'; }
+  cachedItemsManagement.forEach((it) => {
     const isService = it.nature === 'service';
     const lowStock = !isService && it.reorder_point > 0 && it.totalQty <= Number(it.reorder_point);
     const perWh = isService
       ? '<span class="stock-pill">—</span>'
       : (it.stock.map((s) => `<span class="stock-pill ${Number(s.qty) <= 0 ? 'low' : ''}">${escapeHtml(s.warehouse_code)}: ${Number(s.qty)}</span>`).join(' ') || '<span class="stock-pill">لا يوجد رصيد</span>');
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td>${escapeHtml(it.name)}</td>
+    tr.innerHTML = `<td><input type="checkbox" class="item-row-check" data-id="${it.id}"></td>
+      <td>${escapeHtml(it.name)}</td>
       <td><span class="badge ${isService ? '' : 'warn'}" style="${isService ? '' : 'background:var(--blue-soft); color:var(--blue);'}">${ITEM_NATURE_LABELS[it.nature]}</span></td>
       <td>${escapeHtml(it.category)}</td><td>${escapeHtml(it.unit)}</td><td class="mono">${money(it.price)}</td>
       <td class="mono" style="color:${lowStock ? 'var(--stamp)' : 'inherit'};">${isService ? '—' : (it.totalQty + (lowStock ? ' ⚠' : ''))}</td>
-      <td>${perWh}</td>`;
+      <td>${perWh}</td>
+      <td>${it.is_active ? 'نشط' : 'موقوف'}</td>
+      <td style="white-space:nowrap;">
+        <button class="btn btn-sm item-archive-btn" data-id="${it.id}" data-active="${it.is_active ? 1 : 0}">${it.is_active ? 'إيقاف' : 'إعادة تفعيل'}</button>
+        <button class="btn btn-sm item-delete-btn" data-id="${it.id}" data-name="${escapeHtml(it.name)}" style="color:#B3261E;">حذف</button>
+      </td>`;
     body.appendChild(tr);
   });
   // populate the receive/adjust selects
   document.getElementById('rcvItem').innerHTML = itemOptionsHtml(document.getElementById('rcvItem').value, true);
   document.getElementById('rcvWarehouse').innerHTML = warehouseOptionsHtml(document.getElementById('rcvWarehouse').value);
 }
+
+document.getElementById('itemsStatusFilter').addEventListener('change', renderInventoryItems);
+document.getElementById('itemsSelectAll').addEventListener('change', (e) => {
+  document.querySelectorAll('.item-row-check').forEach((c) => { c.checked = e.target.checked; });
+});
+document.getElementById('itemsBody').addEventListener('click', async (e) => {
+  const archiveBtn = e.target.closest('.item-archive-btn');
+  const deleteBtn = e.target.closest('.item-delete-btn');
+  const msg = document.getElementById('itemsListMsg');
+  if (archiveBtn) {
+    const isActive = archiveBtn.dataset.active === '1';
+    try {
+      await Api.post(`/inventory/items/${archiveBtn.dataset.id}/${isActive ? 'archive' : 'unarchive'}`, {});
+      renderInventoryItems();
+    } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block'; }
+  } else if (deleteBtn) {
+    const name = deleteBtn.dataset.name;
+    if (!confirm(`هل أنت متأكد من حذف الصنف "${name}" نهائياً؟ لا يمكن التراجع عن هذا الإجراء.`)) return;
+    try {
+      await Api.del(`/inventory/items/${deleteBtn.dataset.id}`);
+      msg.style.display = 'none';
+      renderInventoryItems();
+    } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block'; }
+  }
+});
+document.getElementById('itemsBulkDeleteBtn').addEventListener('click', async () => {
+  const ids = Array.from(document.querySelectorAll('.item-row-check:checked')).map((c) => c.dataset.id);
+  if (!ids.length) { alert('يرجى تحديد صنف واحد على الأقل'); return; }
+  if (!confirm(`سيتم إنشاء نسخة احتياطية تلقائية ثم محاولة حذف ${ids.length} صنفاً نهائياً. الأصناف التي عليها حركات سيتم تخطّيها مع ذكر السبب. متابعة؟`)) return;
+  const msg = document.getElementById('itemsListMsg');
+  try {
+    const res = await Api.post('/inventory/items/bulk-delete', { ids });
+    const lines = res.results.map((r) => `${escapeHtml(r.name || ('#' + r.id))}: ${r.deleted ? '✓ تم الحذف' : '✗ ' + escapeHtml(r.reason)}`);
+    msg.className = 'msg ' + (res.results.every((r) => r.deleted) ? 'ok' : 'err');
+    msg.innerHTML = (res.backup?.ok === false ? '⚠ تعذّر إنشاء نسخة احتياطية تلقائية قبل الحذف.<br>' : '') + lines.join('<br>');
+    msg.style.display = 'block';
+    renderInventoryItems();
+  } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block'; }
+});
+
+document.getElementById('manageCategoriesBtn').addEventListener('click', async () => {
+  const panel = document.getElementById('categoriesPanel');
+  panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
+  if (panel.style.display === 'block') await renderCategoriesPanel();
+});
+async function renderCategoriesPanel() {
+  const body = document.getElementById('categoriesBody');
+  body.innerHTML = '<tr><td colspan="3" class="empty-note">جارٍ التحميل...</td></tr>';
+  const rows = await Api.get('/inventory/items/categories');
+  body.innerHTML = rows.map((r) => `
+    <tr>
+      <td>${escapeHtml(r.category)}</td>
+      <td class="mono">${r.item_count}</td>
+      <td class="mono">${r.active_item_count}</td>
+      <td><button class="btn btn-sm category-rename-btn" data-category="${escapeHtml(r.category)}">إعادة تسمية/دمج</button></td>
+      <td><button class="btn btn-sm category-delete-btn" data-category="${escapeHtml(r.category)}" style="color:#B3261E;">حذف</button></td>
+    </tr>`).join('') || '<tr><td colspan="5" class="empty-note">لا توجد مجموعات بعد</td></tr>';
+}
+document.getElementById('categoriesBody').addEventListener('click', async (e) => {
+  const renameBtn = e.target.closest('.category-rename-btn');
+  const deleteBtn = e.target.closest('.category-delete-btn');
+  const msg = document.getElementById('categoriesMsg');
+  if (renameBtn) {
+    const from = renameBtn.dataset.category;
+    const to = prompt(`إعادة تسمية/دمج المجموعة "${from}" إلى:`, from);
+    if (!to || to.trim() === '' || to.trim() === from) return;
+    try {
+      const res = await Api.post('/inventory/items/categories/rename', { from, to: to.trim() });
+      msg.className = 'msg ok'; msg.textContent = `✓ تم نقل ${res.itemsMoved} صنف إلى المجموعة "${to.trim()}"`; msg.style.display = 'block';
+      await renderCategoriesPanel();
+      renderInventoryItems();
+    } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block'; }
+  } else if (deleteBtn) {
+    const category = deleteBtn.dataset.category;
+    if (!confirm(`حذف المجموعة "${category}"؟`)) return;
+    try {
+      await Api.del(`/inventory/items/categories/${encodeURIComponent(category)}`);
+      msg.className = 'msg ok'; msg.textContent = `✓ تم حذف المجموعة "${category}"`; msg.style.display = 'block';
+      await renderCategoriesPanel();
+    } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block'; }
+  }
+});
+
 document.getElementById('rcvMode').addEventListener('change', (e) => {
   document.getElementById('rcvCostWrap').style.display = e.target.value === 'receive' ? 'block' : 'none';
 });

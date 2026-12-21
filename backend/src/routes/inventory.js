@@ -4,6 +4,9 @@ const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { postJournalEntry, accountBalance } = require('../services/accounting');
 const { getAccountByCode, getInventoryControlAccount, getStockBalance, upsertStockBalance, receiveStock, issueStock } = require('../services/inventory');
 const { requireRole } = require('../middleware/auth');
+const recovery = require('../services/recovery');
+const backup = require('../services/backup');
+const { checkItemDeletable } = require('../services/itemDeletion');
 
 const router = express.Router();
 const adminOnly = requireRole('admin');
@@ -48,7 +51,12 @@ router.post('/warehouses', adminOnly, asyncHandler(async (req, res) => {
 
 // ---------- Items catalog ----------
 router.get('/items', asyncHandler(async (req, res) => {
-  const { rows: items } = await pool.query('SELECT * FROM items WHERE is_active ORDER BY name');
+  // Default stays "active only" exactly as before (every existing caller — POS pickers,
+  // supplier catalog links, the reports tree — relies on that and must keep seeing it).
+  // ?status=archived|all is additive, for the items management screen's own list.
+  const { status } = req.query;
+  const where = status === 'archived' ? 'NOT is_active' : status === 'all' ? 'TRUE' : 'is_active';
+  const { rows: items } = await pool.query(`SELECT * FROM items WHERE ${where} ORDER BY name`);
   const { rows: balances } = await pool.query(
     `SELECT sb.item_id, sb.warehouse_id, sb.qty, sb.avg_cost, e.code AS warehouse_code, e.name AS warehouse_name
      FROM stock_balances sb JOIN subledger_entities e ON e.id = sb.warehouse_id`
@@ -95,6 +103,114 @@ router.put('/items/:id', adminOnly, asyncHandler(async (req, res) => {
   );
   if (!rows[0]) throw new ApiError(404, 'صنف غير موجود');
   res.json(rows[0]);
+}));
+
+router.post('/items/:id/archive', adminOnly, asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const result = await withTransaction(async (client) => {
+    const { rows } = await client.query('UPDATE items SET is_active = 0, updated_at = now() WHERE id = $1 RETURNING *', [id]);
+    if (!rows[0]) throw new ApiError(404, 'صنف غير موجود');
+    await recovery.logSecurityEvent(client, { eventType: 'item_archived', userId: req.user.id, email: req.user.username, detail: `إيقاف الصنف "${rows[0].name}"` });
+    return rows[0];
+  });
+  res.json(result);
+}));
+
+router.post('/items/:id/unarchive', adminOnly, asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const result = await withTransaction(async (client) => {
+    const { rows } = await client.query('UPDATE items SET is_active = 1, updated_at = now() WHERE id = $1 RETURNING *', [id]);
+    if (!rows[0]) throw new ApiError(404, 'صنف غير موجود');
+    await recovery.logSecurityEvent(client, { eventType: 'item_unarchived', userId: req.user.id, email: req.user.username, detail: `إعادة تفعيل الصنف "${rows[0].name}"` });
+    return rows[0];
+  });
+  res.json(result);
+}));
+
+router.delete('/items/:id', adminOnly, asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { rows: existing } = await pool.query('SELECT * FROM items WHERE id = $1', [id]);
+  if (!existing[0]) throw new ApiError(404, 'صنف غير موجود');
+  const check = await checkItemDeletable(pool, id);
+  if (!check.deletable) {
+    const detail = check.reasons.map((r) => `${r.label} (${r.count})`).join('، ');
+    throw new ApiError(409, `لا يمكن حذف الصنف "${existing[0].name}" نهائياً — توجد عليه حركات: ${detail}. استخدم "إيقاف" بدلاً من الحذف.`);
+  }
+  await withTransaction(async (client) => {
+    // A zero-balance stock_balances row (created once a warehouse context exists for this
+    // item but never actually moved) isn't a "movement" — safe to clear before deleting.
+    await client.query('DELETE FROM stock_balances WHERE item_id = $1', [id]);
+    await client.query('DELETE FROM items WHERE id = $1', [id]);
+    await recovery.logSecurityEvent(client, { eventType: 'item_deleted', userId: req.user.id, email: req.user.username, detail: `حذف الصنف "${existing[0].name}" نهائياً` });
+  });
+  res.status(204).end();
+}));
+
+router.post('/items/bulk-delete', adminOnly, asyncHandler(async (req, res) => {
+  const { ids } = req.body;
+  if (!Array.isArray(ids) || ids.length === 0) throw new ApiError(400, 'قائمة المعرّفات مطلوبة');
+
+  let backupResult;
+  try { backupResult = await backup.runAutoBackup(); } catch (err) { backupResult = { ok: false, error: err.message }; }
+
+  const results = [];
+  for (const id of ids) {
+    const { rows: existing } = await pool.query('SELECT * FROM items WHERE id = $1', [id]);
+    if (!existing[0]) { results.push({ id, deleted: false, reason: 'غير موجود' }); continue; }
+    const check = await checkItemDeletable(pool, id);
+    if (!check.deletable) {
+      results.push({ id, name: existing[0].name, deleted: false, reason: check.reasons.map((r) => `${r.label} (${r.count})`).join('، ') });
+      continue;
+    }
+    await withTransaction(async (client) => {
+      await client.query('DELETE FROM stock_balances WHERE item_id = $1', [id]);
+      await client.query('DELETE FROM items WHERE id = $1', [id]);
+      await recovery.logSecurityEvent(client, { eventType: 'item_deleted', userId: req.user.id, email: req.user.username, detail: `حذف الصنف "${existing[0].name}" نهائياً (حذف جماعي)` });
+    });
+    results.push({ id, name: existing[0].name, deleted: true });
+  }
+  res.json({ backup: backupResult, results });
+}));
+
+/** "المجموعات" — items.category is a free-text column, not a separate table (no formal
+ * group/sub-group hierarchy exists in this schema). This lists the distinct values actually
+ * in use, with a count; a category with zero items simply never appears here at all, so
+ * there is no real "delete an empty group" action beyond that already being true. The one
+ * meaningful group-management operation this data model supports is renaming/merging one
+ * category into another, which is what this gives the admin instead of inventing a fake
+ * standalone "delete group" button for something that isn't a real deletable entity. */
+router.get('/items/categories', adminOnly, asyncHandler(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT category, COUNT(*)::int AS item_count, COUNT(*) FILTER (WHERE is_active)::int AS active_item_count
+     FROM items GROUP BY category ORDER BY category`
+  );
+  res.json(rows);
+}));
+
+router.post('/items/categories/rename', adminOnly, asyncHandler(async (req, res) => {
+  const { from, to } = req.body;
+  if (!from || !to) throw new ApiError(400, 'اسم المجموعة الحالي والجديد مطلوبان');
+  const result = await withTransaction(async (client) => {
+    const { rows } = await client.query('UPDATE items SET category = $1, updated_at = now() WHERE category = $2 RETURNING id', [to, from]);
+    await recovery.logSecurityEvent(client, { eventType: 'item_category_renamed', userId: req.user.id, email: req.user.username, detail: `إعادة تسمية المجموعة "${from}" إلى "${to}" (${rows.length} صنف)` });
+    return rows.length;
+  });
+  res.json({ itemsMoved: result });
+}));
+
+/** The literal "حذف مجموعة" action: blocked whenever any item (active or archived) still
+ * carries this category — which, given items.category is free text with no separate table,
+ * is every category this endpoint could ever be called with from the management screen's own
+ * list (that list only ever shows categories currently in use). Kept anyway so the admin gets
+ * the same "attempt delete → clear blocked reason, or rename/merge instead" pattern as every
+ * other entity in this app, rather than a silently missing button. */
+router.delete('/items/categories/:category', adminOnly, asyncHandler(async (req, res) => {
+  const { category } = req.params;
+  const { rows } = await pool.query('SELECT COUNT(*)::int AS n FROM items WHERE category = $1', [category]);
+  if (rows[0].n > 0) {
+    throw new ApiError(409, `لا يمكن حذف المجموعة "${category}" — توجد بها ${rows[0].n} صنف (نشط أو موقوف). استخدم "إعادة تسمية/دمج" لنقل أصنافها إلى مجموعة أخرى أولاً.`);
+  }
+  res.status(204).end();
 }));
 
 // ---------- Manual receipt (opening balance / stock intake before a Purchases module exists) ----------
