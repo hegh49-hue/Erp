@@ -46,6 +46,8 @@ async function renderCompanyPanel() {
   document.getElementById('setVatNumber').value = companyCache?.vat_number || '';
   document.getElementById('setPhone').value = companyCache?.phone || '';
   document.getElementById('setAddress').value = companyCache?.address || '';
+  document.getElementById('setCommercialRegistration').value = companyCache?.commercial_registration || '';
+  document.getElementById('setBusinessType').value = companyCache?.business_type || 'other';
   document.getElementById('setBusinessDayStartHour').value = companyCache?.business_day_start_hour ?? 6;
   pendingLogo = companyCache?.logo || null;
   renderLogoPreview();
@@ -270,6 +272,8 @@ document.getElementById('saveCompanyBtn').onclick = async () => {
     vatNumber: document.getElementById('setVatNumber').value.trim(),
     phone: document.getElementById('setPhone').value.trim(),
     address: document.getElementById('setAddress').value.trim(),
+    commercialRegistration: document.getElementById('setCommercialRegistration').value.trim(),
+    businessType: document.getElementById('setBusinessType').value,
     logo: pendingLogo,
     businessDayStartHour: parseInt(document.getElementById('setBusinessDayStartHour').value, 10),
   };

@@ -2,14 +2,21 @@ const ExcelJS = require('exceljs');
 const puppeteer = require('puppeteer-core');
 const bridge = require('../electronBridge');
 
-async function buildXlsxBuffer({ title, subtitle, columns, rows }) {
+async function buildXlsxBuffer({ title, subtitle, columns, rows, company }) {
   const workbook = new ExcelJS.Workbook();
   const sheet = workbook.addWorksheet(title.slice(0, 31) || 'تقرير');
   sheet.views = [{ rightToLeft: true }];
+  const companyDisplayName = (company?.name && company.name !== 'منشأتي') ? company.name : 'هشامكو';
+  if (company) {
+    const companyRow = sheet.addRow([companyDisplayName]);
+    sheet.mergeCells(companyRow.number, 1, companyRow.number, columns.length);
+    companyRow.getCell(1).font = { bold: true, size: 13 };
+    sheet.addRow([]);
+  }
   if (subtitle) {
-    sheet.mergeCells(1, 1, 1, columns.length);
-    sheet.getCell(1, 1).value = subtitle;
-    sheet.getCell(1, 1).font = { italic: true, color: { argb: 'FF666666' } };
+    const subtitleRow = sheet.addRow([subtitle]);
+    sheet.mergeCells(subtitleRow.number, 1, subtitleRow.number, columns.length);
+    subtitleRow.getCell(1).font = { italic: true, color: { argb: 'FF666666' } };
     sheet.addRow([]);
   }
   const headerRow = sheet.addRow(columns.map((c) => c.label));
@@ -41,7 +48,7 @@ function renderReportHtml({ title, subtitle, columns, rows, company }) {
   th{background:#F1EDE2; font-weight:700;}
 </style></head>
 <body>
-  <header>${logoHtml}<div class="company-name">${escapeHtml(company?.name || '')}</div></header>
+  <header>${logoHtml}<div class="company-name">${escapeHtml((company?.name && company.name !== 'منشأتي') ? company.name : 'هشامكو')}</div></header>
   <h1>${escapeHtml(title)}</h1>
   ${subtitle ? `<div class="subtitle">${escapeHtml(subtitle)}</div>` : ''}
   <table><thead><tr>${headCells}</tr></thead><tbody>${bodyRows}</tbody></table>

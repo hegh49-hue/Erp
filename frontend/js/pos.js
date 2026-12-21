@@ -348,7 +348,7 @@ function buildReceiptHtml(inv, qrImgSrc, forPrint) {
   const qrHtml = qrImgSrc ? `<div style="text-align:center;"><img src="${qrImgSrc}" style="width:35mm;height:35mm;"></div>` : '<div id="posQrcode"></div>';
   return `
     ${logoHtml}
-    <h3>${escapeHtml(companyCache?.name || 'منشأتي')}</h3>
+    <h3>${escapeHtml((companyCache?.name && companyCache.name !== 'منشأتي') ? companyCache.name : 'هشامكو')}</h3>
     <div class="r-sub">${escapeHtml(companyCache?.address || '')}</div>
     <div class="r-sub">الرقم الضريبي: ${escapeHtml(companyCache?.vat_number || '-')}</div>
     <div class="r-line"></div>

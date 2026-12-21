@@ -42,12 +42,25 @@
 <div class="login-wrap" id="setupWrap" style="display:none;">
   <div class="login-box" style="width:380px;">
     <h1>مرحباً بك</h1>
-    <div class="sub">إعداد أول مرة — حدّد اسم مستخدم وكلمة مرور حساب المدير</div>
+    <div class="sub">إعداد أول مرة — بيانات المنشأة ثم حساب المدير</div>
     <div class="login-error" id="setupError"></div>
+    <div class="field"><label>اسم المنشأة</label><input id="setupCompanyName" type="text" placeholder="مثال: مطعم الاختبار"></div>
+    <div class="field">
+      <label>نوع النشاط</label>
+      <select id="setupBusinessType">
+        <option value="restaurant">مطعم</option>
+        <option value="retail">تجزئة / ملابس</option>
+        <option value="laundry">مغسلة</option>
+        <option value="services">خدمات</option>
+        <option value="factory">مصنع</option>
+        <option value="other">أخرى</option>
+      </select>
+    </div>
+    <div style="border-top:1px solid var(--line); margin:14px 0;"></div>
     <div class="field"><label>اسم مستخدم حساب المدير</label><input id="setupUsername" type="text" autocomplete="username"></div>
     <div class="field"><label>كلمة المرور</label><input id="setupPassword" type="password" autocomplete="new-password"></div>
     <div class="field"><label>تأكيد كلمة المرور</label><input id="setupPasswordConfirm" type="password" autocomplete="new-password"></div>
-    <button class="btn btn-blue" id="setupBtn" style="width:100%;">إنشاء حساب المدير والمتابعة</button>
+    <button class="btn btn-blue" id="setupBtn" style="width:100%;">إنشاء الحساب والمتابعة</button>
   </div>
 </div>
 
@@ -873,11 +886,25 @@
                 </div>
               </div>
               <div class="field"><label>اسم المنشأة</label><input id="setCompanyName" placeholder="اسم المنشأة"></div>
+              <div class="field">
+                <label>نوع النشاط</label>
+                <select id="setBusinessType">
+                  <option value="restaurant">مطعم</option>
+                  <option value="retail">تجزئة / ملابس</option>
+                  <option value="laundry">مغسلة</option>
+                  <option value="services">خدمات</option>
+                  <option value="factory">مصنع</option>
+                  <option value="other">أخرى</option>
+                </select>
+              </div>
               <div class="field-row">
                 <div class="field"><label>الرقم الضريبي (15 رقم)</label><input id="setVatNumber" maxlength="15" placeholder="3xxxxxxxxxxxxx3"></div>
-                <div class="field"><label>الجوال</label><input id="setPhone" placeholder="05xxxxxxxx"></div>
+                <div class="field"><label>السجل التجاري</label><input id="setCommercialRegistration" placeholder="رقم السجل التجاري"></div>
               </div>
-              <div class="field"><label>العنوان</label><input id="setAddress" placeholder="المدينة، الحي، الشارع"></div>
+              <div class="field-row">
+                <div class="field"><label>الجوال</label><input id="setPhone" placeholder="05xxxxxxxx"></div>
+                <div class="field"><label>العنوان</label><input id="setAddress" placeholder="المدينة، الحي، الشارع"></div>
+              </div>
               <div class="field">
                 <label>وقت بداية يوم العمل</label>
                 <select id="setBusinessDayStartHour"></select>

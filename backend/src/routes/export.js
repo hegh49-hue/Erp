@@ -19,7 +19,8 @@ function validatePayload(body) {
 router.post('/xlsx', asyncHandler(async (req, res) => {
   validatePayload(req.body);
   const { title, subtitle, columns, rows } = req.body;
-  const buffer = await buildXlsxBuffer({ title, subtitle, columns, rows });
+  const { rows: companyRows } = await pool.query('SELECT * FROM companies ORDER BY created_at LIMIT 1');
+  const buffer = await buildXlsxBuffer({ title, subtitle, columns, rows, company: companyRows[0] });
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.setHeader('Content-Disposition', contentDisposition(`${title}.xlsx`));
   res.send(Buffer.from(buffer));
