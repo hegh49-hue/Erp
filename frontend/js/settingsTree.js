@@ -45,6 +45,11 @@ const SETTINGS_TREE = [
     ],
   },
   {
+    id: 'suppliers', label: 'الموردين', children: [
+      { id: 'suppliers-list', label: 'قائمة الموردين وبطاقة مورد', roles: ['admin', 'accountant'], render: renderSuppliersPanel },
+    ],
+  },
+  {
     id: 'branches', label: 'الفروع والإنتاج', children: [
       { id: 'branch-autoconvert', label: 'التحويل الآلي اليومي', render: renderBranchSettings },
     ],
