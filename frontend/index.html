@@ -511,10 +511,25 @@
         </div>
         <button class="btn btn-blue" id="addItemBtn">إضافة صنف</button>
       </div>
+      <div class="field-row" style="align-items:center;">
+        <div class="field"><label>عرض</label>
+          <select id="itemsStatusFilter"><option value="active">نشط</option><option value="archived">موقوف</option><option value="all">الكل</option></select>
+        </div>
+        <button class="btn" id="itemsBulkDeleteBtn" style="color:#B3261E; align-self:flex-end;">حذف المحدّد</button>
+        <button class="btn" id="manageCategoriesBtn" style="align-self:flex-end;">إدارة المجموعات</button>
+      </div>
       <table id="itemsTable">
-        <thead><tr><th>الصنف</th><th>الطبيعة</th><th>التصنيف</th><th>الوحدة</th><th>السعر</th><th>الرصيد الإجمالي</th><th>حسب المستودع</th></tr></thead>
+        <thead><tr><th><input type="checkbox" id="itemsSelectAll"></th><th>الصنف</th><th>الطبيعة</th><th>التصنيف</th><th>الوحدة</th><th>السعر</th><th>الرصيد الإجمالي</th><th>حسب المستودع</th><th>الحالة</th><th></th></tr></thead>
         <tbody id="itemsBody"></tbody>
       </table>
+      <div id="itemsListMsg" class="msg" style="display:none; margin-top:8px;"></div>
+
+      <div id="categoriesPanel" class="form-card" style="display:none; margin-top:16px;">
+        <div class="panel-header"><h3 style="margin:0;">إدارة المجموعات (التصنيفات)</h3></div>
+        <p style="color:var(--muted); font-size:12.5px; line-height:1.8;">ملاحظة هامة: لا توجد في هذا النظام مجموعات/مجموعات فرعية بجدول مستقل — "المجموعة" هي حقل نصي حر داخل كل صنف فقط. لذلك لا يوجد "حذف مجموعة فارغة" بالمعنى الحرفي (مجموعة بلا أصناف لا تظهر أصلاً في القائمة أدناه). العملية المتاحة بدلاً من ذلك هي <b>إعادة التسمية/الدمج</b>: ينقل كل أصناف مجموعة إلى مجموعة أخرى، وعندها تختفي المجموعة القديمة تلقائياً من القائمة.</p>
+        <table><thead><tr><th>المجموعة</th><th>عدد الأصناف (الكل)</th><th>النشطة</th><th colspan="2"></th></tr></thead><tbody id="categoriesBody"></tbody></table>
+        <div id="categoriesMsg" class="msg" style="display:none; margin-top:8px;"></div>
+      </div>
 
       <h3 style="font-size:14px; margin:22px 0 10px 0;">استلام / تسوية مخزون يدوية</h3>
       <div class="form-card">
