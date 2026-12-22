@@ -8,6 +8,7 @@ const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { getSubledgerBalances, getSubledgerAging, bucketAge } = require('../services/reportsCommon');
 const { resolveRangeFromQuery, resolveAsOfFromQuery } = require('../services/reportRanges');
 const { round2 } = require('../services/money');
+const { requirePermission } = require('../middleware/auth');
 
 const router = express.Router();
 
@@ -141,7 +142,9 @@ router.get('/open-orders', asyncHandler(async (req, res) => {
 
 // مقاسات العملاء (متجر الأقمشة والتفصيل) — lists every measurement profile with its
 // generic custom-field values (chest/waist/shoulder/sleeve/length/neck), filterable by customer.
-router.get('/measurements', asyncHandler(async (req, res) => {
+// صلاحية دقيقة إضافية (طلب H) — هذا التقرير محتواه بالكامل مقاسات حساسة، فيُغلَق تماماً لمن لا
+// يملك "عرض مقاسات العملاء" حتى لو كان دوره admin/accountant أصلاً.
+router.get('/measurements', requirePermission('view_customer_measurements'), asyncHandler(async (req, res) => {
   const { customerId } = req.query;
   const params = [];
   let where = 'TRUE';

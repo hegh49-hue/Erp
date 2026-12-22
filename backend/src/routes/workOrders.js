@@ -4,12 +4,12 @@
 const express = require('express');
 const { pool, withTransaction } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
-const { requireRole } = require('../middleware/auth');
+const { requireRole, hasPermission } = require('../middleware/auth');
 const wo = require('../services/workOrders');
 const recovery = require('../services/recovery');
 const { performCheckout } = require('../services/posCheckout');
 const { settleAdvanceDeposit } = require('../services/deposits');
-const { getAttachments, mountAttachmentRoutes } = require('../services/tailoringAttachments');
+const { getAttachments } = require('../services/tailoringAttachments');
 
 const router = express.Router();
 const staff = requireRole('admin', 'accountant');
@@ -214,8 +214,41 @@ router.post('/:id/invoice', staff, asyncHandler(async (req, res) => {
   res.status(201).json(result);
 }));
 
-mountAttachmentRoutes(router, '', 'work_order', staff);
+/** A تفصيل order's own attachments are customer reference photos/design notes — the same
+ * privacy rule as measurement profiles applies (request H), but ONLY for that kind: a
+ * production/bulk_tailoring work order's attachment (a supplier scan, a batch photo) isn't
+ * customer-sensitive and must stay reachable by ordinary staff. Scoped by a DB lookup rather
+ * than a blanket route-level gate, since the same generic attachment mechanism serves every
+ * work-order kind across every sector. */
+async function assertAttachmentAccess(req, workOrderId) {
+  if (req.user.role === 'admin') return;
+  const { rows } = await pool.query('SELECT kind FROM work_orders WHERE id = $1', [workOrderId]);
+  if (rows[0]?.kind !== 'تفصيل') return;
+  if (!(await hasPermission(pool, req.user, 'view_customer_measurements'))) {
+    throw new ApiError(403, 'لا تملك صلاحية الوصول لمرفقات أمر التفصيل هذا');
+  }
+}
+
+router.post('/:id/attachments', staff, asyncHandler(async (req, res) => {
+  await assertAttachmentAccess(req, req.params.id);
+  const { fileName, fileDataBase64 } = req.body;
+  if (!fileName || !fileDataBase64) throw new ApiError(400, 'اسم الملف ومحتواه مطلوبان');
+  const { rows } = await pool.query(
+    `INSERT INTO tailoring_attachments (doc_type, doc_id, file_name, file_data, uploaded_by)
+     VALUES ('work_order',$1,$2,$3,$4) RETURNING id, file_name, uploaded_at`,
+    [req.params.id, fileName, fileDataBase64, req.user.id]
+  );
+  await recovery.logSecurityEvent(pool, { eventType: 'tailoring_attachment_added', userId: req.user.id, email: req.user.username, detail: `إضافة مرفق "${fileName}" (work_order)` });
+  res.status(201).json(rows[0]);
+}));
+router.delete('/:id/attachments/:attachmentId', staff, asyncHandler(async (req, res) => {
+  await assertAttachmentAccess(req, req.params.id);
+  await pool.query('DELETE FROM tailoring_attachments WHERE id = $1 AND doc_type = $2 AND doc_id = $3', [req.params.attachmentId, 'work_order', req.params.id]);
+  await recovery.logSecurityEvent(pool, { eventType: 'tailoring_attachment_removed', userId: req.user.id, email: req.user.username, detail: 'حذف مرفق (work_order)' });
+  res.status(204).end();
+}));
 router.get('/:id/attachments', staff, asyncHandler(async (req, res) => {
+  await assertAttachmentAccess(req, req.params.id);
   res.json(await getAttachments(pool, 'work_order', req.params.id));
 }));
 
