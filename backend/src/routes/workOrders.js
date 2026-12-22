@@ -1,0 +1,155 @@
+// أمر العمل العام — common-foundations Phase 3. One generic document, labeled per activity
+// template at the frontend (production order / tailoring order / service ticket / maintenance
+// card — see services/workOrders.js's header note for the full design rationale).
+const express = require('express');
+const { pool, withTransaction } = require('../db/pool');
+const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
+const { requireRole } = require('../middleware/auth');
+const wo = require('../services/workOrders');
+const recovery = require('../services/recovery');
+
+const router = express.Router();
+const staff = requireRole('admin', 'accountant');
+const approverOnly = requireRole('admin');
+
+router.get('/stages', asyncHandler(async (req, res) => {
+  const { rows } = await pool.query('SELECT * FROM work_order_stages WHERE is_active ORDER BY sort_order');
+  res.json(rows);
+}));
+
+router.post('/stages', approverOnly, asyncHandler(async (req, res) => {
+  const { code, label, sortOrder } = req.body;
+  if (!code || !label) throw new ApiError(400, 'الرمز والاسم مطلوبان');
+  const { rows } = await pool.query(
+    'INSERT INTO work_order_stages (code, label, sort_order) VALUES ($1,$2,$3) RETURNING *',
+    [code, label, Number(sortOrder) || 0]
+  );
+  res.status(201).json(rows[0]);
+}));
+
+router.put('/stages/:id', approverOnly, asyncHandler(async (req, res) => {
+  const { label, sortOrder, isActive } = req.body;
+  const { rows } = await pool.query(
+    'UPDATE work_order_stages SET label=$1, sort_order=$2, is_active=$3 WHERE id=$4 RETURNING *',
+    [label, Number(sortOrder) || 0, isActive !== false, req.params.id]
+  );
+  if (!rows[0]) throw new ApiError(404, 'مرحلة غير موجودة');
+  res.json(rows[0]);
+}));
+
+router.get('/', staff, asyncHandler(async (req, res) => {
+  const { status, stageId, kind } = req.query;
+  const params = [];
+  let where = 'TRUE';
+  if (status) { params.push(status); where += ` AND w.status = $${params.length}`; }
+  if (stageId) { params.push(stageId); where += ` AND w.current_stage_id = $${params.length}`; }
+  if (kind) { params.push(kind); where += ` AND w.kind = $${params.length}`; }
+  const { rows } = await pool.query(
+    `SELECT w.*, i.name AS output_item_name, s.label AS stage_label, s.code AS stage_code, c.name AS customer_name
+     FROM work_orders w LEFT JOIN items i ON i.id = w.output_item_id LEFT JOIN work_order_stages s ON s.id = w.current_stage_id
+     LEFT JOIN subledger_entities c ON c.id = w.customer_entity_id
+     WHERE ${where} ORDER BY w.created_at DESC LIMIT 500`,
+    params
+  );
+  const today = new Date().toISOString().slice(0, 10);
+  res.json(rows.map((r) => ({ ...r, isOverdue: !!(r.due_date && r.due_date < today && !['completed', 'cancelled'].includes(r.status)) })));
+}));
+
+/** Tracking board: every open work order grouped by its current stage — reusable as-is by any
+ * future sector (tailoring orders, service tickets, government-office transaction files). */
+router.get('/board', staff, asyncHandler(async (req, res) => {
+  const { rows: stages } = await pool.query('SELECT * FROM work_order_stages WHERE is_active ORDER BY sort_order');
+  const { rows: orders } = await pool.query(
+    `SELECT w.*, i.name AS output_item_name, c.name AS customer_name
+     FROM work_orders w LEFT JOIN items i ON i.id = w.output_item_id LEFT JOIN subledger_entities c ON c.id = w.customer_entity_id
+     WHERE w.status IN ('approved','in_progress') ORDER BY w.due_date IS NULL, w.due_date`
+  );
+  const today = new Date().toISOString().slice(0, 10);
+  const byStage = new Map(stages.map((s) => [s.id, { stage: s, orders: [] }]));
+  for (const o of orders) {
+    const bucket = byStage.get(o.current_stage_id);
+    const entry = { ...o, isOverdue: !!(o.due_date && o.due_date < today) };
+    if (bucket) bucket.orders.push(entry);
+  }
+  res.json([...byStage.values()]);
+}));
+
+router.get('/:id', staff, asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { rows } = await pool.query(
+    `SELECT w.*, i.name AS output_item_name, s.label AS stage_label, c.name AS customer_name
+     FROM work_orders w LEFT JOIN items i ON i.id = w.output_item_id LEFT JOIN work_order_stages s ON s.id = w.current_stage_id
+     LEFT JOIN subledger_entities c ON c.id = w.customer_entity_id WHERE w.id = $1`,
+    [id]
+  );
+  if (!rows[0]) throw new ApiError(404, 'أمر العمل غير موجود');
+  const { rows: lines } = await pool.query(
+    `SELECT l.*, i.name AS item_name, i.unit FROM work_order_lines l JOIN items i ON i.id = l.item_id WHERE l.work_order_id = $1`, [id]
+  );
+  const { rows: components } = await pool.query(
+    `SELECT c.*, i.name AS item_name, i.unit FROM work_order_components c JOIN items i ON i.id = c.item_id WHERE c.work_order_id = $1 ORDER BY c.created_at`, [id]
+  );
+  const { rows: labor } = await pool.query(
+    `SELECT l.*, e.name AS employee_name FROM work_order_labor l JOIN subledger_entities e ON e.id = l.employee_entity_id WHERE l.work_order_id = $1 ORDER BY l.created_at`, [id]
+  );
+  const { rows: stageLog } = await pool.query(
+    `SELECT sl.*, s.label AS stage_label, u.full_name AS entered_by_name FROM work_order_stage_log sl JOIN work_order_stages s ON s.id = sl.stage_id
+     LEFT JOIN users u ON u.id = sl.entered_by WHERE sl.work_order_id = $1 ORDER BY sl.entered_at`, [id]
+  );
+  res.json({ ...rows[0], lines, components, labor, stageLog });
+}));
+
+router.post('/', staff, asyncHandler(async (req, res) => {
+  const { kind, refType, refId, customerEntityId, bomId, outputItemId, plannedQty, sourceWarehouseId, targetWarehouseId, dueDate, note, lines } = req.body;
+  const result = await withTransaction((client) => wo.createWorkOrder(client, {
+    kind, refType, refId, customerEntityId, bomId, outputItemId, plannedQty, sourceWarehouseId, targetWarehouseId, dueDate, note, lines, createdBy: req.user.id,
+  }));
+  await recovery.logSecurityEvent(pool, { eventType: 'work_order_created', userId: req.user.id, email: req.user.username, detail: `إنشاء أمر عمل "${result.doc_no}"` });
+  res.status(201).json(result);
+}));
+
+router.post('/:id/approve', approverOnly, asyncHandler(async (req, res) => {
+  const result = await withTransaction((client) => wo.approveWorkOrder(client, req.params.id, req.user.id));
+  await recovery.logSecurityEvent(pool, { eventType: 'work_order_approved', userId: req.user.id, email: req.user.username, detail: `اعتماد أمر عمل "${result.doc_no}"` });
+  res.json(result);
+}));
+
+router.post('/:id/advance-stage', staff, asyncHandler(async (req, res) => {
+  const { stageId } = req.body;
+  if (!stageId) throw new ApiError(400, 'المرحلة مطلوبة');
+  const result = await withTransaction((client) => wo.advanceStage(client, req.params.id, stageId, req.user.id));
+  await recovery.logSecurityEvent(pool, { eventType: 'work_order_stage_advanced', userId: req.user.id, email: req.user.username, detail: `تحديث مرحلة أمر عمل "${result.doc_no}"` });
+  res.json(result);
+}));
+
+router.post('/:id/consume', staff, asyncHandler(async (req, res) => {
+  const { items, stageId } = req.body;
+  if (!Array.isArray(items) || items.length === 0) throw new ApiError(400, 'لا توجد أصناف للصرف');
+  const result = await withTransaction((client) => wo.consumeComponents(client, { workOrderId: req.params.id, items, stageId, createdBy: req.user.id }));
+  await recovery.logSecurityEvent(pool, { eventType: 'work_order_components_consumed', userId: req.user.id, email: req.user.username, detail: `صرف مكوّنات بقيمة ${result.totalCost} لأمر عمل` });
+  res.status(201).json(result);
+}));
+
+router.post('/:id/labor', staff, asyncHandler(async (req, res) => {
+  const { employeeEntityId, stageId, label, hours, rate, amount } = req.body;
+  const result = await withTransaction((client) => wo.recordLabor(client, {
+    workOrderId: req.params.id, employeeEntityId, stageId, label, hours, rate, amount, createdBy: req.user.id,
+  }));
+  await recovery.logSecurityEvent(pool, { eventType: 'work_order_labor_recorded', userId: req.user.id, email: req.user.username, detail: `تسجيل أجر ${result.amount} على أمر عمل` });
+  res.status(201).json(result);
+}));
+
+router.post('/:id/complete', staff, asyncHandler(async (req, res) => {
+  const { producedQty, wasteQty } = req.body;
+  const result = await withTransaction((client) => wo.completeWorkOrder(client, { workOrderId: req.params.id, producedQty, wasteQty, createdBy: req.user.id }));
+  await recovery.logSecurityEvent(pool, { eventType: 'work_order_completed', userId: req.user.id, email: req.user.username, detail: `إنهاء أمر عمل "${result.workOrder.doc_no}"` });
+  res.json(result);
+}));
+
+router.post('/:id/cancel', staff, asyncHandler(async (req, res) => {
+  const result = await withTransaction((client) => wo.cancelWorkOrder(client, { workOrderId: req.params.id, createdBy: req.user.id }));
+  await recovery.logSecurityEvent(pool, { eventType: 'work_order_cancelled', userId: req.user.id, email: req.user.username, detail: `إلغاء أمر عمل "${result.doc_no}"` });
+  res.json(result);
+}));
+
+module.exports = router;

@@ -616,6 +616,12 @@
         </div>
         <div id="bomLinesContainer"></div>
         <button class="btn btn-outline btn-sm" id="bomAddLineBtn" style="margin-top:6px;">+ إضافة مكوّن</button>
+        <div class="field-row" style="margin-top:10px;">
+          <div class="field"><label>نسبة الهالك المقدَّرة (%)</label><input id="bomWastePercent" type="number" step="0.01" value="0"></div>
+        </div>
+        <h4 style="font-size:13px; margin:10px 0 4px 0;">بنود العمالة/الأجور (اختياري)</h4>
+        <div id="bomLaborLinesContainer"></div>
+        <button class="btn btn-outline btn-sm" id="bomAddLaborLineBtn" style="margin-top:6px;">+ إضافة بند عمالة</button>
         <button class="btn btn-blue" id="bomSubmitBtn" style="width:100%; margin-top:10px;">حفظ الوصفة</button>
         <div id="bomMsg" class="msg" style="display:none;"></div>
       </div>
@@ -1139,6 +1145,10 @@
           <div class="settings-panel" id="sp-inv-serials"></div>
           <div class="settings-panel" id="sp-inv-reservations"></div>
           <div class="settings-panel" id="sp-inv-waste"></div>
+
+          <!-- أوامر العمل العامة (البنية التحتية المشتركة، المرحلة الثالثة) -->
+          <div class="settings-panel" id="sp-work-orders"></div>
+          <div class="settings-panel" id="sp-work-orders-board"></div>
 
           <!-- الموظفون > قائمة الموظفين وبطاقة موظف -->
           <div class="settings-panel" id="sp-employees-list">
@@ -1792,6 +1802,7 @@
 <script src="js/purchasing.js"></script>
 <script src="js/sales.js"></script>
 <script src="js/inventoryPhase2.js"></script>
+<script src="js/workOrders.js"></script>
 <script src="js/pos.js"></script>
 <script src="js/settings.js"></script>
 <script src="js/disbursements.js"></script>

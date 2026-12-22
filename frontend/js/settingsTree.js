@@ -101,6 +101,12 @@ const SETTINGS_TREE = [
     ],
   },
   {
+    id: 'work-orders-cat', label: 'أوامر العمل', children: [
+      { id: 'work-orders', label: 'أوامر العمل', roles: ['admin', 'accountant'], render: renderWorkOrdersPanel },
+      { id: 'work-orders-board', label: 'لوحة المتابعة', roles: ['admin', 'accountant'], render: renderWorkOrdersBoardPanel },
+    ],
+  },
+  {
     id: 'system', label: 'النظام', children: [
       { id: 'backup', label: 'النسخ الاحتياطي والاستعادة', render: renderBackupSection },
       { id: 'device', label: 'أداء الجهاز والدعم الفني', render: renderDevicePerformanceSection },

@@ -568,18 +568,24 @@ router.get('/boms', asyncHandler(async (req, res) => {
     `SELECT b.*, i.name AS output_item_name, i.unit AS output_unit FROM boms b JOIN items i ON i.id = b.output_item_id WHERE b.is_active ORDER BY b.created_at DESC`
   );
   const { rows: lines } = await pool.query(
-    `SELECT bl.*, i.name AS component_name, i.unit AS component_unit FROM bom_lines bl JOIN items i ON i.id = bl.component_item_id`
+    `SELECT bl.*, i.name AS component_name, i.unit AS component_unit, u.code AS unit_code FROM bom_lines bl JOIN items i ON i.id = bl.component_item_id LEFT JOIN units u ON u.id = bl.unit_id`
   );
+  const { rows: laborLines } = await pool.query('SELECT * FROM bom_labor_lines');
   const byBom = new Map();
   for (const l of lines) {
     if (!byBom.has(l.bom_id)) byBom.set(l.bom_id, []);
     byBom.get(l.bom_id).push(l);
   }
-  res.json(boms.map((b) => ({ ...b, lines: byBom.get(b.id) || [] })));
+  const laborByBom = new Map();
+  for (const l of laborLines) {
+    if (!laborByBom.has(l.bom_id)) laborByBom.set(l.bom_id, []);
+    laborByBom.get(l.bom_id).push(l);
+  }
+  res.json(boms.map((b) => ({ ...b, lines: byBom.get(b.id) || [], laborLines: laborByBom.get(b.id) || [] })));
 }));
 
 router.post('/boms', adminOnly, asyncHandler(async (req, res) => {
-  const { outputItemId, name, outputQty, lines } = req.body;
+  const { outputItemId, name, outputQty, lines, laborLines, estimatedWastePercent } = req.body;
   if (!outputItemId) throw new ApiError(400, 'الصنف الناتج مطلوب');
   if (!Array.isArray(lines) || lines.length === 0) throw new ApiError(400, 'أضف مكوّناً واحداً على الأقل للوصفة');
   const result = await withTransaction(async (client) => {
@@ -593,15 +599,22 @@ router.post('/boms', adminOnly, asyncHandler(async (req, res) => {
       if (!trackedById.get(line.componentItemId)) throw new ApiError(400, 'لا يمكن استخدام صنف خدمي كمكوّن في وصفة تصنيع');
     }
     const { rows } = await client.query(
-      `INSERT INTO boms (output_item_id, name, output_qty) VALUES ($1,$2,$3) RETURNING *`,
-      [outputItemId, name || 'وصفة قياسية', Number(outputQty) || 1]
+      `INSERT INTO boms (output_item_id, name, output_qty, estimated_waste_percent) VALUES ($1,$2,$3,$4) RETURNING *`,
+      [outputItemId, name || 'وصفة قياسية', Number(outputQty) || 1, Number(estimatedWastePercent) || 0]
     );
     const bom = rows[0];
     for (const line of lines) {
       if (line.componentItemId === outputItemId) throw new ApiError(400, 'لا يمكن أن يكون الصنف الناتج مكوّناً في وصفته نفسها');
       await client.query(
-        `INSERT INTO bom_lines (bom_id, component_item_id, qty) VALUES ($1,$2,$3)`,
-        [bom.id, line.componentItemId, Number(line.qty)]
+        `INSERT INTO bom_lines (bom_id, component_item_id, qty, unit_id) VALUES ($1,$2,$3,$4)`,
+        [bom.id, line.componentItemId, Number(line.qty), line.unitId || null]
+      );
+    }
+    for (const l of (laborLines || [])) {
+      if (!l.label || !(Number(l.rate) >= 0)) continue;
+      await client.query(
+        `INSERT INTO bom_labor_lines (bom_id, label, hours, rate) VALUES ($1,$2,$3,$4)`,
+        [bom.id, l.label, Number(l.hours) || 1, Number(l.rate) || 0]
       );
     }
     return bom;
