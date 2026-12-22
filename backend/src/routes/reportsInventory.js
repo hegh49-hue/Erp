@@ -6,8 +6,79 @@
 const express = require('express');
 const { pool } = require('../db/pool');
 const { asyncHandler } = require('../middleware/asyncHandler');
+const { nearExpiryBatches } = require('../services/units');
+const { availableQty } = require('../services/stockReservations');
+const { round2 } = require('../services/money');
 
 const router = express.Router();
+
+// ---------- أرصدة الدفعات/الرولات (كمية متبقية من أصل) — common-foundations Phase 2 ----------
+router.get('/batch-balance', asyncHandler(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT b.*, i.name AS item_name, i.sku, i.unit, e.name AS warehouse_name
+     FROM item_batches b JOIN items i ON i.id = b.item_id JOIN subledger_entities e ON e.id = b.warehouse_id
+     WHERE b.status = 'in_stock' ORDER BY i.name, b.batch_no`
+  );
+  res.json(rows.map((r) => ({ ...r, original_qty: Number(r.original_qty), remaining_qty: Number(r.remaining_qty) })));
+}));
+
+// ---------- الدفعات القريبة من الانتهاء ----------
+router.get('/near-expiry', asyncHandler(async (req, res) => {
+  const { rows: companyRows } = await pool.query('SELECT default_expiry_alert_days FROM companies ORDER BY created_at LIMIT 1');
+  const threshold = Number(req.query.days) || companyRows[0]?.default_expiry_alert_days || 30;
+  const rows = await nearExpiryBatches(pool, threshold);
+  res.json(rows.map((r) => ({ ...r, remaining_qty: Number(r.remaining_qty), days_left: Math.floor(Number(r.days_left)) })));
+}));
+
+// ---------- تتبع الأرقام التسلسلية ----------
+router.get('/serials', asyncHandler(async (req, res) => {
+  const { status, itemId } = req.query;
+  const params = [];
+  let where = 'TRUE';
+  if (status) { params.push(status); where += ` AND s.status = $${params.length}`; }
+  if (itemId) { params.push(itemId); where += ` AND s.item_id = $${params.length}`; }
+  const { rows } = await pool.query(
+    `SELECT s.*, i.name AS item_name, i.sku, e.name AS warehouse_name
+     FROM item_serials s JOIN items i ON i.id = s.item_id LEFT JOIN subledger_entities e ON e.id = s.warehouse_id
+     WHERE ${where} ORDER BY i.name, s.serial_no`,
+    params
+  );
+  res.json(rows);
+}));
+
+// ---------- المحجوز مقابل المتاح ----------
+router.get('/reserved-vs-available', asyncHandler(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT DISTINCT sb.item_id, sb.warehouse_id, i.name AS item_name, i.sku, e.name AS warehouse_name, sb.qty AS balance
+     FROM stock_balances sb JOIN items i ON i.id = sb.item_id JOIN subledger_entities e ON e.id = sb.warehouse_id
+     WHERE sb.qty <> 0 OR EXISTS (SELECT 1 FROM stock_reservations r WHERE r.item_id = sb.item_id AND r.warehouse_id = sb.warehouse_id AND r.status = 'active')
+     ORDER BY i.name`
+  );
+  const result = [];
+  for (const r of rows) {
+    const available = await availableQty(pool, r.item_id, r.warehouse_id, null);
+    const balance = Number(r.balance);
+    if (balance === available) continue; // nothing reserved for this item+warehouse — not interesting in this report
+    result.push({ item_name: r.item_name, sku: r.sku, warehouse_name: r.warehouse_name, balance, reserved: round2(balance - available), available });
+  }
+  res.json(result);
+}));
+
+// ---------- الهالك حسب السبب والصنف ----------
+router.get('/waste-by-reason', asyncHandler(async (req, res) => {
+  const { from, to } = req.query;
+  const params = [];
+  let where = "d.status = 'posted'";
+  if (from) { params.push(from); where += ` AND d.doc_date >= $${params.length}`; }
+  if (to) { params.push(to); where += ` AND d.doc_date <= $${params.length}`; }
+  const { rows } = await pool.query(
+    `SELECT r.label AS reason, i.name AS item_name, i.sku, SUM(l.qty) AS qty, SUM(l.line_value) AS value, COUNT(DISTINCT d.id) AS doc_count
+     FROM waste_document_lines l JOIN waste_documents d ON d.id = l.doc_id JOIN waste_reasons r ON r.id = d.reason_id JOIN items i ON i.id = l.item_id
+     WHERE ${where} GROUP BY r.label, i.name, i.sku ORDER BY r.label, i.name`,
+    params
+  );
+  res.json(rows.map((x) => ({ ...x, qty: Number(x.qty), value: Number(x.value), doc_count: Number(x.doc_count) })));
+}));
 
 // ---------- بطاقة صنف ----------
 router.get('/item-card/:itemId', asyncHandler(async (req, res) => {
