@@ -7,6 +7,9 @@ const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { requireRole } = require('../middleware/auth');
 const wo = require('../services/workOrders');
 const recovery = require('../services/recovery');
+const { performCheckout } = require('../services/posCheckout');
+const { settleAdvanceDeposit } = require('../services/deposits');
+const { getAttachments, mountAttachmentRoutes } = require('../services/tailoringAttachments');
 
 const router = express.Router();
 const staff = requireRole('admin', 'accountant');
@@ -38,12 +41,14 @@ router.put('/stages/:id', approverOnly, asyncHandler(async (req, res) => {
 }));
 
 router.get('/', staff, asyncHandler(async (req, res) => {
-  const { status, stageId, kind } = req.query;
+  const { status, stageId, kind, refType, refId } = req.query;
   const params = [];
   let where = 'TRUE';
   if (status) { params.push(status); where += ` AND w.status = $${params.length}`; }
   if (stageId) { params.push(stageId); where += ` AND w.current_stage_id = $${params.length}`; }
   if (kind) { params.push(kind); where += ` AND w.kind = $${params.length}`; }
+  if (refType) { params.push(refType); where += ` AND w.ref_type = $${params.length}`; }
+  if (refId) { params.push(refId); where += ` AND w.ref_id = $${params.length}`; }
   const { rows } = await pool.query(
     `SELECT w.*, i.name AS output_item_name, s.label AS stage_label, s.code AS stage_code, c.name AS customer_name
      FROM work_orders w LEFT JOIN items i ON i.id = w.output_item_id LEFT JOIN work_order_stages s ON s.id = w.current_stage_id
@@ -72,6 +77,25 @@ router.get('/board', staff, asyncHandler(async (req, res) => {
     if (bucket) bucket.orders.push(entry);
   }
   res.json([...byStage.values()]);
+}));
+
+/** Overdue + "ready" (current stage code = 'ready') open work-order counts — fabric/tailoring
+ * Phase 2's in-system notification. No notification mechanism existed anywhere else in the
+ * app except the pending-password-reset-request badge (routes/users.js's own
+ * pending-count + settingsTree.js's refreshPendingResetRequestsBadge), so this mirrors that
+ * exact pattern rather than building a general notification system. Registered BEFORE /:id
+ * (same reasoning as routes/units.js's own comment on that exact ordering trap) so Express
+ * doesn't try to match "alerts-count" as a work-order id. */
+router.get('/alerts-count', staff, asyncHandler(async (req, res) => {
+  const today = new Date().toISOString().slice(0, 10);
+  const { rows } = await pool.query(
+    `SELECT
+       COUNT(*) FILTER (WHERE w.due_date < $1 AND w.status NOT IN ('completed','cancelled')) AS overdue,
+       COUNT(*) FILTER (WHERE s.code = 'ready' AND w.status NOT IN ('completed','cancelled')) AS ready
+     FROM work_orders w LEFT JOIN work_order_stages s ON s.id = w.current_stage_id`,
+    [today]
+  );
+  res.json({ overdue: Number(rows[0].overdue) || 0, ready: Number(rows[0].ready) || 0 });
 }));
 
 router.get('/:id', staff, asyncHandler(async (req, res) => {
@@ -150,6 +174,49 @@ router.post('/:id/cancel', staff, asyncHandler(async (req, res) => {
   const result = await withTransaction((client) => wo.cancelWorkOrder(client, { workOrderId: req.params.id, createdBy: req.user.id }));
   await recovery.logSecurityEvent(pool, { eventType: 'work_order_cancelled', userId: req.user.id, email: req.user.username, detail: `إلغاء أمر عمل "${result.doc_no}"` });
   res.json(result);
+}));
+
+/** Direct invoicing for a work order that has no backing sales order (a tailoring order sold
+ * straight to a walk-in/retail customer) — reuses the exact same performCheckout() transaction
+ * routes/salesInvoices.js's own from-order endpoint calls, just fed from the work order's
+ * output item instead of an order's lines. Any open deposit against this work order
+ * (common-foundations Phase 4, ref_type='work_order') is auto-settled the same way, and under
+ * the exact same condition (credit_customer only — see salesInvoices.js's own comment on why a
+ * cash/bank invoice never touched 1100 AR and so has nothing to settle a deposit against). */
+router.post('/:id/invoice', staff, asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { cashierId, payMethod, payEntityId, payMethodLabel, unitPrice, qty, isFullTaxInvoice } = req.body;
+  const result = await withTransaction(async (client) => {
+    const { rows } = await client.query('SELECT * FROM work_orders WHERE id = $1', [id]);
+    const workOrder = rows[0];
+    if (!workOrder) throw new ApiError(404, 'أمر العمل غير موجود');
+    if (workOrder.status !== 'completed') throw new ApiError(409, 'يجب إنهاء أمر العمل أولاً قبل الفوترة');
+    if (!workOrder.customer_entity_id) throw new ApiError(400, 'أمر العمل بلا عميل محدَّد');
+    if (!workOrder.output_item_id) throw new ApiError(400, 'أمر العمل بلا صنف/خدمة ناتجة يمكن فوترتها');
+
+    const invoice = await performCheckout(client, req.user, {
+      cashierId, warehouseId: workOrder.target_warehouse_id || workOrder.source_warehouse_id,
+      payMethod: payMethod || 'credit_customer', payEntityId, payMethodLabel,
+      customerId: workOrder.customer_entity_id, isFullTaxInvoice,
+      items: [{ itemId: workOrder.output_item_id, qty: Number(qty) || Number(workOrder.produced_qty) || 1, unitPriceOverride: Number(unitPrice), taxableOverride: true }],
+      sourceWorkOrderId: id,
+    });
+
+    let depositSettlement = null;
+    if ((payMethod || 'credit_customer') === 'credit_customer') {
+      depositSettlement = await settleAdvanceDeposit(client, {
+        refType: 'work_order', refId: id, invoiceId: invoice.id, invoiceTotal: invoice.total, createdBy: req.user.id,
+      });
+    }
+    return { ...invoice, depositSettled: depositSettlement?.settledTotal || 0 };
+  });
+  await recovery.logSecurityEvent(pool, { eventType: 'work_order_invoiced', userId: req.user.id, email: req.user.username, detail: `فوترة أمر عمل مباشرة (${result.total})` });
+  res.status(201).json(result);
+}));
+
+mountAttachmentRoutes(router, '', 'work_order', staff);
+router.get('/:id/attachments', staff, asyncHandler(async (req, res) => {
+  res.json(await getAttachments(pool, 'work_order', req.params.id));
 }));
 
 module.exports = router;

@@ -9,23 +9,46 @@ const { resolveRangeFromQuery } = require('../services/reportRanges');
 const router = express.Router();
 
 router.get('/by-stage', asyncHandler(async (req, res) => {
+  const { kind } = req.query;
+  const params = [];
+  let where = 'TRUE';
+  if (kind) { params.push(kind); where += ` AND w.kind = $${params.length}`; }
   const { rows } = await pool.query(
     `SELECT s.label AS stage_label, w.status, COUNT(*)::int AS order_count
      FROM work_orders w LEFT JOIN work_order_stages s ON s.id = w.current_stage_id
-     GROUP BY s.label, w.status ORDER BY s.label`
+     WHERE ${where} GROUP BY s.label, w.status ORDER BY s.label`,
+    params
   );
   res.json(rows);
 }));
 
+router.get('/by-customer', asyncHandler(async (req, res) => {
+  const { kind } = req.query;
+  const params = [];
+  let where = 'TRUE';
+  if (kind) { params.push(kind); where += ` AND w.kind = $${params.length}`; }
+  const { rows } = await pool.query(
+    `SELECT c.name AS customer_name, COUNT(*)::int AS order_count,
+       COALESCE(SUM(w.actual_material_cost + w.actual_labor_cost + w.actual_waste_cost),0) AS total_cost
+     FROM work_orders w LEFT JOIN subledger_entities c ON c.id = w.customer_entity_id
+     WHERE ${where} GROUP BY c.name ORDER BY order_count DESC`,
+    params
+  );
+  res.json(rows.map((r) => ({ ...r, total_cost: Number(r.total_cost) })));
+}));
+
 router.get('/by-employee', asyncHandler(async (req, res) => {
   const { from, to } = await resolveRangeFromQuery(req.query);
+  const { kind } = req.query;
   const params = [];
   let where = 'TRUE';
   if (from) { params.push(from); where += ` AND l.created_at >= $${params.length}`; }
   if (to) { params.push(to); where += ` AND l.created_at <= $${params.length}`; }
+  if (kind) { params.push(kind); where += ` AND w.kind = $${params.length}`; }
   const { rows } = await pool.query(
     `SELECT e.name AS employee_name, e.code AS employee_code, COUNT(*)::int AS entries, SUM(l.hours) AS total_hours, SUM(l.amount) AS total_amount
      FROM work_order_labor l JOIN subledger_entities e ON e.id = l.employee_entity_id
+     JOIN work_orders w ON w.id = l.work_order_id
      WHERE ${where} GROUP BY e.id, e.name, e.code ORDER BY total_amount DESC`,
     params
   );
@@ -34,22 +57,31 @@ router.get('/by-employee', asyncHandler(async (req, res) => {
 
 router.get('/overdue', asyncHandler(async (req, res) => {
   const today = new Date().toISOString().slice(0, 10);
+  const { kind } = req.query;
+  const params = [today];
+  let where = 'w.due_date < $1 AND w.status NOT IN (\'completed\',\'cancelled\')';
+  if (kind) { params.push(kind); where += ` AND w.kind = $${params.length}`; }
   const { rows } = await pool.query(
     `SELECT w.*, i.name AS output_item_name, s.label AS stage_label, c.name AS customer_name
      FROM work_orders w LEFT JOIN items i ON i.id = w.output_item_id LEFT JOIN work_order_stages s ON s.id = w.current_stage_id
      LEFT JOIN subledger_entities c ON c.id = w.customer_entity_id
-     WHERE w.due_date < $1 AND w.status NOT IN ('completed','cancelled') ORDER BY w.due_date`,
-    [today]
+     WHERE ${where} ORDER BY w.due_date`,
+    params
   );
   res.json(rows);
 }));
 
 router.get('/cost-variance', asyncHandler(async (req, res) => {
+  const { kind } = req.query;
+  const params = [];
+  let where = "w.status IN ('in_progress','completed')";
+  if (kind) { params.push(kind); where += ` AND w.kind = $${params.length}`; }
   const { rows } = await pool.query(
     `SELECT w.doc_no, w.kind, i.name AS output_item_name, w.status,
        w.planned_material_cost, w.planned_labor_cost, w.actual_material_cost, w.actual_labor_cost, w.actual_waste_cost
      FROM work_orders w LEFT JOIN items i ON i.id = w.output_item_id
-     WHERE w.status IN ('in_progress','completed') ORDER BY w.created_at DESC`
+     WHERE ${where} ORDER BY w.created_at DESC`,
+    params
   );
   res.json(rows.map((r) => {
     const plannedTotal = Number(r.planned_material_cost) + Number(r.planned_labor_cost);
@@ -60,13 +92,16 @@ router.get('/cost-variance', asyncHandler(async (req, res) => {
 
 router.get('/material-consumption', asyncHandler(async (req, res) => {
   const { from, to } = await resolveRangeFromQuery(req.query);
+  const { kind } = req.query;
   const params = [];
   let where = 'TRUE';
   if (from) { params.push(from); where += ` AND c.created_at >= $${params.length}`; }
   if (to) { params.push(to); where += ` AND c.created_at <= $${params.length}`; }
+  if (kind) { params.push(kind); where += ` AND w.kind = $${params.length}`; }
   const { rows } = await pool.query(
     `SELECT i.name AS item_name, i.sku, COUNT(*)::int AS consume_events, SUM(c.qty) AS total_qty, SUM(c.qty * c.unit_cost) AS total_cost
      FROM work_order_components c JOIN items i ON i.id = c.item_id
+     JOIN work_orders w ON w.id = c.work_order_id
      WHERE ${where} GROUP BY i.id, i.name, i.sku ORDER BY total_cost DESC`,
     params
   );
@@ -74,18 +109,50 @@ router.get('/material-consumption', asyncHandler(async (req, res) => {
 }));
 
 router.get('/profitability', asyncHandler(async (req, res) => {
+  const { kind } = req.query;
+  const params = [];
+  let where = "w.status = 'completed'";
+  if (kind) { params.push(kind); where += ` AND w.kind = $${params.length}`; }
   const { rows } = await pool.query(
     `SELECT w.doc_no, w.kind, i.name AS output_item_name, c.name AS customer_name, w.produced_qty,
        (w.actual_material_cost + w.actual_labor_cost + w.actual_waste_cost) AS total_cost,
        COALESCE((SELECT SUM(pil.qty * pil.unit_price) FROM pos_invoices pi JOIN pos_invoice_lines pil ON pil.invoice_id = pi.id
-                 WHERE pi.source_order_id = w.ref_id AND pi.doc_type = 'sale' AND pil.item_id = w.output_item_id), 0) AS revenue
+                 WHERE (pi.source_order_id = w.ref_id OR pi.source_work_order_id = w.id) AND pi.doc_type = 'sale' AND pil.item_id = w.output_item_id), 0) AS revenue
      FROM work_orders w LEFT JOIN items i ON i.id = w.output_item_id LEFT JOIN subledger_entities c ON c.id = w.customer_entity_id
-     WHERE w.status = 'completed' ORDER BY w.completed_at DESC`
+     WHERE ${where} ORDER BY w.completed_at DESC`,
+    params
   );
   res.json(rows.map((r) => {
     const totalCost = Number(r.total_cost);
     const revenue = Number(r.revenue);
     return { ...r, total_cost: totalCost, revenue, profit: revenue - totalCost };
+  }));
+}));
+
+// أوامر التجميع (مدارس/مصانع) وحالة اكتمالها — percent delivered across all lines of each
+// bulk order, reusing bulk_order_lines' own delivered_qty/invoiced_qty columns (no new counters).
+router.get('/bulk-orders', asyncHandler(async (req, res) => {
+  const { status } = req.query;
+  const params = [];
+  let where = 'TRUE';
+  if (status) { params.push(status); where += ` AND bo.status = $${params.length}`; }
+  const { rows } = await pool.query(
+    `SELECT bo.id, bo.doc_no, bo.order_date, bo.due_date, bo.status, c.name AS customer_name,
+       COALESCE((SELECT SUM(qty) FROM bulk_order_lines WHERE bulk_order_id = bo.id), 0) AS total_qty,
+       COALESCE((SELECT SUM(delivered_qty) FROM bulk_order_lines WHERE bulk_order_id = bo.id), 0) AS delivered_qty,
+       COALESCE((SELECT SUM(invoiced_qty) FROM bulk_order_lines WHERE bulk_order_id = bo.id), 0) AS invoiced_qty,
+       (SELECT COUNT(*)::int FROM bulk_order_lines WHERE bulk_order_id = bo.id) AS line_count
+     FROM bulk_orders bo JOIN subledger_entities c ON c.id = bo.customer_entity_id
+     WHERE ${where} ORDER BY bo.order_date DESC`,
+    params
+  );
+  res.json(rows.map((r) => {
+    const totalQty = Number(r.total_qty);
+    const deliveredQty = Number(r.delivered_qty);
+    return {
+      ...r, total_qty: totalQty, delivered_qty: deliveredQty, invoiced_qty: Number(r.invoiced_qty),
+      completionPct: totalQty > 0 ? Math.round((deliveredQty / totalQty) * 10000) / 100 : 0,
+    };
   }));
 }));
 

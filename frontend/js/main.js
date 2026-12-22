@@ -129,6 +129,7 @@ async function tryResumeSession() {
     applyRoleVisibility();
     await loadCompanyHeader();
     refreshPendingResetRequestsBadge();
+    if (typeof refreshWoAlertsBadge === 'function') refreshWoAlertsBadge();
     openApp(ROLE_APPS[user.role]?.includes('home') ? 'home' : ROLE_APPS[user.role][0]);
   } catch (err) {
     showLogin();
@@ -154,6 +155,7 @@ document.getElementById('loginBtn').onclick = async () => {
     applyRoleVisibility();
     await loadCompanyHeader();
     refreshPendingResetRequestsBadge();
+    if (typeof refreshWoAlertsBadge === 'function') refreshWoAlertsBadge();
     openApp('home');
   } catch (err) {
     errEl.textContent = err.message;
@@ -210,6 +212,7 @@ document.getElementById('forcedChangeBtn').onclick = async () => {
     applyRoleVisibility();
     await loadCompanyHeader();
     refreshPendingResetRequestsBadge();
+    if (typeof refreshWoAlertsBadge === 'function') refreshWoAlertsBadge();
     openApp('home');
   } catch (err) {
     errEl.textContent = err.message;

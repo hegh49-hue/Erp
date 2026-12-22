@@ -112,6 +112,12 @@ const SETTINGS_TREE = [
     ],
   },
   {
+    id: 'fabric-tailoring-cat', label: 'متجر الأقمشة والتفصيل', bizTypes: ['fabric_tailoring'], children: [
+      { id: 'measurement-profiles', label: 'ملفات مقاسات العملاء', roles: ['admin', 'accountant', 'cashier'], render: renderMeasurementProfilesPanel },
+      { id: 'bulk-orders', label: 'أوامر التجميع (مدارس/مصانع)', roles: ['admin', 'accountant'], render: renderBulkOrdersPanel },
+    ],
+  },
+  {
     id: 'system', label: 'النظام', children: [
       { id: 'backup', label: 'النسخ الاحتياطي والاستعادة', render: renderBackupSection },
       { id: 'device', label: 'أداء الجهاز والدعم الفني', render: renderDevicePerformanceSection },
@@ -202,7 +208,7 @@ function renderSettingsTreeSidebar(filterText) {
         </button>
         <div class="settings-cat-children" style="display:${collapsed ? 'none' : 'block'};">
           ${matched.map((leaf) => `
-            <button class="settings-leaf-btn${leaf.id === settingsOpenNodeId ? ' active' : ''}" data-leaf="${leaf.id}">${escapeHtml(leaf.label)}${leaf.id === 'reset-requests' && pendingResetRequestsCount > 0 ? ` <span class="badge warn">${pendingResetRequestsCount}</span>` : ''}</button>
+            <button class="settings-leaf-btn${leaf.id === settingsOpenNodeId ? ' active' : ''}" data-leaf="${leaf.id}">${escapeHtml(leaf.label)}${leaf.id === 'reset-requests' && pendingResetRequestsCount > 0 ? ` <span class="badge warn">${pendingResetRequestsCount}</span>` : ''}${leaf.id === 'work-orders' && typeof woAlertsCount !== 'undefined' && woAlertsCount > 0 ? ` <span class="badge warn">${woAlertsCount}</span>` : ''}</button>
           `).join('')}
         </div>
       </div>`;
@@ -256,6 +262,7 @@ async function openSettingsNode(leafId) {
  * first available one), never all settings screens at once. */
 async function initSettingsTree() {
   refreshPendingResetRequestsBadge();
+  if (typeof refreshWoAlertsBadge === 'function') refreshWoAlertsBadge();
   renderSettingsTreeSidebar('');
   const state = loadSettingsTreeState();
   const wanted = state.lastNode && findLeaf(state.lastNode) && leafAllowed(findLeaf(state.lastNode).leaf) ? state.lastNode : null;
