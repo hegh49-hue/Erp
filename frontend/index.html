@@ -1611,6 +1611,12 @@
   </div>
 </main>
 
+<!-- Owner/vendor notice footer — persistent across every internal screen (sibling of <header>
+     and <main>, not injected per-view), never shown on printed documents/receipts/reports since
+     those are built as separate print windows that don't include this shell at all. Text only,
+     not a link (see js/vendorInfo.js). -->
+<footer id="appFooterVendorInfo" style="flex-shrink:0; text-align:center; padding:6px 14px; font-size:10.5px; color:var(--muted); border-top:1px solid var(--line); user-select:text;"></footer>
+
 <!-- BACKUP RESTORE CONFIRMATION MODAL -->
 <div class="modal-overlay" id="backupRestoreOverlay">
   <div class="modal-box">
@@ -1651,6 +1657,7 @@
 </div><!-- /appShell -->
 
 <script src="js/printFonts.js"></script>
+<script src="js/vendorInfo.js"></script>
 <script src="js/api.js"></script>
 <script src="js/recovery.js"></script>
 <script src="js/export.js"></script>

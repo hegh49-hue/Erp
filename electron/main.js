@@ -107,6 +107,14 @@ const backendDir = app.isPackaged
   : path.join(__dirname, '..', 'backend');
 log('INFO', `مجلد الخادم الخلفي: ${backendDir}`);
 
+// Same file frontend/js/vendorInfo.js loads as a plain <script> in the renderer — required
+// here too (this is a separate, plain-Node process) so "عن البرنامج" shows the exact same
+// owner/vendor notice from the one place it's defined.
+const frontendDir = app.isPackaged
+  ? path.join(process.resourcesPath, 'frontend')
+  : path.join(__dirname, '..', 'frontend');
+const VendorInfo = require(path.join(frontendDir, 'js', 'vendorInfo.js'));
+
 process.env.SQLITE_PATH = path.join(userDataDir, 'erp.db');
 process.env.MAIN_LOG_FILE = logFile;
 process.env.HOST = '127.0.0.1';
@@ -374,7 +382,7 @@ function buildMenu() {
           click: () => dialog.showMessageBox(mainWindow, {
             type: 'info',
             title: 'عن البرنامج',
-            message: `نظام المحاسبة ونقاط البيع\nالإصدار ${app.getVersion()}`,
+            message: `نظام المحاسبة ونقاط البيع\n${VendorInfo.versionLine(app.getVersion())}`,
           }),
         },
       ],
