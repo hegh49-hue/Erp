@@ -47,6 +47,13 @@ const SETTINGS_TREE = [
   {
     id: 'suppliers', label: 'الموردين', children: [
       { id: 'suppliers-list', label: 'قائمة الموردين وبطاقة مورد', roles: ['admin', 'accountant'], render: renderSuppliersPanel },
+      // عمليات الدورة المستندية (عروض أسعار → طلب شراء داخلي → أمر شراء → فاتورة → مردود → سند سداد)
+      { id: 'supp-quote-requests', label: 'عروض أسعار الموردين', roles: ['admin', 'accountant'], render: renderPurchaseQuoteRequestsPanel },
+      { id: 'supp-requisitions', label: 'طلبات الشراء الداخلية', roles: ['admin', 'accountant'], render: renderPurchaseRequisitionsPanel },
+      { id: 'supp-orders', label: 'أوامر الشراء', roles: ['admin', 'accountant'], render: renderPurchaseOrdersPanel },
+      { id: 'supp-invoices', label: 'فواتير المشتريات', roles: ['admin', 'accountant'], render: renderPurchaseInvoicesPanel },
+      { id: 'supp-returns', label: 'مردودات المشتريات', roles: ['admin', 'accountant'], render: renderPurchaseReturnsPanel },
+      { id: 'supp-payment-vouchers', label: 'سندات صرف/سداد الموردين', roles: ['admin', 'accountant'], render: renderSupplierPaymentVouchersPanel },
     ],
   },
   {

@@ -21,6 +21,63 @@ async function fetchCashierOptions() {
 async function fetchWarehouseOptions() { return Api.get('/inventory/warehouses'); }
 async function fetchItemOptions() { return (await Api.get('/inventory/items')).map((i) => ({ id: i.id, name: i.name, code: i.sku })); }
 
+/** Shared loader for the four "صافي المشتريات بحسب ..." leaves — same backend endpoint
+ * (/reports/suppliers/net-purchases), just a different groupBy and a different first column
+ * label, so one function serves all four instead of repeating the same shape four times. */
+async function purchNetLoad(groupBy, v, extraFirstCol) {
+  const params = new URLSearchParams({ groupBy });
+  if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
+  const rows = await Api.get(`/reports/suppliers/net-purchases?${params}`);
+  const sum = (k) => rows.reduce((s, r) => s + (r[k] || 0), 0);
+  return {
+    columns: [
+      ...extraFirstCol,
+      { key: 'invSubtotal', label: 'فواتير (قبل الضريبة)', type: 'money' }, { key: 'invTax', label: 'ضريبة الفواتير', type: 'money' },
+      { key: 'retSubtotal', label: 'مردودات (قبل الضريبة)', type: 'money' }, { key: 'retTax', label: 'ضريبة المردودات', type: 'money' },
+      { key: 'netBeforeTax', label: 'الصافي قبل الضريبة', type: 'money' }, { key: 'netAfterTax', label: 'الصافي بعد الضريبة', type: 'money' },
+    ],
+    rows,
+    totals: { label: 'الإجمالي', values: { invSubtotal: sum('invSubtotal'), invTax: sum('invTax'), retSubtotal: sum('retSubtotal'), retTax: sum('retTax'), netBeforeTax: sum('netBeforeTax'), netAfterTax: sum('netAfterTax') } },
+  };
+}
+
+/** مقارنة عروض أسعار الموردين — doesn't fit renderGenericReport's flat-table shape (each
+ * supplier's quote is its own set of columns for the same item rows), so this is a small
+ * dedicated renderer instead: pick a quote request, see every invited supplier's price per
+ * item side by side. */
+async function renderPurchaseQuoteComparisonReport() {
+  const container = document.getElementById('rp-generic');
+  container.innerHTML = `
+    <div class="panel-header"><h2>مقارنة عروض أسعار الموردين</h2></div>
+    <div class="form-card">
+      <div class="field-row">
+        <div class="field"><label>طلب عرض السعر</label><select id="pqcRequestSelect"><option value="">اختر...</option></select></div>
+      </div>
+      <div style="display:flex; gap:8px;"><button class="btn" id="pqcPrintBtn">🖨 طباعة</button></div>
+    </div>
+    <div class="printable-report"><div id="pqcWrap"></div></div>`;
+  const requests = await Api.get('/purchase-quote-requests');
+  const sel = document.getElementById('pqcRequestSelect');
+  sel.innerHTML = '<option value="">اختر...</option>' + requests.map((r) => `<option value="${r.id}">${escapeHtml(r.number)} — ${r.request_date}</option>`).join('');
+  document.getElementById('pqcPrintBtn').onclick = () => window.print();
+  sel.onchange = async () => {
+    const wrap = document.getElementById('pqcWrap');
+    if (!sel.value) { wrap.innerHTML = ''; return; }
+    wrap.innerHTML = '<p style="color:var(--muted);">جارٍ التحميل...</p>';
+    const data = await Api.get(`/reports/suppliers/quote-comparison/${sel.value}`);
+    if (data.quotes.length === 0) { wrap.innerHTML = '<p style="color:var(--muted); text-align:center; padding:20px;">لا توجد عروض أسعار مستلمة بعد لهذا الطلب</p>'; return; }
+    const priceFor = (q, itemId) => { const l = q.lines.find((x) => x.item_id === itemId); return l ? money(l.line_total) : '—'; };
+    wrap.innerHTML = `
+      <table>
+        <thead><tr><th>الصنف</th><th>الكمية</th>${data.quotes.map((q) => `<th>${escapeHtml(q.supplier_name)}${q.status === 'selected' ? ' ✓' : ''}</th>`).join('')}</tr></thead>
+        <tbody>
+          ${data.requestLines.map((rl) => `<tr><td>${escapeHtml(rl.item_name)}</td><td class="mono">${rl.qty}</td>${data.quotes.map((q) => `<td class="mono">${priceFor(q, rl.item_id)}</td>`).join('')}</tr>`).join('')}
+          <tr><td colspan="2"><strong>الإجمالي</strong></td>${data.quotes.map((q) => `<td class="mono"><strong>${money(q.total)}</strong></td>`).join('')}</tr>
+        </tbody>
+      </table>`;
+  };
+}
+
 const REPORTS_TREE = [
   {
     id: 'customers', label: 'تقارير العملاء', children: [
@@ -162,9 +219,36 @@ const REPORTS_TREE = [
       },
       {
         id: 'supp-purchases', label: 'مشتريات كل مورد', render: () => renderGenericReport('rp-generic', {
-          title: 'مشتريات كل مورد', available: false,
-          description: 'لا توجد في هذا الإصدار وحدة فواتير شراء/مشتريات تسجّل تفاصيل الأصناف والكميات المشتراة من كل مورد — فقط سداد نقدي عام. لذلك لا يمكن عرض هذا التقرير دون اختلاق بيانات.',
-          unavailableReason: 'لا توجد وحدة فواتير شراء في هذا الإصدار.',
+          title: 'مشتريات كل مورد', description: 'إجمالي فواتير المشتريات المرحَّلة لكل مورّد خلال الفترة (راجع أيضاً "صافي المشتريات بحسب المورد" ضمن تقارير المشتريات للصافي بعد المردودات).',
+          filters: [{ type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
+            const rows = await Api.get(`/reports/suppliers/invoices?summary=true&${params}`);
+            return {
+              columns: [{ key: 'supplier_code', label: 'الكود' }, { key: 'supplier_name', label: 'المورّد' }, { key: 'invoice_count', label: 'عدد الفواتير' }, { key: 'subtotal', label: 'الصافي قبل الضريبة', type: 'money' }, { key: 'tax_total', label: 'الضريبة', type: 'money' }, { key: 'total', label: 'الإجمالي', type: 'money' }],
+              rows, totals: { label: 'الإجمالي', values: { subtotal: rows.reduce((s, r) => s + r.subtotal, 0), tax_total: rows.reduce((s, r) => s + r.tax_total, 0), total: rows.reduce((s, r) => s + r.total, 0) } },
+            };
+          },
+        }),
+      },
+      {
+        id: 'supp-invoice-aging', label: 'أعمار ديون الموردين (حسب تاريخ الاستحقاق)', render: () => renderGenericReport('rp-generic', {
+          title: 'أعمار ديون الموردين حسب تاريخ الاستحقاق', description: 'أعمار حقيقية مبنية على تاريخ استحقاق كل فاتورة مشتريات مرحَّلة فعلياً (شروط الدفع من بطاقة المورّد)، وليست تقديراً حسب آخر حركة — بخلاف "أعمار ديون الموردين" المبسّطة أعلاه.',
+          filters: [{ type: 'date', key: 'asOf', label: 'حتى تاريخ' }],
+          load: async (v) => {
+            const data = await Api.get(`/reports/suppliers/invoice-aging${v.asOf ? '?asOf=' + v.asOf : ''}`);
+            const rows = data.suppliers.map((s) => ({ code: s.code, name: s.name, current: s.buckets.current, b1: s.buckets['0-30'], b2: s.buckets['31-60'], b3: s.buckets['61-90'], b4: s.buckets['91-120'], b5: s.buckets['120+'], total: s.total }));
+            const sumCol = (k) => rows.reduce((s, r) => s + r[k], 0);
+            return {
+              columns: [
+                { key: 'code', label: 'الكود' }, { key: 'name', label: 'المورّد' }, { key: 'current', label: 'غير مستحق', type: 'money' },
+                { key: 'b1', label: '0-30', type: 'money' }, { key: 'b2', label: '31-60', type: 'money' }, { key: 'b3', label: '61-90', type: 'money' },
+                { key: 'b4', label: '91-120', type: 'money' }, { key: 'b5', label: '+120', type: 'money' }, { key: 'total', label: 'الإجمالي', type: 'money' },
+              ],
+              rows,
+              totals: { label: 'الإجمالي', values: { current: sumCol('current'), b1: sumCol('b1'), b2: sumCol('b2'), b3: sumCol('b3'), b4: sumCol('b4'), b5: sumCol('b5'), total: sumCol('total') } },
+            };
+          },
         }),
       },
       {
@@ -496,29 +580,96 @@ const REPORTS_TREE = [
   {
     id: 'purchases', label: 'تقارير المشتريات', children: [
       {
-        id: 'purch-by-supplier', label: 'المشتريات بحسب المورد', render: () => renderGenericReport('rp-generic', {
-          title: 'المشتريات بحسب المورد', available: false, description: 'لا توجد وحدة فواتير شراء في هذا الإصدار.', unavailableReason: 'لا توجد وحدة فواتير شراء في هذا الإصدار — راجع "مدفوعات الموردين" ضمن تقارير الموردين كبديل جزئي (نقدي فقط، دون تفاصيل الأصناف).',
+        id: 'purch-by-supplier', label: 'صافي المشتريات بحسب المورد', render: () => renderGenericReport('rp-generic', {
+          title: 'صافي المشتريات بحسب المورد', description: 'فواتير المشتريات ومردوداتها المرحَّلة لكل مورّد، وصافي المشتريات (فواتير − مردودات) قبل وبعد الضريبة.',
+          filters: [{ type: 'period' }],
+          load: async (v) => purchNetLoad('supplier', v, [{ key: 'label', label: 'المورّد' }]),
         }),
       },
       {
-        id: 'purch-by-item', label: 'المشتريات بحسب الصنف', render: () => renderGenericReport('rp-generic', {
-          title: 'المشتريات بحسب الصنف', available: false, description: 'لا توجد وحدة فواتير شراء في هذا الإصدار.', unavailableReason: 'لا توجد وحدة فواتير شراء في هذا الإصدار.',
+        id: 'purch-by-item', label: 'صافي المشتريات بحسب الصنف', render: () => renderGenericReport('rp-generic', {
+          title: 'صافي المشتريات بحسب الصنف', description: 'فواتير المشتريات ومردوداتها المرحَّلة لكل صنف، وصافي المشتريات (فواتير − مردودات) قبل وبعد الضريبة.',
+          filters: [{ type: 'period' }],
+          load: async (v) => purchNetLoad('item', v, [{ key: 'label', label: 'الصنف' }]),
         }),
       },
       {
-        id: 'purch-by-period', label: 'المشتريات بحسب الفترة', render: () => renderGenericReport('rp-generic', {
-          title: 'المشتريات بحسب الفترة', available: false, description: 'لا توجد وحدة فواتير شراء في هذا الإصدار.', unavailableReason: 'لا توجد وحدة فواتير شراء في هذا الإصدار.',
+        id: 'purch-by-period', label: 'صافي المشتريات بحسب الشهر', render: () => renderGenericReport('rp-generic', {
+          title: 'صافي المشتريات بحسب الشهر', description: 'فواتير المشتريات ومردوداتها المرحَّلة لكل شهر، وصافي المشتريات (فواتير − مردودات) قبل وبعد الضريبة.',
+          filters: [{ type: 'period' }],
+          load: async (v) => purchNetLoad('month', v, [{ key: 'label', label: 'الشهر' }]),
+        }),
+      },
+      {
+        id: 'purch-by-warehouse', label: 'صافي المشتريات بحسب الفرع/المستودع', render: () => renderGenericReport('rp-generic', {
+          title: 'صافي المشتريات بحسب الفرع/المستودع', description: 'فواتير المشتريات ومردوداتها المرحَّلة لكل مستودع (فرع)، وصافي المشتريات (فواتير − مردودات) قبل وبعد الضريبة.',
+          filters: [{ type: 'period' }],
+          load: async (v) => purchNetLoad('warehouse', v, [{ key: 'label', label: 'المستودع/الفرع' }]),
+        }),
+      },
+      {
+        id: 'purch-invoices-detail', label: 'فواتير المشتريات (تفصيلي)', render: () => renderGenericReport('rp-generic', {
+          title: 'فواتير المشتريات (تفصيلي)', description: 'كل فاتورة مشتريات على حدة خلال الفترة، بحسب المورّد/المستودع عند التحديد.',
+          filters: [{ type: 'entityPicker', key: 'supplierId', label: 'المورّد', fetchOptions: fetchSupplierOptions }, { type: 'entityPicker', key: 'warehouseId', label: 'المستودع', fetchOptions: fetchWarehouseOptions }, { type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.supplierId) params.set('supplierId', v.supplierId); if (v.warehouseId) params.set('warehouseId', v.warehouseId);
+            if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
+            const rows = await Api.get(`/reports/suppliers/invoices?${params}`);
+            return {
+              columns: [{ key: 'number', label: 'رقم الفاتورة' }, { key: 'invoice_date', label: 'التاريخ' }, { key: 'due_date', label: 'الاستحقاق' }, { key: 'supplier_name', label: 'المورّد' }, { key: 'status', label: 'الحالة' }, { key: 'subtotal', label: 'قبل الضريبة', type: 'money' }, { key: 'tax_total', label: 'الضريبة', type: 'money' }, { key: 'total', label: 'الإجمالي', type: 'money' }],
+              rows, totals: { label: 'الإجمالي', values: { subtotal: rows.reduce((s, r) => s + r.subtotal, 0), tax_total: rows.reduce((s, r) => s + r.tax_total, 0), total: rows.reduce((s, r) => s + r.total, 0) } },
+            };
+          },
         }),
       },
       {
         id: 'purch-returns', label: 'مرتجعات المشتريات', render: () => renderGenericReport('rp-generic', {
-          title: 'مرتجعات المشتريات', available: false, description: 'لا توجد وحدة فواتير شراء أو مرتجعات شراء في هذا الإصدار.', unavailableReason: 'لا توجد وحدة فواتير شراء في هذا الإصدار.',
+          title: 'مرتجعات المشتريات', description: 'كل فواتير مردود المشتريات خلال الفترة.',
+          filters: [{ type: 'entityPicker', key: 'supplierId', label: 'المورّد', fetchOptions: fetchSupplierOptions }, { type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.supplierId) params.set('supplierId', v.supplierId);
+            if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
+            const rows = await Api.get(`/reports/suppliers/returns?${params}`);
+            return {
+              columns: [{ key: 'number', label: 'رقم المردود' }, { key: 'return_date', label: 'التاريخ' }, { key: 'supplier_name', label: 'المورّد' }, { key: 'source_invoice_number', label: 'الفاتورة المرجعية' }, { key: 'status', label: 'الحالة' }, { key: 'subtotal', label: 'قبل الضريبة', type: 'money' }, { key: 'tax_total', label: 'الضريبة', type: 'money' }, { key: 'total', label: 'الإجمالي', type: 'money' }],
+              rows, totals: { label: 'الإجمالي', values: { subtotal: rows.reduce((s, r) => s + r.subtotal, 0), tax_total: rows.reduce((s, r) => s + r.tax_total, 0), total: rows.reduce((s, r) => s + r.total, 0) } },
+            };
+          },
+        }),
+      },
+      {
+        id: 'purch-open-orders', label: 'أوامر الشراء المفتوحة والمتأخرة', render: () => renderGenericReport('rp-generic', {
+          title: 'أوامر الشراء المفتوحة والمتأخرة', description: 'أوامر الشراء المعتمدة التي لم تُفوتر بعد كلياً، مع تمييز المتأخر منها عن تاريخ التوريد المتوقع.',
+          filters: [],
+          load: async () => {
+            const rows = await Api.get('/reports/suppliers/open-orders');
+            return {
+              columns: [{ key: 'number', label: 'رقم الأمر' }, { key: 'order_date', label: 'تاريخ الأمر' }, { key: 'expected_date', label: 'موعد التوريد' }, { key: 'supplier_name', label: 'المورّد' }, { key: 'status', label: 'الحالة' }, { key: 'total', label: 'الإجمالي', type: 'money' }, { key: 'overdueLabel', label: 'متأخر؟' }],
+              rows: rows.map((r) => ({ ...r, overdueLabel: r.isOverdue ? 'نعم' : 'لا' })),
+            };
+          },
         }),
       },
       {
         id: 'purch-input-vat', label: 'ضريبة المدخلات', render: () => renderGenericReport('rp-generic', {
-          title: 'ضريبة المدخلات', available: false, description: 'تُحسب ضريبة المدخلات من فواتير الشراء، ولا توجد وحدة فواتير شراء مسجّلة في هذا الإصدار.', unavailableReason: 'لا توجد وحدة فواتير شراء في هذا الإصدار.',
+          title: 'ضريبة المدخلات', description: 'ضريبة المدخلات الفعلية (حساب 1300) من فواتير المشتريات المرحَّلة بعد خصم ضريبة مردودات المشتريات — متوافقة مع إقرار القيمة المضافة.',
+          filters: [{ type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
+            const data = await Api.get(`/reports/suppliers/input-vat?${params}`);
+            const rows = [
+              ...data.invoices.map((r) => ({ type: 'فاتورة مشتريات', number: r.number, date: r.invoice_date, supplier_name: r.supplier_name, tax: r.tax_total })),
+              ...data.returns.map((r) => ({ type: 'مردود مشتريات', number: r.number, date: r.return_date, supplier_name: r.supplier_name, tax: -r.tax_total })),
+            ];
+            return {
+              columns: [{ key: 'type', label: 'النوع' }, { key: 'number', label: 'رقم المستند' }, { key: 'date', label: 'التاريخ' }, { key: 'supplier_name', label: 'المورّد' }, { key: 'tax', label: 'الضريبة', type: 'money' }],
+              rows, totals: { label: 'صافي ضريبة المدخلات', values: { tax: data.netInputVat } },
+            };
+          },
         }),
+      },
+      {
+        id: 'purch-quote-comparison', label: 'مقارنة عروض أسعار الموردين', render: () => renderPurchaseQuoteComparisonReport(),
       },
     ],
   },

@@ -57,4 +57,4 @@ async function getSubledgerAging(client, { controlAccountId, asOf }) {
   return { rows, buckets };
 }
 
-module.exports = { getSubledgerBalances, getSubledgerAging };
+module.exports = { getSubledgerBalances, getSubledgerAging, bucketAge };
