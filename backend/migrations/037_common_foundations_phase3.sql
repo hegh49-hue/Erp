@@ -37,9 +37,14 @@
 -- 1) New accounts (flagged for review, see header note).
 -- 2200/2300 are already taken (reservations deposits/insurance, migration 020) — 2250 fits
 -- numerically between them.
+-- 2250 has no subledger of its own: a subledger_entities row belongs to exactly one control
+-- account (employees already belong to 1500), so per-employee wage-payable balances are tracked
+-- in work_order_labor itself (queried/reported directly, same as production_order_lines'
+-- own waste_qty breakdown already lives outside the GL subledger system) rather than by
+-- reusing the employee entity as a second subledger under a different account.
 INSERT INTO accounts (code, name, type, has_subledger, subledger_type, cash_flow_category, equity_move_type) VALUES
   ('1250', 'أعمال تحت التشغيل (WIP)', 'asset', false, NULL, 'operating', NULL),
-  ('2250', 'مستحقات للعاملين (أجور وعمولات)', 'liability', true, 'employee', 'operating', NULL);
+  ('2250', 'مستحقات للعاملين (أجور وعمولات)', 'liability', false, NULL, 'operating', NULL);
 
 -- ---------------------------------------------------------------------------------------
 -- 2) BOM: estimated waste % (informational/planning use — actual costing still uses the real

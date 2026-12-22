@@ -187,7 +187,7 @@ async function recordLabor(client, { workOrderId, employeeEntityId, stageId, lab
     createdBy,
     lines: [
       { accountId: wipAccount.id, debit: finalAmount, credit: 0 },
-      { accountId: wagesPayableAccount.id, debit: 0, credit: finalAmount, entityId: employeeEntityId },
+      { accountId: wagesPayableAccount.id, debit: 0, credit: finalAmount },
     ],
   });
   await client.query(
