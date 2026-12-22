@@ -107,6 +107,11 @@ const SETTINGS_TREE = [
     ],
   },
   {
+    id: 'deposits-cat', label: 'الدفعات والتأمينات', children: [
+      { id: 'deposits', label: 'الدفعات المقدمة والتأمينات المستردة', roles: ['admin', 'accountant'], render: renderDepositsPanel },
+    ],
+  },
+  {
     id: 'system', label: 'النظام', children: [
       { id: 'backup', label: 'النسخ الاحتياطي والاستعادة', render: renderBackupSection },
       { id: 'device', label: 'أداء الجهاز والدعم الفني', render: renderDevicePerformanceSection },

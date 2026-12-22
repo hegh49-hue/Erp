@@ -213,6 +213,7 @@ async function openSoForm(id) {
       <button class="btn" id="soCloseFormBtn" style="margin-right:auto;">إغلاق</button>
     </div>
     <div id="soInvoiceWrap"></div>
+    <div id="soDepositsWrap"></div>
     <h4>المرفقات</h4>
     ${pcAttachmentsHtml('soAtt')}`;
   document.getElementById('soCloseFormBtn').onclick = () => { card.style.display = 'none'; loadSoList(); };
@@ -226,6 +227,7 @@ async function openSoForm(id) {
       alert(`تم إنشاء ${created.length} أمر عمل — تجدها في: أوامر العمل > أوامر العمل`);
     } catch (err) { alert(err.message); }
   };
+  renderDepositsForRef(document.getElementById('soDepositsWrap'), 'sales_order', id, detail.customer_entity_id);
   pcRenderAttachmentsList('soAtt', '/sales-orders', id, detail.attachments, () => openSoForm(id));
 }
 async function openInvoiceFromOrderForm(orderId) {

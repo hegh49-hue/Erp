@@ -3,6 +3,15 @@ const { postJournalEntry } = require('./accounting');
 const { getAccountByCode, issueStock } = require('./inventory');
 const { computeBusinessDate } = require('./businessDay');
 const { getBomMap } = require('./production');
+// The cancellation refund/forfeit ratio is one of the two pure formulas extracted into
+// services/deposits.js (common-foundations Phase 4) so sales_orders/work_orders can reuse the
+// exact same cancellation-policy accounting — imported here instead of repeated inline so
+// there is exactly one copy of it. (The VAT-inclusive split is NOT imported here: deposits.js's
+// copy rounds to 2dp — the correct practice the new generic engine uses — while this function
+// keeps its original unrounded inline computation so stored values stay byte-identical to
+// before this extraction.) Every other part of this file (table writes, delivery's BOM-aware
+// stock issuance, invoicing) is untouched.
+const { cancellationRefundRatio } = require('./deposits');
 
 // ---------- ZATCA Phase-1 QR (TLV + Base64) — identical to routes/pos.js's own copy, kept
 // separate since neither module exports it and duplicating four lines is simpler than
@@ -47,6 +56,10 @@ async function recordDeposit(client, { reservation, amount, payMethodLabel, cash
   const liabilityAccount = await getAccountByCode(client, '2200');
   const vatAccount = await getAccountByCode(client, '2100');
 
+  // NOTE: kept exactly as the original inline (unrounded) computation — NOT routed through
+  // services/deposits.js's splitVatInclusive (which rounds to 2dp, the correct practice the
+  // new generic engine uses) — specifically so this function's stored values are byte-identical
+  // to before the Phase-4 extraction. See services/deposits.js's header comment.
   const vatAmount = amount - (amount / 1.15);
   const netAmount = amount - vatAmount;
 
@@ -238,11 +251,7 @@ async function cancelReservation(client, { reservation, policy, cashierId, reaso
   const otherRevenueAccount = await getAccountByCode(client, '4900');
   const cashAccount = await getAccountByCode(client, '1000');
 
-  let refundRatio;
-  if (policy === 'full_refund') refundRatio = 1;
-  else if (policy === 'forfeit') refundRatio = 0;
-  else if (policy === 'partial_refund') refundRatio = 1 - (Number(company.reservation_cancellation_forfeit_percent) / 100);
-  else throw new ApiError(400, 'سياسة إلغاء غير صالحة');
+  const refundRatio = cancellationRefundRatio(policy, company.reservation_cancellation_forfeit_percent);
 
   const refundNet = deposits.net * refundRatio;
   const refundVat = deposits.vat * refundRatio;
