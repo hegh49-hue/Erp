@@ -7,7 +7,7 @@ const PC_STATUS_LABELS = {
   draft: 'مسودة', sent: 'مُرسل', closed: 'مغلق', cancelled: 'ملغى',
   approved: 'معتمد', rejected: 'مرفوض', converted: 'مُحوَّل',
   partially_invoiced: 'مفوتر جزئياً', invoiced: 'مفوتر بالكامل',
-  posted: 'مُرحَّل', received: 'مستلم', selected: 'مُختار',
+  posted: 'مُرحَّل', received: 'مستلم', selected: 'مُختار', accepted: 'مقبول',
   credit_to_balance: 'خصم من رصيد المورّد', cash_refund: 'استرداد نقدي/بنكي',
 };
 const PC_TAX_LABELS = { subject: 'خاضع 15%', zero_rated: 'صفري', exempt: 'معفى' };

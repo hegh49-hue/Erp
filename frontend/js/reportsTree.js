@@ -163,6 +163,64 @@ const REPORTS_TREE = [
           },
         }),
       },
+      {
+        id: 'cust-receipts', label: 'سندات قبض العملاء', render: () => renderGenericReport('rp-generic', {
+          title: 'سندات قبض العملاء', description: 'كل سندات القبض من العملاء المسجّلة.',
+          filters: [{ type: 'entityPicker', key: 'customerId', label: 'العميل', fetchOptions: fetchCustomerOptions }, { type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.customerId) params.set('customerId', v.customerId);
+            if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
+            const rows = await Api.get(`/reports/customers/payments?${params}`);
+            return { columns: [{ key: 'entry_date', label: 'التاريخ' }, { key: 'customer_name', label: 'العميل' }, { key: 'amount', label: 'المبلغ', type: 'money' }, { key: 'description', label: 'البيان' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'cust-invoice-aging', label: 'أعمار ديون العملاء (حسب تاريخ الاستحقاق)', render: () => renderGenericReport('rp-generic', {
+          title: 'أعمار ديون العملاء حسب تاريخ الاستحقاق', description: 'أعمار حقيقية مبنية على تاريخ استحقاق كل فاتورة مبيعات آجلة فعلياً — بخلاف "أعمار الديون" المبسّطة أعلاه.',
+          filters: [{ type: 'date', key: 'asOf', label: 'حتى تاريخ' }],
+          load: async (v) => {
+            const data = await Api.get(`/reports/customers/invoice-aging${v.asOf ? '?asOf=' + v.asOf : ''}`);
+            const rows = data.customers.map((c) => ({ code: c.code, name: c.name, current: c.buckets.current, b1: c.buckets['0-30'], b2: c.buckets['31-60'], b3: c.buckets['61-90'], b4: c.buckets['91-120'], b5: c.buckets['120+'], total: c.total }));
+            const sumCol = (k) => rows.reduce((s, r) => s + r[k], 0);
+            return {
+              columns: [
+                { key: 'code', label: 'الكود' }, { key: 'name', label: 'العميل' }, { key: 'current', label: 'غير مستحق', type: 'money' },
+                { key: 'b1', label: '0-30', type: 'money' }, { key: 'b2', label: '31-60', type: 'money' }, { key: 'b3', label: '61-90', type: 'money' },
+                { key: 'b4', label: '91-120', type: 'money' }, { key: 'b5', label: '+120', type: 'money' }, { key: 'total', label: 'الإجمالي', type: 'money' },
+              ],
+              rows,
+              totals: { label: 'الإجمالي', values: { current: sumCol('current'), b1: sumCol('b1'), b2: sumCol('b2'), b3: sumCol('b3'), b4: sumCol('b4'), b5: sumCol('b5'), total: sumCol('total') } },
+            };
+          },
+        }),
+      },
+      {
+        id: 'cust-credit-limit', label: 'تجاوز الحد الائتماني', render: () => renderGenericReport('rp-generic', {
+          title: 'تجاوز الحد الائتماني', description: 'العملاء الذين لديهم حد ائتماني مُحدَّد ورصيدهم الحالي يتجاوزه (لا يوجد تطبيق آلي لمنع البيع عند التجاوز في هذا الإصدار — للمتابعة اليدوية فقط).',
+          filters: [],
+          load: async () => {
+            const rows = await Api.get('/reports/customers/credit-limit-exposure');
+            return {
+              columns: [{ key: 'code', label: 'الكود' }, { key: 'name', label: 'العميل' }, { key: 'creditLimit', label: 'الحد الائتماني', type: 'money' }, { key: 'balance', label: 'الرصيد الحالي', type: 'money' }, { key: 'overBy', label: 'مقدار التجاوز', type: 'money' }],
+              rows: rows.filter((r) => r.exceeded),
+            };
+          },
+        }),
+      },
+      {
+        id: 'cust-open-orders', label: 'أوامر البيع المفتوحة والمتأخرة', render: () => renderGenericReport('rp-generic', {
+          title: 'أوامر البيع المفتوحة والمتأخرة', description: 'أوامر البيع المعتمدة التي لم تُفوتر بعد كلياً، مع تمييز المتأخر منها عن موعد التسليم المتوقع.',
+          filters: [],
+          load: async () => {
+            const rows = await Api.get('/reports/customers/open-orders');
+            return {
+              columns: [{ key: 'number', label: 'رقم الأمر' }, { key: 'order_date', label: 'تاريخ الأمر' }, { key: 'expected_delivery_date', label: 'موعد التسليم' }, { key: 'customer_name', label: 'العميل' }, { key: 'status', label: 'الحالة' }, { key: 'total', label: 'الإجمالي', type: 'money' }, { key: 'overdueLabel', label: 'متأخر؟' }],
+              rows: rows.map((r) => ({ ...r, overdueLabel: r.isOverdue ? 'نعم' : 'لا' })),
+            };
+          },
+        }),
+      },
     ],
   },
   {

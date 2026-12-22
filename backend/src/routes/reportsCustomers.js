@@ -5,8 +5,9 @@
 const express = require('express');
 const { pool } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
-const { getSubledgerBalances, getSubledgerAging } = require('../services/reportsCommon');
+const { getSubledgerBalances, getSubledgerAging, bucketAge } = require('../services/reportsCommon');
 const { resolveRangeFromQuery, resolveAsOfFromQuery } = require('../services/reportRanges');
+const { round2 } = require('../services/money');
 
 const router = express.Router();
 
@@ -56,6 +57,86 @@ router.get('/sales', asyncHandler(async (req, res) => {
     params
   );
   res.json(rows.map((r) => ({ ...r, total_sales: Number(r.total_sales), total_vat: Number(r.total_vat) })));
+}));
+
+// كل سندات القبض من العملاء المسجّلة — مرآة reportsSuppliers.js's /payments.
+router.get('/payments', asyncHandler(async (req, res) => {
+  const { from, to } = await resolveRangeFromQuery(req.query);
+  const { customerId } = req.query;
+  const params = [];
+  let where = "je.source_type = 'customer_receipt'";
+  if (from) { params.push(from); where += ` AND je.entry_date >= $${params.length}`; }
+  if (to) { params.push(to); where += ` AND je.entry_date <= $${params.length}`; }
+  if (customerId) { params.push(customerId); where += ` AND je.source_id = $${params.length}`; }
+  const { rows } = await pool.query(
+    `SELECT je.id AS entry_id, je.entry_date, je.description, se.code AS customer_code, se.name AS customer_name,
+       (SELECT SUM(jl.credit) FROM journal_lines jl WHERE jl.entry_id = je.id AND jl.entity_id = se.id)::numeric AS amount
+     FROM journal_entries je JOIN subledger_entities se ON se.id = je.source_id
+     WHERE ${where}
+     ORDER BY je.entry_date DESC`,
+    params
+  );
+  res.json(rows.map((r) => ({ ...r, amount: Number(r.amount) })));
+}));
+
+// أعمار ديون العملاء حسب تاريخ الاستحقاق الفعلي — real per-invoice due-date aging, mirroring
+// reportsSuppliers.js's /invoice-aging; covers only credit-customer pos_invoices (doc_type='sale'
+// with a customer_id) since those are the only ones with a real due_date (migration 034). The
+// existing /aging above stays as the simplified last-movement approximation for balance that
+// predates this feature.
+router.get('/invoice-aging', asyncHandler(async (req, res) => {
+  const asOf = (await resolveAsOfFromQuery(req.query)) || new Date().toISOString().slice(0, 10);
+  const { rows } = await pool.query(
+    `SELECT inv.id, inv.number, inv.business_date AS invoice_date, inv.due_date, inv.total, se.id AS customer_id, se.code AS customer_code, se.name AS customer_name,
+       COALESCE((SELECT SUM(cn.total) FROM pos_invoices cn WHERE cn.original_invoice_id = inv.id AND cn.doc_type = 'credit_note'), 0) AS returned_total,
+       COALESCE((SELECT SUM(a.allocated_amount) FROM customer_receipt_allocations a WHERE a.invoice_id = inv.id), 0) AS allocated_total
+     FROM pos_invoices inv JOIN subledger_entities se ON se.id = inv.customer_id
+     WHERE inv.doc_type = 'sale' AND inv.customer_id IS NOT NULL`
+  );
+  const asOfDate = new Date(`${asOf}T00:00:00Z`);
+  const buckets = { current: 0, '0-30': 0, '31-60': 0, '61-90': 0, '91-120': 0, '120+': 0 };
+  const bySupplier = new Map();
+  for (const r of rows) {
+    const remaining = round2(Number(r.total) - Number(r.returned_total) - Number(r.allocated_total));
+    if (Math.abs(remaining) < 0.01) continue;
+    const dueDate = new Date(`${(r.due_date || r.invoice_date)}T00:00:00Z`);
+    const days = Math.floor((asOfDate - dueDate) / (1000 * 60 * 60 * 24));
+    const bucket = days < 0 ? 'current' : bucketAge(days);
+    buckets[bucket] += remaining;
+    if (!bySupplier.has(r.customer_id)) {
+      bySupplier.set(r.customer_id, { customerId: r.customer_id, code: r.customer_code, name: r.customer_name, invoices: [], buckets: { current: 0, '0-30': 0, '31-60': 0, '61-90': 0, '91-120': 0, '120+': 0 }, total: 0 });
+    }
+    const s = bySupplier.get(r.customer_id);
+    s.invoices.push({ id: r.id, number: r.number, invoiceDate: r.invoice_date, dueDate: r.due_date, total: Number(r.total), remaining, ageDays: days, bucket });
+    s.buckets[bucket] += remaining;
+    s.total = round2(s.total + remaining);
+  }
+  res.json({ asOf, buckets, customers: Array.from(bySupplier.values()) });
+}));
+
+// تجاوز الحد الائتماني — رصيد العميل الحالي مقابل extra.creditLimit (الحقل موجود في بيانات
+// العميل، لكن لا يوجد تطبيق فعلي لهذا الحد عند البيع حالياً — هذا التقرير للمتابعة اليدوية فقط).
+router.get('/credit-limit-exposure', asyncHandler(async (req, res) => {
+  const account = await getCustomerControlAccount(pool);
+  const rows = await getSubledgerBalances(pool, { controlAccountId: account.id, activeOnly: true });
+  const withLimits = rows
+    .map((r) => ({ id: r.id, code: r.code, name: r.name, balance: r.balance, creditLimit: Number(r.extra?.creditLimit) || 0 }))
+    .filter((r) => r.creditLimit > 0)
+    .map((r) => ({ ...r, exceeded: r.balance > r.creditLimit, overBy: round2(Math.max(0, r.balance - r.creditLimit)) }));
+  res.json(withLimits);
+}));
+
+// أوامر البيع المفتوحة والمتأخرة — mirrors reportsSuppliers.js's /open-orders.
+router.get('/open-orders', asyncHandler(async (req, res) => {
+  const today = new Date().toISOString().slice(0, 10);
+  const { rows } = await pool.query(
+    `SELECT so.id, so.number, so.order_date, so.expected_delivery_date, so.status, se.code AS customer_code, se.name AS customer_name,
+       COALESCE((SELECT SUM(l.line_total) FROM sales_order_lines l WHERE l.order_id = so.id),0) AS total
+     FROM sales_orders so JOIN subledger_entities se ON se.id = so.customer_entity_id
+     WHERE so.status IN ('approved','partially_invoiced')
+     ORDER BY so.expected_delivery_date IS NULL, so.expected_delivery_date`
+  );
+  res.json(rows.map((r) => ({ ...r, total: Number(r.total), isOverdue: !!(r.expected_delivery_date && r.expected_delivery_date < today) })));
 }));
 
 module.exports = router;

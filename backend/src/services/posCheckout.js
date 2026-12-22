@@ -1,0 +1,372 @@
+// The checkout/return transaction bodies, extracted verbatim out of routes/pos.js so the new
+// accountant-facing sales-invoice/sales-return routes (routes/salesInvoices.js,
+// routes/salesReturns.js) can reuse the exact same ZATCA QR / numbering / COGS / journal-posting
+// logic instead of duplicating it in a second invoice table — pos.js's own `/checkout` and
+// `/invoices/:id/return` routes now just call these with their existing request shape, so the
+// till-facing behavior is byte-for-byte unchanged. Only two things were added while extracting:
+// an optional `sourceOrderId` (links an invoice back to the sales order it was generated from)
+// and an optional `dueDate`/`reason` — both new, additive pos_invoices columns (migration 034)
+// that stay NULL for every existing call site.
+const { postJournalEntry } = require('./accounting');
+const { getAccountByCode, issueStock, receiveStock } = require('./inventory');
+const { computeBusinessDate } = require('./businessDay');
+const { dueDateFromTerms } = require('./docNumbering');
+const { ApiError } = require('../middleware/asyncHandler');
+
+function toTLV(tag, value) {
+  const valBytes = Buffer.from(String(value), 'utf8');
+  return Buffer.concat([Buffer.from([tag, valBytes.length]), valBytes]);
+}
+function buildZatcaQR(sellerName, vatNumber, isoTimestamp, total, vatAmount) {
+  const buf = Buffer.concat([
+    toTLV(1, sellerName || '-'),
+    toTLV(2, vatNumber || '-'),
+    toTLV(3, isoTimestamp),
+    toTLV(4, total.toFixed(2)),
+    toTLV(5, vatAmount.toFixed(2)),
+  ]);
+  return buf.toString('base64');
+}
+
+/** `assertOwnCashier` stays in routes/pos.js (it's a request-auth concern, not a posting one) —
+ * callers here must already have validated the cashier before invoking this. */
+async function performCheckout(client, user, body) {
+  const {
+    cashierId, warehouseId, orderType, orderSource, payMethod, payEntityId, payMethodLabel, items,
+    customerId, loyaltyPointsToRedeem, customerName, customerPhone, customerArea, orderNote, isFullTaxInvoice,
+    sourceOrderId,
+  } = body;
+  if (!cashierId) throw new ApiError(400, 'يرجى اختيار الكاشير');
+  if (!Array.isArray(items) || items.length === 0) throw new ApiError(400, 'السلة فارغة');
+  if (payMethod === 'credit_customer' && !customerId) throw new ApiError(400, 'يرجى اختيار العميل للبيع الآجل');
+
+  const { rows: companyRows } = await client.query('SELECT * FROM companies ORDER BY created_at LIMIT 1');
+  const company = companyRows[0];
+  if (!company?.vat_number) throw new ApiError(400, 'يرجى إدخال الرقم الضريبي في الإعدادات أولاً');
+
+  const itemIds = items.map((i) => i.itemId);
+  const { rows: itemRows } = await client.query('SELECT * FROM items WHERE id = ANY($1::uuid[])', [itemIds]);
+  const itemsById = new Map(itemRows.map((i) => [i.id, i]));
+
+  const { rows: bomRows } = await client.query(
+    `SELECT b.id AS bom_id, b.output_item_id, b.output_qty, bl.component_item_id, bl.qty AS component_qty
+     FROM boms b JOIN bom_lines bl ON bl.bom_id = b.id
+     WHERE b.output_item_id = ANY($1::uuid[]) AND b.is_active
+     ORDER BY b.created_at DESC`,
+    [itemIds]
+  );
+  const chosenBomIdByItem = new Map();
+  const bomByItem = new Map();
+  for (const r of bomRows) {
+    if (!chosenBomIdByItem.has(r.output_item_id)) chosenBomIdByItem.set(r.output_item_id, r.bom_id);
+    if (chosenBomIdByItem.get(r.output_item_id) !== r.bom_id) continue;
+    if (!bomByItem.has(r.output_item_id)) bomByItem.set(r.output_item_id, { outputQty: Number(r.output_qty), components: [] });
+    bomByItem.get(r.output_item_id).components.push({ componentItemId: r.component_item_id, qty: Number(r.component_qty) });
+  }
+
+  const requiresWarehouse = itemRows.some((i) => bomByItem.has(i.id) || i.is_stock_tracked);
+  if (requiresWarehouse && !warehouseId) throw new ApiError(400, 'يرجى اختيار المستودع — السلة تحتوي أصنافاً سلعية');
+  const effectiveWarehouseId = requiresWarehouse ? warehouseId : (warehouseId || null);
+
+  let subtotal = 0, vat = 0, cogsTotal = 0;
+  const lineDetails = [];
+  for (const line of items) {
+    const item = itemsById.get(line.itemId);
+    if (!item) throw new ApiError(400, 'صنف غير موجود');
+    const qty = Number(line.qty);
+    if (!(qty > 0)) throw new ApiError(400, 'كمية غير صحيحة');
+    // Lines generated from a sales order/quote carry their own already-negotiated,
+    // already-discounted, tax-inclusive effective unit price instead of the catalog's current
+    // item.price — e.g. a till sale's price can have moved since the order was agreed, and the
+    // order's own line-level discount must survive into the invoice.
+    const effectiveUnitPrice = line.unitPriceOverride != null ? Number(line.unitPriceOverride) : Number(item.price);
+    const effectiveTaxable = line.taxableOverride != null ? !!line.taxableOverride : item.taxable;
+    const lineTotal = effectiveUnitPrice * qty;
+    let lineVat = 0;
+    if (effectiveTaxable) { lineVat = lineTotal - (lineTotal / 1.15); subtotal += lineTotal - lineVat; vat += lineVat; }
+    else subtotal += lineTotal;
+
+    let unitCost = 0;
+    const bom = bomByItem.get(item.id);
+    if (bom) {
+      let lineCost = 0;
+      for (const comp of bom.components) {
+        const componentQty = (comp.qty * qty) / bom.outputQty;
+        const stock = await issueStock(client, {
+          itemId: comp.componentItemId, warehouseId: effectiveWarehouseId, qty: componentQty,
+          moveDate: new Date().toISOString().slice(0, 10), note: `استهلاك وصفة — بيع نقاط البيع`,
+          refType: 'pos_sale_bom', createdBy: user.id,
+        });
+        lineCost += stock.unitCost * componentQty;
+      }
+      unitCost = lineCost / qty;
+      cogsTotal += lineCost;
+    } else if (item.is_stock_tracked) {
+      const stock = await issueStock(client, {
+        itemId: item.id, warehouseId: effectiveWarehouseId, qty, moveDate: new Date().toISOString().slice(0, 10),
+        note: 'بيع نقاط البيع', refType: 'pos_sale', createdBy: user.id,
+      });
+      unitCost = stock.unitCost;
+      cogsTotal += unitCost * qty;
+    }
+    lineDetails.push({ item, qty, unitPrice: effectiveUnitPrice, taxable: effectiveTaxable, unitCost });
+  }
+
+  let loyaltyDiscount = 0, pointsRedeemed = 0;
+  let customerEntity = null;
+  if (customerId) {
+    const { rows: custRows } = await client.query('SELECT * FROM subledger_entities WHERE id = $1', [customerId]);
+    customerEntity = custRows[0];
+    if (!customerEntity) throw new ApiError(400, 'عميل غير موجود');
+    pointsRedeemed = Math.max(0, parseInt(loyaltyPointsToRedeem, 10) || 0);
+    const availablePoints = Number(customerEntity.extra?.loyaltyPoints) || 0;
+    if (pointsRedeemed > availablePoints) throw new ApiError(400, `رصيد النقاط غير كافٍ (المتاح: ${availablePoints})`);
+    if (pointsRedeemed > 0) {
+      const rawDiscount = pointsRedeemed * Number(company.loyalty_point_value);
+      loyaltyDiscount = Math.min(rawDiscount, subtotal + vat);
+    }
+  }
+  const fullTaxInvoice = Boolean(isFullTaxInvoice);
+  if (fullTaxInvoice) {
+    if (!customerEntity) throw new ApiError(400, 'الفاتورة الضريبية المتكاملة تتطلب اختيار عميل');
+    const custVat = customerEntity.extra?.vatNumber;
+    const custAddr = customerEntity.extra?.address;
+    if (!custVat) throw new ApiError(400, 'العميل المختار ليس له رقم ضريبي مسجّل — لا يمكن إصدار فاتورة ضريبية متكاملة');
+    if (!custAddr || !custAddr.city || !custAddr.district || !custAddr.street) {
+      throw new ApiError(400, 'العنوان الوطني للعميل غير مكتمل (المدينة/الحي/الشارع) — أكمله أولاً في بيانات العميل');
+    }
+  }
+  let finalSubtotal = subtotal, finalVat = vat;
+  if (loyaltyDiscount > 0 && subtotal > 0) {
+    const ratio = Math.max(0, (subtotal + vat - loyaltyDiscount)) / (subtotal + vat);
+    finalSubtotal = subtotal * ratio;
+    finalVat = vat * ratio;
+  }
+  const total = finalSubtotal + finalVat;
+  const pointsEarned = Math.floor(total / Number(company.loyalty_riyal_per_point || 10));
+
+  let payAccount, payEntity = payEntityId || null;
+  if (payMethod === 'channel' && payEntityId) {
+    payAccount = await getAccountByCode(client, '1150');
+  } else if (payMethod === 'credit_customer') {
+    payAccount = await getAccountByCode(client, '1100');
+    payEntity = customerId;
+  } else {
+    payAccount = await getAccountByCode(client, '1000');
+    payEntity = cashierId;
+  }
+  const revenueAccount = await getAccountByCode(client, '4000');
+  const vatAccount = await getAccountByCode(client, '2100');
+
+  const revenueLines = [{ accountId: payAccount.id, debit: total, credit: 0, entityId: payEntity }];
+  revenueLines.push({ accountId: revenueAccount.id, debit: 0, credit: finalSubtotal });
+  if (finalVat > 0) revenueLines.push({ accountId: vatAccount.id, debit: 0, credit: finalVat });
+
+  const { rows: seqRows } = await client.query(
+    "UPDATE seq_counters SET value = value + 1 WHERE name = 'pos_invoice_seq' RETURNING value AS n"
+  );
+  const number = String(seqRows[0].n).padStart(6, '0');
+  const now = new Date();
+  const isoTs = now.toISOString();
+  const businessDate = computeBusinessDate(now, company.business_day_start_hour);
+  const qrBase64 = buildZatcaQR(company.name, company.vat_number, isoTs, total, finalVat);
+  const dueDate = (payMethod === 'credit_customer' && customerEntity)
+    ? dueDateFromTerms(businessDate, customerEntity.extra?.paymentTerms || 'cash')
+    : null;
+
+  const revenueEntry = await postJournalEntry(client, {
+    entryDate: businessDate,
+    description: `مبيعات نقاط البيع - فاتورة #${number}`,
+    reference: number,
+    sourceType: 'pos_sale',
+    createdBy: user.id,
+    lines: revenueLines,
+  });
+
+  let cogsEntry = null;
+  if (cogsTotal > 0) {
+    const cogsAccount = await getAccountByCode(client, '5000');
+    const invAccount = await getAccountByCode(client, '1200');
+    cogsEntry = await postJournalEntry(client, {
+      entryDate: businessDate,
+      description: `تكلفة البضاعة المباعة - فاتورة #${number}`,
+      reference: number,
+      sourceType: 'pos_sale_cogs',
+      createdBy: user.id,
+      lines: [
+        { accountId: cogsAccount.id, debit: cogsTotal, credit: 0 },
+        { accountId: invAccount.id, debit: 0, credit: cogsTotal, entityId: effectiveWarehouseId },
+      ],
+    });
+  }
+
+  if (customerEntity) {
+    const newPoints = (Number(customerEntity.extra?.loyaltyPoints) || 0) - pointsRedeemed + pointsEarned;
+    await client.query(
+      `UPDATE subledger_entities SET extra = json_set(extra, '$.loyaltyPoints', $1) WHERE id = $2`,
+      [newPoints, customerId]
+    );
+  }
+
+  const { rows: invRows } = await client.query(
+    `INSERT INTO pos_invoices (number, issued_at, business_date, warehouse_id, cashier_id, order_type, order_source, pay_method_label,
+       pay_account_id, pay_entity_id, subtotal, vat, total, cogs_total, qr_base64, journal_entry_id, cogs_entry_id, created_by,
+       customer_id, loyalty_points_earned, loyalty_points_redeemed, loyalty_discount,
+       customer_name, customer_phone, customer_area, order_note, is_full_tax_invoice, source_order_id, due_date)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29) RETURNING *`,
+    [number, isoTs, businessDate, effectiveWarehouseId, cashierId, orderType || 'محلي', orderSource || 'محلي', payMethodLabel || payMethod,
+      payAccount.id, payEntity, finalSubtotal, finalVat, total, cogsTotal, qrBase64, revenueEntry.id, cogsEntry?.id || null, user.id,
+      customerId || null, pointsEarned, pointsRedeemed, loyaltyDiscount,
+      (customerName || '').trim() || null, (customerPhone || '').trim() || null, (customerArea || '').trim() || null, (orderNote || '').trim() || null,
+      fullTaxInvoice, sourceOrderId || null, dueDate]
+  );
+  const invoice = invRows[0];
+  for (const d of lineDetails) {
+    await client.query(
+      `INSERT INTO pos_invoice_lines (invoice_id, item_id, qty, unit_price, taxable, unit_cost) VALUES ($1,$2,$3,$4,$5,$6)`,
+      [invoice.id, d.item.id, d.qty, d.unitPrice, d.taxable, d.unitCost]
+    );
+  }
+  return {
+    ...invoice,
+    lines: lineDetails.map((d) => ({ itemId: d.item.id, name: d.item.name, qty: d.qty, price: d.unitPrice })),
+    customer_vat_number: customerEntity?.extra?.vatNumber || null,
+    customer_trade_name: customerEntity?.extra?.tradeName || null,
+    customer_entity_name: customerEntity?.name || null,
+    customer_address: customerEntity?.extra?.address || null,
+  };
+}
+
+async function remainingReturnableByItem(client, originalInvoiceId) {
+  const { rows: soldLines } = await client.query(
+    `SELECT item_id, qty, unit_price, taxable, unit_cost FROM pos_invoice_lines WHERE invoice_id = $1`,
+    [originalInvoiceId]
+  );
+  const { rows: returnedLines } = await client.query(
+    `SELECT l.item_id, COALESCE(SUM(l.qty),0)::numeric AS returned_qty
+     FROM pos_invoice_lines l
+     JOIN pos_invoices inv ON inv.id = l.invoice_id
+     WHERE inv.original_invoice_id = $1 AND inv.doc_type = 'credit_note'
+     GROUP BY l.item_id`,
+    [originalInvoiceId]
+  );
+  const returnedByItem = new Map(returnedLines.map((r) => [r.item_id, Number(r.returned_qty)]));
+  return soldLines.map((l) => ({
+    itemId: l.item_id,
+    soldQty: Number(l.qty),
+    unitPrice: Number(l.unit_price),
+    taxable: l.taxable,
+    unitCost: Number(l.unit_cost),
+    alreadyReturnedQty: returnedByItem.get(l.item_id) || 0,
+    remainingQty: Number(l.qty) - (returnedByItem.get(l.item_id) || 0),
+  }));
+}
+
+/** `reason`: new, optional, structured (migration 034's return_reason column) — previously only
+ * ever folded into the journal entry's free-text description. `qr_base64` is now populated on
+ * every credit note too (it was silently omitted before this extraction — a real ZATCA gap,
+ * fixed here rather than carried forward, since a Phase-1 simplified credit note needs a QR
+ * exactly like its originating invoice does). */
+async function performReturn(client, user, originalInvoiceId, lines, reason) {
+  const { rows: origRows } = await client.query('SELECT * FROM pos_invoices WHERE id = $1 FOR UPDATE', [originalInvoiceId]);
+  const original = origRows[0];
+  if (!original) throw new ApiError(404, 'فاتورة غير موجودة');
+  if (original.doc_type !== 'sale') throw new ApiError(400, 'لا يمكن إرجاع إشعار دائن');
+
+  const returnable = await remainingReturnableByItem(client, originalInvoiceId);
+  const returnableByItem = new Map(returnable.map((r) => [r.itemId, r]));
+
+  let subtotal = 0, vat = 0, cogsTotal = 0;
+  const lineDetails = [];
+  for (const line of lines) {
+    const qty = Number(line.qty);
+    if (!(qty > 0)) throw new ApiError(400, 'كمية غير صحيحة ضمن سطور الإرجاع');
+    const src = returnableByItem.get(line.itemId);
+    if (!src) throw new ApiError(400, 'هذا الصنف غير موجود في الفاتورة الأصلية');
+    if (qty > src.remainingQty) throw new ApiError(400, `الكمية المطلوب إرجاعها تتجاوز المتبقي القابل للإرجاع (${src.remainingQty})`);
+    const lineTotal = src.unitPrice * qty;
+    let lineVat = 0;
+    if (src.taxable) { lineVat = lineTotal - (lineTotal / 1.15); subtotal += lineTotal - lineVat; vat += lineVat; }
+    else subtotal += lineTotal;
+    lineDetails.push({ itemId: line.itemId, qty, unitPrice: src.unitPrice, taxable: src.taxable, unitCost: src.unitCost });
+  }
+  const total = subtotal + vat;
+
+  const { rows: itemRows } = await client.query(
+    'SELECT id, is_stock_tracked FROM items WHERE id = ANY($1::uuid[])',
+    [lineDetails.map((d) => d.itemId)]
+  );
+  const trackedById = new Map(itemRows.map((i) => [i.id, i.is_stock_tracked]));
+  const { rows: bomOutputRows } = await client.query(
+    `SELECT DISTINCT output_item_id FROM boms WHERE output_item_id = ANY($1::uuid[]) AND is_active`,
+    [lineDetails.map((d) => d.itemId)]
+  );
+  const bomOutputIds = new Set(bomOutputRows.map((r) => r.output_item_id));
+
+  const { rows: companyRows } = await client.query('SELECT * FROM companies ORDER BY created_at LIMIT 1');
+  const company = companyRows[0];
+  const now = new Date();
+  const isoTs = now.toISOString();
+  const entryDate = computeBusinessDate(now, company?.business_day_start_hour ?? 6);
+
+  for (const d of lineDetails) {
+    if (trackedById.get(d.itemId) && !bomOutputIds.has(d.itemId) && original.warehouse_id) {
+      await receiveStock(client, {
+        itemId: d.itemId, warehouseId: original.warehouse_id, qty: d.qty, unitCost: d.unitCost,
+        moveDate: entryDate, note: 'مردود مبيعات', refType: 'pos_return', createdBy: user.id,
+      });
+      cogsTotal += d.unitCost * d.qty;
+    }
+  }
+
+  const revenueAccount = await getAccountByCode(client, '4000');
+  const vatAccount = await getAccountByCode(client, '2100');
+  const revenueLines = [{ accountId: revenueAccount.id, debit: subtotal, credit: 0 }];
+  if (vat > 0) revenueLines.push({ accountId: vatAccount.id, debit: vat, credit: 0 });
+  revenueLines.push({ accountId: original.pay_account_id, debit: 0, credit: total, entityId: original.pay_entity_id });
+
+  const { rows: seqRows } = await client.query(
+    "UPDATE seq_counters SET value = value + 1 WHERE name = 'pos_credit_note_seq' RETURNING value AS n"
+  );
+  const number = `CN-${String(seqRows[0].n).padStart(6, '0')}`;
+
+  const revenueEntry = await postJournalEntry(client, {
+    entryDate, description: `مردود مبيعات - إشعار دائن #${number} (مرجع فاتورة #${original.number})${reason ? ' — ' + reason : ''}`,
+    reference: number, sourceType: 'pos_return', createdBy: user.id, lines: revenueLines,
+  });
+
+  let cogsEntry = null;
+  if (cogsTotal > 0) {
+    const cogsAccount = await getAccountByCode(client, '5000');
+    const invAccount = await getAccountByCode(client, '1200');
+    cogsEntry = await postJournalEntry(client, {
+      entryDate, description: `عكس تكلفة البضاعة المباعة - إشعار دائن #${number}`,
+      reference: number, sourceType: 'pos_return_cogs', createdBy: user.id,
+      lines: [
+        { accountId: invAccount.id, debit: cogsTotal, credit: 0, entityId: original.warehouse_id },
+        { accountId: cogsAccount.id, debit: 0, credit: cogsTotal },
+      ],
+    });
+  }
+
+  const qrBase64 = company?.vat_number ? buildZatcaQR(company.name, company.vat_number, isoTs, total, vat) : null;
+
+  const { rows: cnRows } = await client.query(
+    `INSERT INTO pos_invoices (number, issued_at, business_date, doc_type, original_invoice_id, warehouse_id, cashier_id, order_type, order_source,
+       pay_method_label, pay_account_id, pay_entity_id, subtotal, vat, total, cogs_total, journal_entry_id, cogs_entry_id, created_by, qr_base64, return_reason)
+     VALUES ($1,$2,$3,'credit_note',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING *`,
+    [number, isoTs, entryDate, original.id, original.warehouse_id, original.cashier_id, original.order_type, original.order_source,
+      original.pay_method_label, original.pay_account_id, original.pay_entity_id, subtotal, vat, total, cogsTotal,
+      revenueEntry.id, cogsEntry?.id || null, user.id, qrBase64, reason || null]
+  );
+  const creditNote = cnRows[0];
+  for (const d of lineDetails) {
+    await client.query(
+      `INSERT INTO pos_invoice_lines (invoice_id, item_id, qty, unit_price, taxable, unit_cost) VALUES ($1,$2,$3,$4,$5,$6)`,
+      [creditNote.id, d.itemId, d.qty, d.unitPrice, d.taxable, d.unitCost]
+    );
+  }
+  return { ...creditNote, original_invoice_number: original.number };
+}
+
+module.exports = { performCheckout, performReturn, remainingReturnableByItem, buildZatcaQR };

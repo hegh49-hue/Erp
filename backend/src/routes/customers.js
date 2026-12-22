@@ -1,9 +1,12 @@
 const express = require('express');
-const { pool } = require('../db/pool');
+const { pool, withTransaction } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
-const { accountBalance } = require('../services/accounting');
+const { accountBalance, postJournalEntry } = require('../services/accounting');
+const { requireRole } = require('../middleware/auth');
+const { round2 } = require('../services/money');
 
 const router = express.Router();
+const staff = requireRole('admin', 'accountant');
 
 async function getCustomerControlAccount(client) {
   const { rows } = await client.query("SELECT * FROM accounts WHERE code = '1100'");
@@ -87,6 +90,74 @@ router.put('/:id', asyncHandler(async (req, res) => {
     [name || existing[0].name, extra, id]
   );
   res.json(rows[0]);
+}));
+
+// ---------- سند قبض من العميل (مع تخصيص اختياري على فواتير محددة) ----------
+// Mirrors suppliers.js's POST /:id/payments exactly, debit/credit sides reversed (we're
+// receiving money, not paying it out) and pointed at pos_invoices/customer_receipt_allocations
+// instead of purchase_invoices/supplier_payment_allocations — no invoice-level receipt
+// allocation existed anywhere before this (migration 034).
+router.post('/:id/receipts', staff, asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { amount, receiptAccountCode, entryDate, description, allocations } = req.body;
+  const amt = Number(amount);
+  if (!amt || amt <= 0) throw new ApiError(400, 'مبلغ السند مطلوب ويجب أن يكون أكبر من صفر');
+  // '1010' (البنك) only for now — same reasoning as suppliers.js's payments: '1000' (النقدية)
+  // needs a specific cashbox entityId this generic action has no natural value for.
+  if (receiptAccountCode !== '1010') throw new ApiError(400, 'قبض العملاء متاح حالياً عبر حساب البنك (1010) فقط');
+  if (!entryDate) throw new ApiError(400, 'تاريخ السند مطلوب');
+  if (Array.isArray(allocations) && allocations.length > 0) {
+    const allocTotal = allocations.reduce((s, a) => s + (Number(a.amount) || 0), 0);
+    if (Math.abs(allocTotal - amt) > 0.01) throw new ApiError(400, 'مجموع التخصيص على الفواتير يجب أن يساوي مبلغ السند بالضبط');
+  }
+
+  const result = await withTransaction(async (client) => {
+    const arAccount = await getCustomerControlAccount(client);
+    const { rows: custRows } = await client.query('SELECT * FROM subledger_entities WHERE id = $1 AND control_account_id = $2', [id, arAccount.id]);
+    if (!custRows[0]) throw new ApiError(404, 'العميل غير موجود');
+    const { rows: payAccountRows } = await client.query('SELECT * FROM accounts WHERE code = $1', [receiptAccountCode]);
+    const payAccount = payAccountRows[0];
+    const entry = await postJournalEntry(client, {
+      entryDate,
+      description: description || `سند قبض من العميل ${custRows[0].name}`,
+      sourceType: 'customer_receipt',
+      sourceId: id,
+      createdBy: req.user.id,
+      lines: [
+        { accountId: payAccount.id, debit: amt, credit: 0 },
+        { accountId: arAccount.id, debit: 0, credit: amt, entityId: id },
+      ],
+    });
+    if (Array.isArray(allocations)) {
+      for (const a of allocations) {
+        if (!a.invoiceId || !(Number(a.amount) > 0)) continue;
+        const { rows: invRows } = await client.query(`SELECT id FROM pos_invoices WHERE id = $1 AND customer_id = $2 AND doc_type = 'sale'`, [a.invoiceId, id]);
+        if (!invRows[0]) throw new ApiError(400, 'إحدى الفواتير المخصَّصة لا تخص هذا العميل');
+        await client.query('INSERT INTO customer_receipt_allocations (journal_entry_id, invoice_id, allocated_amount) VALUES ($1,$2,$3)', [entry.id, a.invoiceId, a.amount]);
+      }
+    }
+    return entry;
+  });
+  res.status(201).json(result);
+}));
+
+// Every posted sale invoice for this customer, minus any posted credit notes against it, minus
+// amounts already allocated from a receipt — mirrors suppliers.js's GET /:id/open-invoices.
+router.get('/:id/open-invoices', staff, asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { rows } = await pool.query(
+    `SELECT inv.id, inv.number, inv.business_date AS "invoiceDate", inv.total,
+       COALESCE((SELECT SUM(cn.total) FROM pos_invoices cn WHERE cn.original_invoice_id = inv.id AND cn.doc_type = 'credit_note'), 0) AS returned_total,
+       COALESCE((SELECT SUM(a.allocated_amount) FROM customer_receipt_allocations a WHERE a.invoice_id = inv.id), 0) AS allocated_total
+     FROM pos_invoices inv
+     WHERE inv.customer_id = $1 AND inv.doc_type = 'sale'
+     ORDER BY inv.business_date`,
+    [id]
+  );
+  const openInvoices = rows
+    .map((r) => ({ id: r.id, number: r.number, invoiceDate: r.invoiceDate, total: Number(r.total), remaining: round2(Number(r.total) - Number(r.returned_total) - Number(r.allocated_total)) }))
+    .filter((r) => r.remaining > 0.01);
+  res.json(openInvoices);
 }));
 
 module.exports = router;

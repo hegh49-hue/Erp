@@ -57,6 +57,15 @@ const SETTINGS_TREE = [
     ],
   },
   {
+    id: 'customers-ops', label: 'العملاء', children: [
+      { id: 'cust-quotes', label: 'عروض أسعار العملاء', roles: ['admin', 'accountant'], render: renderSalesQuotesPanel },
+      { id: 'cust-orders', label: 'أوامر البيع', roles: ['admin', 'accountant'], render: renderSalesOrdersPanel },
+      { id: 'cust-invoices', label: 'فواتير المبيعات', roles: ['admin', 'accountant'], render: renderSalesInvoicesPanel },
+      { id: 'cust-returns', label: 'مردودات المبيعات', roles: ['admin', 'accountant'], render: renderSalesReturnsPanel },
+      { id: 'cust-receipts-vouchers', label: 'سندات قبض العملاء', roles: ['admin', 'accountant'], render: renderCustomerReceiptsPanel },
+    ],
+  },
+  {
     id: 'employees', label: 'الموظفون', children: [
       { id: 'employees-list', label: 'قائمة الموظفين وبطاقة موظف', roles: ['admin', 'accountant'], render: renderEmployeesPanel },
     ],
