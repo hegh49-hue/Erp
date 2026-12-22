@@ -146,9 +146,11 @@ async function openWoDetail(id) {
     <table><thead><tr><th>العامل</th><th>الوصف</th><th>الساعات</th><th>المبلغ</th></tr></thead><tbody>
       ${wo.labor.map((l) => `<tr><td>${escapeHtml(l.employee_name)}</td><td>${pcDash(l.label)}</td><td>${Number(l.hours)}</td><td>${money(l.amount)}</td></tr>`).join('') || '<tr><td colspan="4" style="text-align:center; color:var(--muted);">لا شيء بعد</td></tr>'}
     </tbody></table>
+    <div id="woDepositsWrap"></div>
     <div id="woDetailMsg" class="msg" style="display:none; margin-top:8px;"></div>
     <button class="btn" id="woCloseDetailBtn" style="margin-top:10px;">إغلاق</button>`;
   document.getElementById('woCloseDetailBtn').onclick = () => { card.style.display = 'none'; card.innerHTML = ''; };
+  if (wo.customer_entity_id) renderDepositsForRef(document.getElementById('woDepositsWrap'), 'work_order', id, wo.customer_entity_id);
   const msg = () => document.getElementById('woDetailMsg');
   if (document.getElementById('woApproveBtn')) document.getElementById('woApproveBtn').onclick = async () => {
     try { await Api.post(`/work-orders/${id}/approve`); pcMsg(msg(), true, 'تم الاعتماد'); await loadWoList(); setTimeout(() => openWoDetail(id), 600); } catch (err) { pcMsg(msg(), false, err.message); }

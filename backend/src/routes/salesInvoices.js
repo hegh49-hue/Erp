@@ -12,6 +12,7 @@ const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { requireRole } = require('../middleware/auth');
 const { getAccountByCode } = require('../services/inventory');
 const { performCheckout } = require('../services/posCheckout');
+const { settleAdvanceDeposit } = require('../services/deposits');
 
 const router = express.Router();
 const staff = requireRole('admin', 'accountant');
@@ -99,6 +100,22 @@ router.post('/from-order/:orderId', staff, asyncHandler(async (req, res) => {
       customerId: order.customer_entity_id, isFullTaxInvoice, loyaltyPointsToRedeem, items: linesToInvoice, sourceOrderId: orderId,
     });
 
+    // If an advance deposit was taken against this sales order (common-foundations Phase 4 —
+    // services/deposits.js), net it against the invoice just created: performCheckout always
+    // debits the customer's AR (1100) for the FULL invoice amount when payMethod is
+    // 'credit_customer', so settling here (crediting that same AR) both releases the deposit
+    // liability and reverses the VAT already recognised at collection time, leaving only the
+    // true remaining amount owed — see settleAdvanceDeposit's own comment for the full formula.
+    // Only applies to credit-customer invoices: a cash/bank invoice never touched 1100, so there
+    // is nothing here to net it against (the till/accountant is expected to collect only the
+    // remaining amount directly in that case).
+    let depositSettlement = null;
+    if ((payMethod || 'credit_customer') === 'credit_customer') {
+      depositSettlement = await settleAdvanceDeposit(client, {
+        refType: 'sales_order', refId: orderId, invoiceId: invoice.id, invoiceTotal: invoice.total, createdBy: req.user.id,
+      });
+    }
+
     for (const t of touchedLineIds) {
       await client.query('UPDATE sales_order_lines SET invoiced_qty = invoiced_qty + $1 WHERE id = $2', [t.qty, t.id]);
     }
@@ -106,7 +123,7 @@ router.post('/from-order/:orderId', staff, asyncHandler(async (req, res) => {
     const fullyInvoiced = olRows.every((r) => Number(r.invoiced_qty) >= Number(r.qty) - 0.0001);
     await client.query(`UPDATE sales_orders SET status = $1, updated_at = now() WHERE id = $2`, [fullyInvoiced ? 'invoiced' : 'partially_invoiced', orderId]);
 
-    return invoice;
+    return { ...invoice, depositSettled: depositSettlement?.settledTotal || 0 };
   });
   res.status(201).json(result);
 }));

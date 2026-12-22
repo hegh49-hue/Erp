@@ -1,0 +1,414 @@
+// Common foundations, Phase 4 (final phase): a generic deposit engine any document (sales
+// order, work order, ...) can call, generalizing services/reservations.js's existing deposit
+// mechanism rather than inventing a new one — confirmed by re-reading that file fresh: it
+// already implements advance deposits as a liability (2200) with VAT recognized at collection
+// (2100), settled/prorated at delivery, a 3-way cancellation policy, and refundable
+// security/borrow deposits (2300) with damage/loss proration crediting other income (4900).
+//
+// What is a true "extraction" here versus genuinely new: the two formulas below
+// (splitVatInclusive, cancellationRefundRatio) are lifted verbatim from reservations.js's own
+// recordDeposit/cancelReservation — reservations.js now imports and calls them instead of
+// repeating the arithmetic inline, so reservation behaviour is byte-identical (proven by
+// scripts/test-reservations.js re-running every existing reservation flow unchanged).
+// reservations.js's own deliverReservation/loanItemsAtDelivery/returnLoanedItems are NOT
+// touched or routed through this file: their table writes (reservation_payments,
+// reservation_deliveries, reservation_loaned_items, ...) and, for delivery, BOM-aware stock
+// issuance are reservation-specific and already working, so generalizing them would be a
+// rewrite of working code for no behavioural gain. Everything below this point (the deposits/
+// deposit_payments/deposit_settlements/deposit_cancellations/deposit_assets/deposit_refunds
+// tables from migration 038) is new, polymorphic (ref_type/ref_id, the same convention
+// work_orders introduced in migration 037) infrastructure that sales_orders/work_orders use
+// directly, applying the SAME two formulas and the SAME accounting pattern.
+const { ApiError } = require('../middleware/asyncHandler');
+const { postJournalEntry } = require('./accounting');
+const { getAccountByCode } = require('./inventory');
+const { computeBusinessDate } = require('./businessDay');
+const { round2 } = require('./money');
+
+// ---------- pure formulas, extracted from reservations.js ----------
+
+/** ZATCA: a collected amount is tax-inclusive; VAT is always 15% of the tax-exclusive (net)
+ * amount, so net = amount / 1.15 and vat = amount - net. Identical to reservations.js's
+ * recordDeposit inline math. */
+function splitVatInclusive(amount) {
+  const vatAmount = round2(amount - (amount / 1.15));
+  const netAmount = round2(amount - vatAmount);
+  return { netAmount, vatAmount };
+}
+
+/** The three admin-configurable cancellation policies, identical to reservations.js's
+ * cancelReservation: full_refund (ratio 1), forfeit (ratio 0), partial_refund
+ * (1 - forfeit%/100). */
+function cancellationRefundRatio(policy, forfeitPercent) {
+  if (policy === 'full_refund') return 1;
+  if (policy === 'forfeit') return 0;
+  if (policy === 'partial_refund') return 1 - (Number(forfeitPercent) / 100);
+  throw new ApiError(400, 'سياسة إلغاء غير صالحة');
+}
+
+// ---------- ZATCA Phase-1 QR + invoice numbering — same small, deliberately-duplicated helpers
+// reservations.js keeps its own copy of (from routes/pos.js); duplicating four lines here is
+// simpler than threading new exports through either module just for this. ----------
+function toTLV(tag, value) {
+  const valBytes = Buffer.from(String(value), 'utf8');
+  return Buffer.concat([Buffer.from([tag, valBytes.length]), valBytes]);
+}
+function buildZatcaQR(sellerName, vatNumber, isoTimestamp, total, vatAmount) {
+  const buf = Buffer.concat([
+    toTLV(1, sellerName || '-'),
+    toTLV(2, vatNumber || '-'),
+    toTLV(3, isoTimestamp),
+    toTLV(4, total.toFixed(2)),
+    toTLV(5, vatAmount.toFixed(2)),
+  ]);
+  return buf.toString('base64');
+}
+async function nextInvoiceNumber(client) {
+  const { rows } = await client.query("UPDATE seq_counters SET value = value + 1 WHERE name = 'pos_invoice_seq' RETURNING value AS n");
+  return String(rows[0].n).padStart(6, '0');
+}
+
+async function getOpenAdvanceDeposit(client, refType, refId) {
+  const { rows } = await client.query(
+    `SELECT * FROM deposits WHERE ref_type = $1 AND ref_id = $2 AND kind = 'advance' AND status = 'open'`,
+    [refType, refId]
+  );
+  return rows[0] || null;
+}
+
+async function sumDepositPayments(client, depositId) {
+  const { rows } = await client.query(
+    `SELECT COALESCE(SUM(net_amount),0) AS net, COALESCE(SUM(vat_amount),0) AS vat, COALESCE(SUM(amount),0) AS total FROM deposit_payments WHERE deposit_id = $1`,
+    [depositId]
+  );
+  return { net: Number(rows[0].net), vat: Number(rows[0].vat), total: Number(rows[0].total) };
+}
+
+async function sumDepositSettlements(client, depositId) {
+  const { rows } = await client.query(
+    `SELECT COALESCE(SUM(settled_net),0) AS net, COALESCE(SUM(settled_vat),0) AS vat, COALESCE(SUM(settled_total),0) AS total FROM deposit_settlements WHERE deposit_id = $1`,
+    [depositId]
+  );
+  return { net: Number(rows[0].net), vat: Number(rows[0].vat), total: Number(rows[0].total) };
+}
+
+/** Outstanding (collected-but-not-yet-settled-or-cancelled) balance of an advance deposit. */
+async function remainingAdvanceBalance(client, depositId) {
+  const totals = await sumDepositPayments(client, depositId);
+  const settled = await sumDepositSettlements(client, depositId);
+  return {
+    net: round2(totals.net - settled.net),
+    vat: round2(totals.vat - settled.vat),
+    total: round2(totals.total - settled.total),
+  };
+}
+
+/**
+ * Collect an advance/pre-payment deposit against any document. Same formula and same invoice
+ * mechanics as reservations.js's recordDeposit: Dr cash (gross) / Cr 2200 unearned-deposit
+ * liability (net) / Cr 2100 VAT payable (vat), and its own simplified tax invoice issued
+ * immediately (ZATCA treats VAT as due on receipt, not delivery). The invoice reuses
+ * invoice_kind='reservation_deposit' — see migration 038's header comment for why that's safe
+ * to reuse generically (routes/pos.js's own receipt-printing code already treats the label as
+ * "a deposit invoice", not reservation-specific).
+ */
+async function recordAdvanceDeposit(client, { refType, refId, customerEntityId, amount, payMethodLabel, cashierId, createdBy, company, note }) {
+  if (!(amount > 0)) throw new ApiError(400, 'قيمة الدفعة يجب أن تكون أكبر من صفر');
+  if (!cashierId) throw new ApiError(400, 'يرجى اختيار الصندوق/الكاشير المستلم للدفعة');
+  if (!customerEntityId) throw new ApiError(400, 'يرجى تحديد العميل');
+  if (!refType || !refId) throw new ApiError(400, 'المرجع (نوع المستند ومعرّفه) مطلوب');
+
+  let deposit = await getOpenAdvanceDeposit(client, refType, refId);
+  if (!deposit) {
+    const { rows } = await client.query(
+      `INSERT INTO deposits (kind, ref_type, ref_id, customer_entity_id, note, created_by) VALUES ('advance',$1,$2,$3,$4,$5) RETURNING *`,
+      [refType, refId, customerEntityId, note || null, createdBy]
+    );
+    deposit = rows[0];
+  }
+
+  const { netAmount, vatAmount } = splitVatInclusive(amount);
+  const cashAccount = await getAccountByCode(client, '1000');
+  const liabilityAccount = await getAccountByCode(client, '2200');
+  const vatAccount = await getAccountByCode(client, '2100');
+
+  const now = new Date();
+  const isoTs = now.toISOString();
+  const businessDate = computeBusinessDate(now, company.business_day_start_hour);
+  const qrBase64 = buildZatcaQR(company.name, company.vat_number, isoTs, amount, vatAmount);
+
+  const entry = await postJournalEntry(client, {
+    entryDate: businessDate,
+    description: `دفعة مقدمة - ${refType} ${refId}`,
+    sourceType: 'deposit_advance',
+    sourceId: deposit.id,
+    createdBy,
+    lines: [
+      { accountId: cashAccount.id, debit: amount, credit: 0, entityId: cashierId },
+      { accountId: liabilityAccount.id, debit: 0, credit: netAmount },
+      { accountId: vatAccount.id, debit: 0, credit: vatAmount },
+    ],
+  });
+
+  const number = await nextInvoiceNumber(client);
+  const { rows: invRows } = await client.query(
+    `INSERT INTO pos_invoices (number, issued_at, business_date, cashier_id, pay_method_label, pay_account_id, pay_entity_id,
+       subtotal, vat, total, qr_base64, journal_entry_id, created_by, invoice_kind, customer_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'reservation_deposit',$14) RETURNING *`,
+    [number, isoTs, businessDate, cashierId, payMethodLabel || 'نقدي', cashAccount.id, cashierId,
+      netAmount, vatAmount, amount, qrBase64, entry.id, createdBy, customerEntityId]
+  );
+  const invoice = invRows[0];
+
+  const { rows: payRows } = await client.query(
+    `INSERT INTO deposit_payments (deposit_id, amount, net_amount, vat_amount, pay_method_label, pay_account_id, pay_entity_id, invoice_id, journal_entry_id, created_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+    [deposit.id, amount, netAmount, vatAmount, payMethodLabel || 'نقدي', cashAccount.id, cashierId, invoice.id, entry.id, createdBy]
+  );
+
+  return { deposit, payment: payRows[0], invoice };
+}
+
+/**
+ * Settle an open advance deposit against a just-issued (final, or instalment) invoice. Releases
+ * the liability AND the VAT already recognised at collection time (which performCheckout's
+ * invoice would otherwise double-credit, since it posts a full, independent VAT line on the
+ * invoice's own amount) by crediting the customer's AR account for the same total — exactly as
+ * if the deposit were a customer receipt applied to this invoice — and records that allocation
+ * via the EXISTING customer_receipt_allocations table so the deposit is netted out of the
+ * customer statement / open-invoices view with no new reporting code (see routes/customers.js).
+ * Supports partial settlement (an order invoiced in several instalments): never settles more
+ * than the invoice's own total, and leaves the deposit 'open' with a remaining balance if not
+ * fully consumed yet.
+ */
+async function settleAdvanceDeposit(client, { refType, refId, invoiceId, invoiceTotal, createdBy }) {
+  const deposit = await getOpenAdvanceDeposit(client, refType, refId);
+  if (!deposit) return null;
+  const remaining = await remainingAdvanceBalance(client, deposit.id);
+  if (remaining.total <= 0.004) return null;
+
+  const cap = invoiceTotal != null ? Math.min(remaining.total, Number(invoiceTotal)) : remaining.total;
+  if (cap <= 0.004) return null;
+  const ratio = cap / remaining.total;
+  const settledNet = round2(remaining.net * ratio);
+  const settledVat = round2(cap - settledNet);
+  const settledTotal = round2(settledNet + settledVat);
+
+  const liabilityAccount = await getAccountByCode(client, '2200');
+  const vatAccount = await getAccountByCode(client, '2100');
+  const arAccount = await getAccountByCode(client, '1100');
+
+  const entry = await postJournalEntry(client, {
+    entryDate: new Date().toISOString().slice(0, 10),
+    description: `تسوية دفعة مقدمة مقابل الفاتورة - ${refType} ${refId}`,
+    sourceType: 'deposit_settlement',
+    sourceId: deposit.id,
+    createdBy,
+    lines: [
+      { accountId: liabilityAccount.id, debit: settledNet, credit: 0 },
+      { accountId: vatAccount.id, debit: settledVat, credit: 0 },
+      { accountId: arAccount.id, debit: 0, credit: settledTotal, entityId: deposit.customer_entity_id },
+    ],
+  });
+
+  await client.query(
+    `INSERT INTO deposit_settlements (deposit_id, invoice_id, settled_net, settled_vat, settled_total, journal_entry_id, created_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+    [deposit.id, invoiceId, settledNet, settledVat, settledTotal, entry.id, createdBy]
+  );
+  await client.query(`INSERT INTO customer_receipt_allocations (journal_entry_id, invoice_id, allocated_amount) VALUES ($1,$2,$3)`, [entry.id, invoiceId, settledTotal]);
+
+  const stillRemaining = round2(remaining.total - settledTotal);
+  if (stillRemaining <= 0.01) {
+    await client.query(`UPDATE deposits SET status = 'settled', updated_at = now() WHERE id = $1`, [deposit.id]);
+  } else {
+    await client.query(`UPDATE deposits SET updated_at = now() WHERE id = $1`, [deposit.id]);
+  }
+
+  return { deposit, entry, settledTotal, remainingAfter: stillRemaining };
+}
+
+/**
+ * Cancel the still-open (unsettled) part of an advance deposit — same three policies and same
+ * other-income (4900) treatment of a forfeit as reservations.js's cancelReservation. If the
+ * deposit has already been fully settled into an invoice, there is nothing left here to
+ * cancel: reversing that sale is the existing credit-note/return flow's job
+ * (routes/salesReturns.js), not this function's.
+ */
+async function cancelAdvanceDeposit(client, { refType, refId, policy, forfeitPercent, cashierId, reason, createdBy }) {
+  const deposit = await getOpenAdvanceDeposit(client, refType, refId);
+  if (!deposit) throw new ApiError(404, 'لا توجد دفعة مقدمة مفتوحة لهذا المرجع');
+  const remaining = await remainingAdvanceBalance(client, deposit.id);
+  if (remaining.total <= 0.004) throw new ApiError(400, 'تمت تسوية كامل الدفعة المقدمة بالفعل؛ أي إلغاء لاحق يتم عبر إشعار دائن على الفاتورة');
+
+  const liabilityAccount = await getAccountByCode(client, '2200');
+  const vatAccount = await getAccountByCode(client, '2100');
+  const otherRevenueAccount = await getAccountByCode(client, '4900');
+  const cashAccount = await getAccountByCode(client, '1000');
+
+  const refundRatio = cancellationRefundRatio(policy, forfeitPercent);
+  const refundNet = round2(remaining.net * refundRatio);
+  const refundVat = round2(remaining.vat * refundRatio);
+  const refundTotal = round2(refundNet + refundVat);
+  const forfeitedNet = round2(remaining.net - refundNet);
+
+  const lines = [];
+  if (remaining.net > 0) lines.push({ accountId: liabilityAccount.id, debit: remaining.net, credit: 0 });
+  if (refundVat > 0) lines.push({ accountId: vatAccount.id, debit: refundVat, credit: 0 });
+  if (refundTotal > 0) {
+    if (!cashierId) throw new ApiError(400, 'يرجى اختيار الصندوق/الكاشير لصرف الاسترداد');
+    lines.push({ accountId: cashAccount.id, debit: 0, credit: refundTotal, entityId: cashierId });
+  }
+  if (forfeitedNet > 0) lines.push({ accountId: otherRevenueAccount.id, debit: 0, credit: forfeitedNet });
+
+  let entry = null;
+  if (lines.length > 0 && remaining.net > 0) {
+    entry = await postJournalEntry(client, {
+      entryDate: new Date().toISOString().slice(0, 10),
+      description: `إلغاء دفعة مقدمة - ${refType} ${refId} (${policy})`,
+      sourceType: 'deposit_cancel',
+      sourceId: deposit.id,
+      createdBy,
+      lines,
+    });
+  }
+
+  await client.query(
+    `INSERT INTO deposit_cancellations (deposit_id, policy_applied, deposits_total, refund_amount, forfeited_amount, reason, refund_pay_account_id, refund_pay_entity_id, journal_entry_id, created_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    [deposit.id, policy, remaining.total, refundTotal, forfeitedNet, reason || null, cashAccount.id, cashierId || null, entry?.id || null, createdBy]
+  );
+  await client.query(`UPDATE deposits SET status = 'cancelled', updated_at = now() WHERE id = $1`, [deposit.id]);
+
+  return { refundTotal, forfeitedNet, entry };
+}
+
+/**
+ * Collect a refundable security/asset deposit (equipment, tools, containers, ...) against any
+ * document — never revenue, never VAT, exactly like reservations.js's loanItemsAtDelivery but
+ * generalized to a plain description+qty+value instead of a catalog item (a catalog item is
+ * still optional, for a borrowable stock item).
+ */
+async function recordSecurityDeposit(client, { refType, refId, customerEntityId, assets, cashierId, createdBy, note }) {
+  if (!refType || !refId) throw new ApiError(400, 'المرجع (نوع المستند ومعرّفه) مطلوب');
+  if (!customerEntityId) throw new ApiError(400, 'يرجى تحديد العميل');
+  if (!assets || assets.length === 0) throw new ApiError(400, 'يرجى إدخال الأصناف/الأصول المؤمَّن عليها');
+
+  const totalDeposit = round2(assets.reduce((s, a) => s + (Number(a.unitValue) || 0) * (Number(a.qty) || 1), 0));
+
+  const { rows: depRows } = await client.query(
+    `INSERT INTO deposits (kind, ref_type, ref_id, customer_entity_id, note, created_by) VALUES ('security',$1,$2,$3,$4,$5) RETURNING *`,
+    [refType, refId, customerEntityId, note || null, createdBy]
+  );
+  const deposit = depRows[0];
+
+  for (const a of assets) {
+    if (!a.description) throw new ApiError(400, 'وصف الصنف/الأصل المؤمَّن عليه مطلوب');
+    await client.query(
+      `INSERT INTO deposit_assets (deposit_id, item_id, description, qty, unit_value) VALUES ($1,$2,$3,$4,$5)`,
+      [deposit.id, a.itemId || null, a.description, Number(a.qty) || 1, Number(a.unitValue) || 0]
+    );
+  }
+
+  let entry = null;
+  if (totalDeposit > 0) {
+    if (!cashierId) throw new ApiError(400, 'يرجى اختيار الصندوق/الكاشير لاستلام التأمين');
+    const cashAccount = await getAccountByCode(client, '1000');
+    const liabilityAccount = await getAccountByCode(client, '2300');
+    entry = await postJournalEntry(client, {
+      entryDate: new Date().toISOString().slice(0, 10),
+      description: `تأمين مسترد - ${refType} ${refId}`,
+      sourceType: 'deposit_security',
+      sourceId: deposit.id,
+      createdBy,
+      lines: [
+        { accountId: cashAccount.id, debit: totalDeposit, credit: 0, entityId: cashierId },
+        { accountId: liabilityAccount.id, debit: 0, credit: totalDeposit },
+      ],
+    });
+  }
+
+  return { deposit, totalDeposit, entry };
+}
+
+/** Refund = original deposit minus the damaged/lost prorated share; the retained share becomes
+ * other income (outside VAT scope) — identical formula to reservations.js's
+ * returnLoanedItems. */
+async function returnSecurityDepositAssets(client, { depositId, returns, cashierId, createdBy }) {
+  const { rows: depRows } = await client.query(`SELECT * FROM deposits WHERE id = $1 AND kind = 'security'`, [depositId]);
+  if (!depRows[0]) throw new ApiError(404, 'تأمين غير موجود');
+  const deposit = depRows[0];
+
+  const cashAccount = await getAccountByCode(client, '1000');
+  const liabilityAccount = await getAccountByCode(client, '2300');
+  const otherRevenueAccount = await getAccountByCode(client, '4900');
+
+  let totalOriginal = 0, totalRefund = 0, totalRetained = 0;
+  for (const r of returns) {
+    const { rows } = await client.query('SELECT * FROM deposit_assets WHERE id = $1 AND deposit_id = $2', [r.assetId, depositId]);
+    const line = rows[0];
+    if (!line) throw new ApiError(404, 'سطر أصل غير موجود');
+    const qtyReturned = Math.max(0, Number(r.qtyReturned) || 0);
+    const qtyDamaged = Math.max(0, Number(r.qtyDamaged) || 0);
+    const qtyLost = Math.max(0, Number(r.qtyLost) || 0);
+    if (qtyReturned + qtyDamaged + qtyLost > Number(line.qty) + 1e-9) {
+      throw new ApiError(400, 'الكمية المُعادة/التالفة/المفقودة أكبر من الكمية المؤمَّن عليها');
+    }
+    const lineDeposit = round2(Number(line.unit_value) * Number(line.qty));
+    const perUnit = Number(line.unit_value);
+    const retained = round2((qtyDamaged + qtyLost) * perUnit);
+    const refund = round2(lineDeposit - retained);
+    totalOriginal = round2(totalOriginal + lineDeposit);
+    totalRetained = round2(totalRetained + retained);
+    totalRefund = round2(totalRefund + refund);
+    await client.query(
+      `UPDATE deposit_assets SET qty_returned = $1, qty_damaged = $2, qty_lost = $3, status = 'returned', returned_at = now() WHERE id = $4`,
+      [qtyReturned, qtyDamaged, qtyLost, line.id]
+    );
+  }
+
+  let entry = null;
+  if (totalOriginal > 0) {
+    const lines = [{ accountId: liabilityAccount.id, debit: totalOriginal, credit: 0 }];
+    if (totalRefund > 0) {
+      if (!cashierId) throw new ApiError(400, 'يرجى اختيار الصندوق/الكاشير لصرف تأمين الإرجاع');
+      lines.push({ accountId: cashAccount.id, debit: 0, credit: totalRefund, entityId: cashierId });
+    }
+    if (totalRetained > 0) lines.push({ accountId: otherRevenueAccount.id, debit: 0, credit: totalRetained });
+    entry = await postJournalEntry(client, {
+      entryDate: new Date().toISOString().slice(0, 10),
+      description: `إرجاع تأمين مسترد - ${deposit.ref_type} ${deposit.ref_id}`,
+      sourceType: 'deposit_security_return',
+      sourceId: depositId,
+      createdBy,
+      lines,
+    });
+  }
+
+  const { rows: refundRows } = await client.query(
+    `INSERT INTO deposit_refunds (deposit_id, refund_amount, retained_amount, pay_account_id, pay_entity_id, journal_entry_id, created_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+    [depositId, totalRefund, totalRetained, cashAccount.id, cashierId || null, entry?.id || null, createdBy]
+  );
+
+  const { rows: remainingAssets } = await client.query(`SELECT COUNT(*)::int AS n FROM deposit_assets WHERE deposit_id = $1 AND status != 'returned'`, [depositId]);
+  if (remainingAssets[0].n === 0) {
+    await client.query(`UPDATE deposits SET status = 'refunded', updated_at = now() WHERE id = $1`, [depositId]);
+  }
+
+  return { refund: refundRows[0], totalRefund, totalRetained, entry };
+}
+
+module.exports = {
+  splitVatInclusive,
+  cancellationRefundRatio,
+  getOpenAdvanceDeposit,
+  sumDepositPayments,
+  sumDepositSettlements,
+  remainingAdvanceBalance,
+  recordAdvanceDeposit,
+  settleAdvanceDeposit,
+  cancelAdvanceDeposit,
+  recordSecurityDeposit,
+  returnSecurityDepositAssets,
+};

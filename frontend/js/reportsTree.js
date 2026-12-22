@@ -968,6 +968,50 @@ const REPORTS_TREE = [
     ],
   },
   {
+    id: 'deposits', label: 'تقارير الدفعات والتأمينات', children: [
+      {
+        id: 'dep-unsettled-advances', label: 'الدفعات المقدمة غير المسوّاة', render: () => renderGenericReport('rp-generic', {
+          title: 'الدفعات المقدمة غير المسوّاة', description: 'كل دفعة مقدمة محصّلة ولم تُسوَّ بالكامل مقابل فاتورة نهائية بعد، لأي مستند (حجز، أمر بيع، أمر عمل).',
+          filters: [],
+          load: async () => {
+            const rows = await Api.get('/reports/deposits/unsettled-advances');
+            return { columns: [{ key: 'customer_name', label: 'العميل' }, { key: 'ref_type', label: 'نوع المستند' }, { key: 'collected', label: 'المحصّل', type: 'money' }, { key: 'settled', label: 'المسوّى', type: 'money' }, { key: 'remaining', label: 'المتبقي', type: 'money' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'dep-outstanding-security', label: 'التأمينات المستردة القائمة', render: () => renderGenericReport('rp-generic', {
+          title: 'التأمينات المستردة القائمة', description: 'كل تأمين مسترد لا يزال يحمل أصنافاً/أصولاً لم تُرجَع بعد.',
+          filters: [],
+          load: async () => {
+            const rows = await Api.get('/reports/deposits/outstanding-security');
+            return { columns: [{ key: 'customer_name', label: 'العميل' }, { key: 'ref_type', label: 'نوع المستند' }, { key: 'total_value', label: 'القيمة الإجمالية', type: 'money' }, { key: 'assets_out', label: 'عدد الأصناف الخارجة' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'dep-assets-held', label: 'الأصول الموجودة لدى العملاء', render: () => renderGenericReport('rp-generic', {
+          title: 'الأصول الموجودة لدى العملاء', description: 'تفصيل كل صنف/أصل لا يزال خارج المنشأة لدى عميل مقابل تأمين مسترد.',
+          filters: [],
+          load: async () => {
+            const rows = await Api.get('/reports/deposits/assets-held');
+            return { columns: [{ key: 'customer_name', label: 'العميل' }, { key: 'description', label: 'الصنف/الأصل' }, { key: 'qty', label: 'الكمية' }, { key: 'total_value', label: 'القيمة', type: 'money' }, { key: 'ref_type', label: 'نوع المستند' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'dep-aging', label: 'أعمار الدفعات والتأمينات', render: () => renderGenericReport('rp-generic', {
+          title: 'أعمار الدفعات والتأمينات', description: 'عدد الأيام منذ تحصيل كل دفعة مقدمة أو تأمين مسترد لا يزال مفتوحاً.',
+          filters: [],
+          load: async () => {
+            const rows = await Api.get('/reports/deposits/aging');
+            return { columns: [{ key: 'customer_name', label: 'العميل' }, { key: 'kind', label: 'النوع' }, { key: 'ref_type', label: 'نوع المستند' }, { key: 'days_outstanding', label: 'عدد الأيام' }, { key: 'amount', label: 'المبلغ', type: 'money' }], rows };
+          },
+        }),
+      },
+    ],
+  },
+  {
     id: 'management', label: 'تقارير الإدارة', children: [
       {
         id: 'mgmt-expenses', label: 'المصروفات', render: () => renderGenericReport('rp-generic', {
