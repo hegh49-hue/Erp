@@ -1,12 +1,16 @@
 // أمر البيع — no journal entry (preliminary document; the sales invoice — i.e. the existing
 // pos_invoices/checkout — is what posts). Tracks invoiced_qty per line so a partially-invoiced
 // order's remaining-to-invoice quantity is always known, exactly like purchase_order_lines.
+// reserve_stock, approve, and cancel now create/release real stock_reservations rows (see the
+// approve/cancel handlers below) — reservation consumption on invoicing happens automatically
+// inside services/posCheckout.js's performCheckout, not here.
 const express = require('express');
 const { pool, withTransaction } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { requireRole } = require('../middleware/auth');
 const { nextDocNumber, computeLine } = require('../services/docNumbering');
 const { toStockQtyForLine } = require('../services/units');
+const { createReservation, releaseReservationsBySource } = require('../services/stockReservations');
 const recovery = require('../services/recovery');
 const { getAttachments, mountAttachmentRoutes } = require('../services/salesAttachments');
 
@@ -88,6 +92,7 @@ router.post('/', staff, asyncHandler(async (req, res) => {
   if (!customerEntityId) throw new ApiError(400, 'العميل مطلوب');
   if (!orderDate) throw new ApiError(400, 'تاريخ الأمر مطلوب');
   if (!Array.isArray(lines) || lines.length === 0) throw new ApiError(400, 'يجب إضافة صنف واحد على الأقل');
+  if (reserveStock && !warehouseId) throw new ApiError(400, 'حجز المخزون يتطلب تحديد المستودع');
   const result = await withTransaction(async (client) => {
     const { rows: custRows } = await client.query('SELECT * FROM subledger_entities WHERE id = $1', [customerEntityId]);
     if (!custRows[0]) throw new ApiError(404, 'العميل غير موجود');
@@ -110,8 +115,31 @@ router.post('/:id/approve', approverOnly, asyncHandler(async (req, res) => {
   const result = await withTransaction(async (client) => {
     const { rows } = await client.query(`UPDATE sales_orders SET status = 'approved', approved_by = $1, approved_at = now(), updated_at = now() WHERE id = $2 AND status = 'draft' RETURNING *`, [req.user.id, id]);
     if (!rows[0]) throw new ApiError(409, 'لا يمكن الاعتماد إلا من حالة مسودة');
-    await recovery.logSecurityEvent(client, { eventType: 'sales_order_approved', userId: req.user.id, email: req.user.username, detail: `اعتماد أمر بيع "${rows[0].number}"` });
-    return rows[0];
+    const order = rows[0];
+    // reserve_stock (Phase 1 of the sales cycle) was disclosed as informational-only; this is
+    // where it becomes real: approving a reserve_stock order actually withholds the qty via
+    // stock_reservations (common-foundations Phase 2), one reservation per stock-tracked line,
+    // held for this exact customer+warehouse. invoicing this same order later (see
+    // salesInvoices.js's from-order handler, which reuses this exact customer_entity_id and
+    // warehouse_id) fulfills it automatically through performCheckout's own
+    // consumeReservationForSale call — no separate "release on invoice" step needed here.
+    if (order.reserve_stock) {
+      if (!order.warehouse_id) throw new ApiError(400, 'لا يمكن حجز المخزون بلا تحديد مستودع لأمر البيع');
+      const { rows: tracked } = await client.query(
+        `SELECT l.item_id, l.qty FROM sales_order_lines l JOIN items i ON i.id = l.item_id WHERE l.order_id = $1 AND i.is_stock_tracked`,
+        [id]
+      );
+      const { rows: companyRows } = await client.query('SELECT reservation_default_hold_hours FROM companies ORDER BY created_at LIMIT 1');
+      for (const l of tracked) {
+        await createReservation(client, {
+          itemId: l.item_id, warehouseId: order.warehouse_id, qty: Number(l.qty), heldForEntityId: order.customer_entity_id,
+          sourceType: 'sales_order', sourceId: order.id,
+          holdHours: companyRows[0]?.reservation_default_hold_hours, createdBy: req.user.id,
+        });
+      }
+    }
+    await recovery.logSecurityEvent(client, { eventType: 'sales_order_approved', userId: req.user.id, email: req.user.username, detail: `اعتماد أمر بيع "${order.number}"` });
+    return order;
   });
   res.json(result);
 }));
@@ -121,6 +149,7 @@ router.post('/:id/cancel', staff, asyncHandler(async (req, res) => {
   const result = await withTransaction(async (client) => {
     const { rows } = await client.query(`UPDATE sales_orders SET status = 'cancelled', updated_at = now() WHERE id = $1 AND status IN ('draft','approved') RETURNING *`, [id]);
     if (!rows[0]) throw new ApiError(409, 'لا يمكن إلغاء أمر بيع له فواتير مرتبطة');
+    if (rows[0].reserve_stock) await releaseReservationsBySource(client, 'sales_order', id, 'released');
     await recovery.logSecurityEvent(client, { eventType: 'sales_order_cancelled', userId: req.user.id, email: req.user.username, detail: `إلغاء أمر بيع "${rows[0].number}"` });
     return rows[0];
   });

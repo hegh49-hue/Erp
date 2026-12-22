@@ -93,6 +93,14 @@ const SETTINGS_TREE = [
     ],
   },
   {
+    id: 'inventory-advanced', label: 'المخزون المتقدم', children: [
+      { id: 'inv-batches', label: 'الدفعات والصلاحية', roles: ['admin'], render: renderBatchesPanel },
+      { id: 'inv-serials', label: 'الأرقام التسلسلية', roles: ['admin', 'accountant'], render: renderSerialsPanel },
+      { id: 'inv-reservations', label: 'حجز المخزون', roles: ['admin', 'accountant'], render: renderStockReservationsPanel },
+      { id: 'inv-waste', label: 'مستندات الهالك والتلف', roles: ['admin', 'accountant'], render: renderWasteDocumentsPanel },
+    ],
+  },
+  {
     id: 'system', label: 'النظام', children: [
       { id: 'backup', label: 'النسخ الاحتياطي والاستعادة', render: renderBackupSection },
       { id: 'device', label: 'أداء الجهاز والدعم الفني', render: renderDevicePerformanceSection },

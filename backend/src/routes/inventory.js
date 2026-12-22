@@ -94,7 +94,7 @@ router.get('/items/:id', asyncHandler(async (req, res) => {
 router.post('/items', adminOnly, asyncHandler(async (req, res) => {
   const {
     sku, name, category, nature, itemType, unit, price, taxable, isSellable, isStockTracked, reorderPoint, isBorrowable, borrowDepositAmount,
-    barcode, parentItemId, stockUnitId, purchaseUnitId, sellUnitId, usesBatches, customFieldValues,
+    barcode, parentItemId, stockUnitId, purchaseUnitId, sellUnitId, usesBatches, tracksSerials, expiryAlertDays, customFieldValues,
   } = req.body;
   if (!name) throw new ApiError(400, 'اسم الصنف مطلوب');
   const finalNature = nature === 'service' ? 'service' : 'goods';
@@ -103,11 +103,12 @@ router.post('/items', adminOnly, asyncHandler(async (req, res) => {
     const result = await withTransaction(async (client) => {
       const { rows } = await client.query(
         `INSERT INTO items (sku, name, category, nature, item_type, unit, price, taxable, is_sellable, is_stock_tracked, reorder_point, is_borrowable, borrow_deposit_amount,
-            barcode, parent_item_id, stock_unit_id, purchase_unit_id, sell_unit_id, uses_batches)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING *`,
+            barcode, parent_item_id, stock_unit_id, purchase_unit_id, sell_unit_id, uses_batches, tracks_serials, expiry_alert_days)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING *`,
         [sku || null, name, category || 'عام', finalNature, itemType || 'finished', unit || 'قطعة', Number(price) || 0,
           taxable !== false, isSellable !== false, finalStockTracked, Number(reorderPoint) || 0, !!isBorrowable, Number(borrowDepositAmount) || 0,
-          barcode || null, parentItemId || null, stockUnitId || null, purchaseUnitId || null, sellUnitId || null, !!usesBatches]
+          barcode || null, parentItemId || null, stockUnitId || null, purchaseUnitId || null, sellUnitId || null, !!usesBatches,
+          !!tracksSerials, expiryAlertDays != null ? Number(expiryAlertDays) : null]
       );
       if (customFieldValues) await customFields.setValues(client, 'item', rows[0].id, customFieldValues);
       return rows[0];
@@ -123,7 +124,7 @@ router.put('/items/:id', adminOnly, asyncHandler(async (req, res) => {
   const { id } = req.params;
   const {
     name, category, nature, itemType, unit, price, taxable, isSellable, isStockTracked, reorderPoint,
-    barcode, parentItemId, stockUnitId, purchaseUnitId, sellUnitId, usesBatches, customFieldValues,
+    barcode, parentItemId, stockUnitId, purchaseUnitId, sellUnitId, usesBatches, tracksSerials, expiryAlertDays, customFieldValues,
   } = req.body;
   const finalNature = nature === 'service' ? 'service' : 'goods';
   const finalStockTracked = finalNature === 'service' ? false : !!isStockTracked;
@@ -132,10 +133,11 @@ router.put('/items/:id', adminOnly, asyncHandler(async (req, res) => {
       const { rows: beforeRows } = await client.query('SELECT price FROM items WHERE id = $1', [id]);
       const { rows } = await client.query(
         `UPDATE items SET name=$1, category=$2, nature=$3, item_type=$4, unit=$5, price=$6, taxable=$7, is_sellable=$8, is_stock_tracked=$9, reorder_point=$10,
-            barcode=$11, parent_item_id=$12, stock_unit_id=$13, purchase_unit_id=$14, sell_unit_id=$15, uses_batches=$16, updated_at=now()
-         WHERE id=$17 RETURNING *`,
+            barcode=$11, parent_item_id=$12, stock_unit_id=$13, purchase_unit_id=$14, sell_unit_id=$15, uses_batches=$16, tracks_serials=$17, expiry_alert_days=$18, updated_at=now()
+         WHERE id=$19 RETURNING *`,
         [name, category, finalNature, itemType, unit, Number(price) || 0, !!taxable, !!isSellable, finalStockTracked, Number(reorderPoint) || 0,
-          barcode || null, parentItemId || null, stockUnitId || null, purchaseUnitId || null, sellUnitId || null, !!usesBatches, id]
+          barcode || null, parentItemId || null, stockUnitId || null, purchaseUnitId || null, sellUnitId || null, !!usesBatches,
+          !!tracksSerials, expiryAlertDays != null ? Number(expiryAlertDays) : null, id]
       );
       if (!rows[0]) throw new ApiError(404, 'صنف غير موجود');
       if (beforeRows[0] && Number(beforeRows[0].price) !== Number(rows[0].price)) {

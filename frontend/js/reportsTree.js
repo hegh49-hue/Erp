@@ -521,6 +521,57 @@ const REPORTS_TREE = [
           },
         }),
       },
+      {
+        id: 'inv-batch-balance', label: 'أرصدة الدفعات والرولات', render: () => renderGenericReport('rp-generic', {
+          title: 'أرصدة الدفعات/الرولات', description: 'الرصيد المتبقي من كل دفعة أو رول قيد الاستخدام حالياً (المخصص القياسي يخدم الدفعات ذات تاريخ الصلاحية والرولات/العبوات ذات الطول أو الوزن المتبقي، معاً).',
+          filters: [],
+          load: async () => {
+            const rows = await Api.get('/reports/inventory/batch-balance');
+            return { columns: [{ key: 'item_name', label: 'الصنف' }, { key: 'warehouse_name', label: 'المستودع' }, { key: 'batch_no', label: 'رقم الدفعة/الرول' }, { key: 'lot_number', label: 'رقم اللوط' }, { key: 'expiry_date', label: 'تاريخ الانتهاء' }, { key: 'original_qty', label: 'الكمية الأصلية' }, { key: 'remaining_qty', label: 'المتبقي' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'inv-near-expiry', label: 'القريب من الانتهاء', render: () => renderGenericReport('rp-generic', {
+          title: 'الدفعات القريبة من الانتهاء', description: 'حسب حد التنبيه الخاص بالصنف إن وُجد، وإلا الحد الافتراضي للمنشأة (الإعدادات).',
+          filters: [{ type: 'number', key: 'days', label: 'خلال كم يوم', default: 30 }],
+          load: async (v) => {
+            const rows = await Api.get(`/reports/inventory/near-expiry?days=${v.days || 30}`);
+            return { columns: [{ key: 'item_name', label: 'الصنف' }, { key: 'warehouse_name', label: 'المستودع' }, { key: 'batch_no', label: 'رقم الدفعة' }, { key: 'expiry_date', label: 'تاريخ الانتهاء' }, { key: 'days_left', label: 'الأيام المتبقية' }, { key: 'remaining_qty', label: 'الكمية المتبقية' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'inv-serials', label: 'تتبع الأرقام التسلسلية', render: () => renderGenericReport('rp-generic', {
+          title: 'تتبع الأرقام التسلسلية', description: 'سجل كل رقم تسلسلي مسجَّل وحالته (في المخزون/مباع/مرتجع).',
+          filters: [{ type: 'select', key: 'status', label: 'الحالة', options: [{ value: '', label: 'الكل' }, { value: 'in_stock', label: 'في المخزون' }, { value: 'sold', label: 'مباع' }, { value: 'returned', label: 'مرتجع' }] }],
+          load: async (v) => {
+            const rows = await Api.get(`/reports/inventory/serials${v.status ? '?status=' + v.status : ''}`);
+            return { columns: [{ key: 'item_name', label: 'الصنف' }, { key: 'serial_no', label: 'الرقم التسلسلي' }, { key: 'warehouse_name', label: 'المستودع' }, { key: 'status', label: 'الحالة' }, { key: 'purchase_date', label: 'تاريخ الشراء' }, { key: 'warranty_until', label: 'الضمان حتى' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'inv-reserved-vs-available', label: 'المحجوز مقابل المتاح', render: () => renderGenericReport('rp-generic', {
+          title: 'المحجوز مقابل المتاح', description: 'المتاح = الرصيد − المحجوز لعملاء آخرين. لا يظهر هنا إلا الأصناف التي عليها حجز فعلي حالياً.',
+          filters: [],
+          load: async () => {
+            const rows = await Api.get('/reports/inventory/reserved-vs-available');
+            return { columns: [{ key: 'item_name', label: 'الصنف' }, { key: 'warehouse_name', label: 'المستودع' }, { key: 'balance', label: 'الرصيد' }, { key: 'reserved', label: 'المحجوز' }, { key: 'available', label: 'المتاح' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'inv-waste-by-reason', label: 'الهالك حسب السبب والصنف', render: () => renderGenericReport('rp-generic', {
+          title: 'الهالك حسب السبب والصنف', description: 'مستندات الهالك المُرحَّلة فقط خلال الفترة المحددة.',
+          filters: [{ type: 'date', key: 'from', label: 'من' }, { type: 'date', key: 'to', label: 'إلى' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
+            const rows = await Api.get(`/reports/inventory/waste-by-reason?${params}`);
+            return { columns: [{ key: 'reason', label: 'السبب' }, { key: 'item_name', label: 'الصنف' }, { key: 'qty', label: 'الكمية' }, { key: 'value', label: 'القيمة', type: 'money' }, { key: 'doc_count', label: 'عدد المستندات' }], rows, totals: { label: 'الإجمالي', values: { value: rows.reduce((s, r) => s + r.value, 0) } } };
+          },
+        }),
+      },
     ],
   },
   {

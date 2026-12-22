@@ -88,8 +88,49 @@ async function toStockQtyForLine(client, itemId, qty, unitId) {
 async function getAvailableBatches(client, itemId, warehouseId) {
   const { rows } = await client.query(
     `SELECT * FROM item_batches WHERE item_id = $1 AND warehouse_id = $2 AND status = 'in_stock'
-     ORDER BY received_at, batch_no`,
+     ORDER BY (expiry_date IS NULL), expiry_date, received_at, batch_no`,
     [itemId, warehouseId]
+  );
+  return rows;
+}
+
+/** FEFO (first-expiry-first-out): the batch with the earliest expiry_date that still has
+ * enough remaining_qty — batches with no expiry_date sort last (nothing to expire, so a
+ * dated batch should always clear first). Returns null if nothing qualifies (caller then
+ * asks the user to pick a batch manually, or falls back to the plain non-batch issue path). */
+async function pickFefoBatch(client, itemId, warehouseId, qty) {
+  const { rows } = await client.query(
+    `SELECT * FROM item_batches WHERE item_id = $1 AND warehouse_id = $2 AND status = 'in_stock' AND remaining_qty >= $3
+     ORDER BY (expiry_date IS NULL), expiry_date, received_at, batch_no LIMIT 1`,
+    [itemId, warehouseId, qty]
+  );
+  return rows[0] || null;
+}
+
+/** Blocks selling/issuing from an already-expired batch unless the caller explicitly allows
+ * it (reserved for admin — see posCheckout.js/routes/units.js, the same override pattern
+ * used elsewhere in this app: a fixed-role check, not a separate granular-permissions
+ * system, which doesn't exist here). */
+function assertBatchNotExpired(batch, allowExpired) {
+  if (!batch.expiry_date || allowExpired) return;
+  const today = new Date().toISOString().slice(0, 10);
+  if (batch.expiry_date < today) {
+    throw new ApiError(400, `الدفعة ${batch.batch_no} منتهية الصلاحية (${batch.expiry_date}) — يلزم صلاحية المدير للبيع منها`);
+  }
+}
+
+/** Batches expiring within `thresholdDays` of today (or already expired), still in stock —
+ * feeds the near-expiry report/alert. thresholdDays falls back to the item's own override,
+ * then the company-wide default (see migration 036). */
+async function nearExpiryBatches(client, thresholdDays) {
+  const { rows } = await client.query(
+    `SELECT b.*, i.name AS item_name, i.expiry_alert_days, e.name AS warehouse_name,
+            julianday(b.expiry_date) - julianday(date('now')) AS days_left
+     FROM item_batches b JOIN items i ON i.id = b.item_id JOIN subledger_entities e ON e.id = b.warehouse_id
+     WHERE b.status = 'in_stock' AND b.expiry_date IS NOT NULL
+       AND julianday(b.expiry_date) - julianday(date('now')) <= COALESCE(i.expiry_alert_days, $1)
+     ORDER BY b.expiry_date`,
+    [thresholdDays]
   );
   return rows;
 }
@@ -115,11 +156,12 @@ async function receiveBatch(client, { itemId, warehouseId, batchNo, lotNumber, e
 
 /** Deduct `qty` from a specific batch: enforces it doesn't exceed what's left, posts the
  * matching stock issue linked to this batch, and flips the batch to depleted at zero. */
-async function deductFromBatch(client, { batchId, qty, moveDate, note, refType, refId, createdBy }) {
+async function deductFromBatch(client, { batchId, qty, moveDate, note, refType, refId, createdBy, allowExpired }) {
   const { rows } = await client.query('SELECT * FROM item_batches WHERE id = $1', [batchId]);
   const batch = rows[0];
   if (!batch) throw new ApiError(404, 'الدفعة غير موجودة');
   if (batch.status !== 'in_stock') throw new ApiError(400, 'هذه الدفعة غير متاحة (منتهية)');
+  assertBatchNotExpired(batch, allowExpired);
   if (Number(qty) > Number(batch.remaining_qty)) {
     throw new ApiError(400, `الكمية المطلوبة (${qty}) أكبر من المتبقي في الدفعة ${batch.batch_no} (${batch.remaining_qty})`);
   }
@@ -138,5 +180,5 @@ async function deductFromBatch(client, { batchId, qty, moveDate, note, refType, 
 module.exports = {
   getUnit, getUnitByCode, listVisibleUnits, filterByBizType, roundQty,
   globalFactor, itemFactorToStock, toStockQty, fromStockQty, toStockQtyForLine,
-  getAvailableBatches, receiveBatch, deductFromBatch,
+  getAvailableBatches, receiveBatch, deductFromBatch, pickFefoBatch, assertBatchNotExpired, nearExpiryBatches,
 };

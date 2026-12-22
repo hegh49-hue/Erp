@@ -106,6 +106,7 @@ function resetItemForm() {
   document.getElementById('itEditingId').value = '';
   document.getElementById('itName').value = ''; document.getElementById('itPrice').value = ''; document.getElementById('itCategory').value = '';
   document.getElementById('itBarcode').value = ''; document.getElementById('itParent').value = ''; document.getElementById('itUsesBatches').checked = false;
+  document.getElementById('itTracksSerials').checked = false; document.getElementById('itExpiryAlertDays').value = '';
   document.getElementById('itStockUnit').value = ''; document.getElementById('itPurchaseUnit').value = ''; document.getElementById('itSellUnit').value = '';
   document.getElementById('itBorrowable').checked = false; document.getElementById('itBorrowDeposit').value = '0';
   document.getElementById('addItemBtn').textContent = 'إضافة صنف';
@@ -129,6 +130,9 @@ document.getElementById('addItemBtn').onclick = async () => {
   const barcode = document.getElementById('itBarcode').value.trim() || null;
   const parentItemId = document.getElementById('itParent').value || null;
   const usesBatches = document.getElementById('itUsesBatches').checked;
+  const tracksSerials = document.getElementById('itTracksSerials').checked;
+  const expiryAlertDaysRaw = document.getElementById('itExpiryAlertDays').value;
+  const expiryAlertDays = expiryAlertDaysRaw === '' ? null : parseInt(expiryAlertDaysRaw, 10);
   const stockUnitId = document.getElementById('itStockUnit').value || null;
   const purchaseUnitId = document.getElementById('itPurchaseUnit').value || null;
   const sellUnitId = document.getElementById('itSellUnit').value || null;
@@ -136,7 +140,7 @@ document.getElementById('addItemBtn').onclick = async () => {
   if (!name) { alert('يرجى إدخال اسم الصنف'); return; }
   const body = {
     name, nature, category, itemType, unit, price, taxable, isSellable, isStockTracked: nature !== 'service', isBorrowable, borrowDepositAmount,
-    barcode, parentItemId, usesBatches, stockUnitId, purchaseUnitId, sellUnitId, customFieldValues,
+    barcode, parentItemId, usesBatches, tracksSerials, expiryAlertDays, stockUnitId, purchaseUnitId, sellUnitId, customFieldValues,
   };
   try {
     if (editingId) await Api.put(`/inventory/items/${editingId}`, body);
@@ -204,6 +208,8 @@ document.getElementById('itemsBody').addEventListener('click', async (e) => {
     document.getElementById('itBorrowDeposit').value = it.borrow_deposit_amount || 0;
     document.getElementById('itBarcode').value = it.barcode || '';
     document.getElementById('itUsesBatches').checked = !!it.uses_batches;
+    document.getElementById('itTracksSerials').checked = !!it.tracks_serials;
+    document.getElementById('itExpiryAlertDays').value = it.expiry_alert_days ?? '';
     await refreshItemFormPickers();
     document.getElementById('itParent').value = it.parent_item_id || '';
     document.getElementById('itStockUnit').value = it.stock_unit_id || '';
