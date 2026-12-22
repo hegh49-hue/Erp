@@ -14,7 +14,7 @@ const { dueDateFromTerms } = require('./docNumbering');
 const { itemFactorToStock, deductFromBatch, pickFefoBatch } = require('./units');
 const { resolvePrice, checkBelowCost } = require('./priceLists');
 const { assertAvailableForSale, consumeReservationForSale } = require('./stockReservations');
-const { getSellableSerial, markSerialSold } = require('./serials');
+const { getSellableSerial, markSerialSold, markSerialReturned } = require('./serials');
 const { ApiError } = require('../middleware/asyncHandler');
 
 function toTLV(tag, value) {
@@ -290,11 +290,12 @@ async function performCheckout(client, user, body) {
   );
   const invoice = invRows[0];
   for (const d of lineDetails) {
-    await client.query(
-      `INSERT INTO pos_invoice_lines (invoice_id, item_id, qty, unit_price, taxable, unit_cost, unit_id, entered_qty, batch_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-      [invoice.id, d.item.id, d.qty, d.unitPrice, d.taxable, d.unitCost, d.unitId || null, d.enteredQty, d.batchId || null]
+    const { rows: lineRows } = await client.query(
+      `INSERT INTO pos_invoice_lines (invoice_id, item_id, qty, unit_price, taxable, unit_cost, unit_id, entered_qty, batch_id, serial_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+      [invoice.id, d.item.id, d.qty, d.unitPrice, d.taxable, d.unitCost, d.unitId || null, d.enteredQty, d.batchId || null, d.serialId || null]
     );
+    if (d.serialId) await markSerialSold(client, d.serialId, lineRows[0].id);
   }
   return {
     ...invoice,
@@ -363,10 +364,11 @@ async function performReturn(client, user, originalInvoiceId, lines, reason) {
   const total = subtotal + vat;
 
   const { rows: itemRows } = await client.query(
-    'SELECT id, is_stock_tracked FROM items WHERE id = ANY($1::uuid[])',
+    'SELECT id, is_stock_tracked, tracks_serials FROM items WHERE id = ANY($1::uuid[])',
     [lineDetails.map((d) => d.itemId)]
   );
   const trackedById = new Map(itemRows.map((i) => [i.id, i.is_stock_tracked]));
+  const tracksSerialsById = new Map(itemRows.map((i) => [i.id, i.tracks_serials]));
   const { rows: bomOutputRows } = await client.query(
     `SELECT DISTINCT output_item_id FROM boms WHERE output_item_id = ANY($1::uuid[]) AND is_active`,
     [lineDetails.map((d) => d.itemId)]
@@ -386,6 +388,17 @@ async function performReturn(client, user, originalInvoiceId, lines, reason) {
         moveDate: entryDate, note: 'مردود مبيعات', refType: 'pos_return', createdBy: user.id,
       });
       cogsTotal += d.unitCost * d.qty;
+    }
+    // A serial-tracked unit coming back puts that exact physical unit back 'in_stock' — match
+    // up to `qty` of the original invoice's still-sold lines for this item (each one line =
+    // one serialed unit, by how performCheckout records them) and flip them back.
+    if (tracksSerialsById.get(d.itemId)) {
+      const { rows: soldSerialLines } = await client.query(
+        `SELECT l.id FROM pos_invoice_lines l JOIN item_serials s ON s.id = l.serial_id
+         WHERE l.invoice_id = $1 AND l.item_id = $2 AND s.status = 'sold' LIMIT $3`,
+        [originalInvoiceId, d.itemId, Math.trunc(d.qty)]
+      );
+      for (const row of soldSerialLines) await markSerialReturned(client, row.id);
     }
   }
 

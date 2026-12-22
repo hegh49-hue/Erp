@@ -6,7 +6,7 @@ const { registerSerial, searchBySerial } = require('../services/serials');
 const recovery = require('../services/recovery');
 
 const router = express.Router();
-const adminOnly = requireRole('admin');
+const staff = requireRole('admin', 'accountant');
 
 router.get('/search', asyncHandler(async (req, res) => {
   const { q } = req.query;
@@ -23,7 +23,7 @@ router.get('/item/:itemId', asyncHandler(async (req, res) => {
   res.json(rows);
 }));
 
-router.post('/', adminOnly, asyncHandler(async (req, res) => {
+router.post('/', staff, asyncHandler(async (req, res) => {
   const { itemId, serialNo, warehouseId, batchId, purchaseDate, warrantyUntil, note } = req.body;
   if (!itemId) throw new ApiError(400, 'الصنف مطلوب');
   const result = await withTransaction(async (client) => {
@@ -35,7 +35,7 @@ router.post('/', adminOnly, asyncHandler(async (req, res) => {
 }));
 
 /** Register several serials at once right after a receipt (one row per unit received). */
-router.post('/bulk', adminOnly, asyncHandler(async (req, res) => {
+router.post('/bulk', staff, asyncHandler(async (req, res) => {
   const { itemId, warehouseId, batchId, serialNos, purchaseDate, warrantyUntil } = req.body;
   if (!itemId || !Array.isArray(serialNos) || serialNos.length === 0) throw new ApiError(400, 'الصنف وقائمة الأرقام التسلسلية مطلوبة');
   const result = await withTransaction(async (client) => {
