@@ -522,6 +522,13 @@
             <label style="margin-bottom:0;">يُدار بنظام الدفعات/الرولات (دفعة لكل استلام، برصيد متبقٍّ خاص بها)</label>
           </div>
         </div>
+        <div class="field-row" style="align-items:center;">
+          <div class="field" style="flex:0 0 auto; display:flex; align-items:center; gap:8px; margin-bottom:0;">
+            <input type="checkbox" id="itTracksSerials" style="width:auto;">
+            <label style="margin-bottom:0;">يُدار بأرقام تسلسلية (وحدة فعلية لكل قطعة: إطارات، أجهزة، قطع بضمان)</label>
+          </div>
+          <div class="field"><label>تنبيه الصلاحية قبل الانتهاء بـ (يوم) — اختياري</label><input id="itExpiryAlertDays" type="number" min="0" placeholder="الافتراضي من الإعدادات"></div>
+        </div>
         <div class="field-row">
           <div class="field"><label>وحدة التخزين (اختياري)</label><select id="itStockUnit"><option value="">— الوحدة النصية أعلاه —</option></select></div>
           <div class="field"><label>وحدة الشراء (اختياري)</label><select id="itPurchaseUnit"><option value="">— نفس وحدة التخزين —</option></select></div>
@@ -1125,6 +1132,13 @@
           <div class="settings-panel" id="sp-cust-invoices"></div>
           <div class="settings-panel" id="sp-cust-returns"></div>
           <div class="settings-panel" id="sp-cust-receipts-vouchers"></div>
+
+          <!-- المخزون المتقدم (البنية التحتية المشتركة، المرحلة الثانية): دفعات/صلاحية،
+               أرقام تسلسلية، حجز مخزون حقيقي، ومستندات هالك — نفس أسلوب الموردين (JS ديناميكي) -->
+          <div class="settings-panel" id="sp-inv-batches"></div>
+          <div class="settings-panel" id="sp-inv-serials"></div>
+          <div class="settings-panel" id="sp-inv-reservations"></div>
+          <div class="settings-panel" id="sp-inv-waste"></div>
 
           <!-- الموظفون > قائمة الموظفين وبطاقة موظف -->
           <div class="settings-panel" id="sp-employees-list">
@@ -1777,6 +1791,7 @@
 <script src="js/employees.js"></script>
 <script src="js/purchasing.js"></script>
 <script src="js/sales.js"></script>
+<script src="js/inventoryPhase2.js"></script>
 <script src="js/pos.js"></script>
 <script src="js/settings.js"></script>
 <script src="js/disbursements.js"></script>
