@@ -115,11 +115,13 @@ async function performCheckout(client, user, body) {
     // catalog/price-list price — e.g. a till sale's price can have moved since the order was
     // agreed, and the order's own line-level discount must survive into the invoice.
     let effectiveUnitPrice;
+    let resolvedPriceListId = null;
     if (line.unitPriceOverride != null) {
       effectiveUnitPrice = Number(line.unitPriceOverride);
     } else {
       const resolved = await resolvePrice(client, { item, unitId, qty, customerEntity });
       effectiveUnitPrice = resolved.price;
+      resolvedPriceListId = resolved.priceListId;
     }
     const effectiveTaxable = line.taxableOverride != null ? !!line.taxableOverride : item.taxable;
     const lineTotal = effectiveUnitPrice * qty;
@@ -181,7 +183,33 @@ async function performCheckout(client, user, body) {
       const { belowCost } = checkBelowCost(effectiveUnitPrice, unitCost * factor);
       if (belowCost) belowCostWarnings.push({ itemId: item.id, name: item.name, unitPrice: effectiveUnitPrice, unitCost: unitCost * factor });
     }
-    lineDetails.push({ item, qty: stockQty, enteredQty: qty, unitId, batchId: resolvedBatchId, serialId, unitPrice: effectiveUnitPrice, taxable: effectiveTaxable, unitCost });
+    lineDetails.push({ item, qty: stockQty, enteredQty: qty, unitId, batchId: resolvedBatchId, serialId, unitPrice: effectiveUnitPrice, taxable: effectiveTaxable, unitCost, priceListId: resolvedPriceListId });
+  }
+
+  // Dye-lot (or any lot_number) mismatch warning — common-foundations-adjacent fabric work:
+  // selling two rolls of the "same" color/item but a different lot_number in one transaction
+  // is usually a mistake (dye lots can vary slightly), but never actually wrong, so this warns
+  // (same warn-don't-block pattern as checkBelowCost above) rather than rejecting the sale.
+  const dyeLotWarnings = [];
+  const batchIdsUsed = [...new Set(lineDetails.filter((d) => d.batchId).map((d) => d.batchId))];
+  if (batchIdsUsed.length > 1) {
+    const { rows: usedBatches } = await client.query('SELECT id, item_id, lot_number FROM item_batches WHERE id = ANY($1::uuid[])', [batchIdsUsed]);
+    const batchById = new Map(usedBatches.map((b) => [b.id, b]));
+    const lotsByItem = new Map();
+    for (const d of lineDetails) {
+      if (!d.batchId) continue;
+      const b = batchById.get(d.batchId);
+      if (!b) continue;
+      const set = lotsByItem.get(d.item.id) || new Set();
+      set.add(b.lot_number || '');
+      lotsByItem.set(d.item.id, set);
+    }
+    for (const d of lineDetails) {
+      const set = lotsByItem.get(d.item.id);
+      if (set && set.size > 1 && !dyeLotWarnings.some((w) => w.itemId === d.item.id)) {
+        dyeLotWarnings.push({ itemId: d.item.id, name: d.item.name, lots: [...set].filter(Boolean) });
+      }
+    }
   }
 
   let loyaltyDiscount = 0, pointsRedeemed = 0;
@@ -291,9 +319,9 @@ async function performCheckout(client, user, body) {
   const invoice = invRows[0];
   for (const d of lineDetails) {
     const { rows: lineRows } = await client.query(
-      `INSERT INTO pos_invoice_lines (invoice_id, item_id, qty, unit_price, taxable, unit_cost, unit_id, entered_qty, batch_id, serial_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
-      [invoice.id, d.item.id, d.qty, d.unitPrice, d.taxable, d.unitCost, d.unitId || null, d.enteredQty, d.batchId || null, d.serialId || null]
+      `INSERT INTO pos_invoice_lines (invoice_id, item_id, qty, unit_price, taxable, unit_cost, unit_id, entered_qty, batch_id, serial_id, price_list_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+      [invoice.id, d.item.id, d.qty, d.unitPrice, d.taxable, d.unitCost, d.unitId || null, d.enteredQty, d.batchId || null, d.serialId || null, d.priceListId || null]
     );
     if (d.serialId) await markSerialSold(client, d.serialId, lineRows[0].id);
   }
@@ -301,6 +329,7 @@ async function performCheckout(client, user, body) {
     ...invoice,
     lines: lineDetails.map((d) => ({ itemId: d.item.id, name: d.item.name, qty: d.enteredQty, price: d.unitPrice, unitId: d.unitId })),
     belowCostWarnings,
+    dyeLotWarnings,
     customer_vat_number: customerEntity?.extra?.vatNumber || null,
     customer_trade_name: customerEntity?.extra?.tradeName || null,
     customer_entity_name: customerEntity?.name || null,

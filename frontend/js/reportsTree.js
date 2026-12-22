@@ -532,6 +532,30 @@ const REPORTS_TREE = [
         }),
       },
       {
+        id: 'inv-fabric-balance', label: 'رصيد الأقمشة حسب اللون/دفعة الصبغ', bizTypes: ['fabric_tailoring'], render: () => renderGenericReport('rp-generic', {
+          title: 'رصيد الأقمشة حسب اللون ودفعة الصبغ', description: 'الرول/الدفعة لكل لون، بالمتر وبعدد الرولات، مبني على نظام الدفعات العام وحقل اللون المخصص.',
+          filters: [],
+          load: async () => {
+            const data = await Api.get('/reports/inventory/fabric-balance');
+            return {
+              columns: [{ key: 'color', label: 'اللون' }, { key: 'item_name', label: 'الصنف' }, { key: 'batch_no', label: 'رقم الرول' }, { key: 'lot_number', label: 'دفعة الصبغ' }, { key: 'warehouse_name', label: 'المستودع' }, { key: 'remaining_qty', label: 'المتبقي' }, { key: 'unit_name', label: 'الوحدة' }],
+              rows: data.rolls,
+            };
+          },
+        }),
+      },
+      {
+        id: 'inv-roll-movement', label: 'حركة الرولات/الدفعات', bizTypes: ['fabric_tailoring'], render: () => renderGenericReport('rp-generic', {
+          title: 'حركة الرولات/الدفعات', description: 'كل حركة استلام/صرف مرتبطة برول أو دفعة محددة.',
+          filters: [{ type: 'date', key: 'from', label: 'من' }, { type: 'date', key: 'to', label: 'إلى' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
+            const rows = await Api.get(`/reports/inventory/roll-movement?${params}`);
+            return { columns: [{ key: 'move_date', label: 'التاريخ' }, { key: 'move_type', label: 'نوع الحركة' }, { key: 'item_name', label: 'الصنف' }, { key: 'batch_no', label: 'الرول/الدفعة' }, { key: 'lot_number', label: 'دفعة الصبغ' }, { key: 'warehouse_name', label: 'المستودع' }, { key: 'qty', label: 'الكمية' }], rows };
+          },
+        }),
+      },
+      {
         id: 'inv-near-expiry', label: 'القريب من الانتهاء', render: () => renderGenericReport('rp-generic', {
           title: 'الدفعات القريبة من الانتهاء', description: 'حسب حد التنبيه الخاص بالصنف إن وُجد، وإلا الحد الافتراضي للمنشأة (الإعدادات).',
           filters: [{ type: 'number', key: 'days', label: 'خلال كم يوم', default: 30 }],
@@ -681,6 +705,17 @@ const REPORTS_TREE = [
             const params = new URLSearchParams(); if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
             const data = await Api.get(`/reports/sales/output-vat-summary?${params}`);
             return { columns: [{ key: 'month', label: 'الشهر' }, { key: 'taxable_sales', label: 'المبيعات الخاضعة', type: 'money' }, { key: 'output_vat', label: 'ضريبة المخرجات', type: 'money' }], rows: data.rows, totals: { label: 'الإجمالي', values: { output_vat: data.totalOutputVat } } };
+          },
+        }),
+      },
+      {
+        id: 'sales-wholesale-vs-retail', label: 'مبيعات الجملة مقابل التجزئة', render: () => renderGenericReport('rp-generic', {
+          title: 'مبيعات الجملة مقابل التجزئة', description: 'تجميع المبيعات حسب قائمة الأسعار التي حُدِّد السعر منها (جملة/تجزئة/سعر عميل خاص)، وما بيع بسعر الكتالوج مباشرة دون قائمة أسعار محددة.',
+          filters: [{ type: 'date', key: 'from', label: 'من' }, { type: 'date', key: 'to', label: 'إلى' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
+            const rows = await Api.get(`/reports/sales/wholesale-vs-retail?${params}`);
+            return { columns: [{ key: 'price_list_name', label: 'قائمة الأسعار' }, { key: 'kind', label: 'النوع' }, { key: 'invoice_count', label: 'عدد الفواتير' }, { key: 'qty', label: 'الكمية' }, { key: 'revenue', label: 'الإيراد', type: 'money' }], rows };
           },
         }),
       },

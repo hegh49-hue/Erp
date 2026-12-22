@@ -90,6 +90,7 @@ function addToPosCart(item) {
     id: item.id, name: item.name, price: Number(item.price), taxable: item.taxable, qty: 1,
     tracked: item.is_stock_tracked && !isBomItem, isBom: isBomItem, avail: item.totalQty,
     unitId: item.sell_unit_id || null, unitLabel: item.sell_unit_name || item.unit,
+    usesBatches: !!item.uses_batches, batchId: null,
   });
   renderPosCart();
 }
@@ -111,6 +112,32 @@ function setPosCartQty(id, qty) {
   renderPosCart();
 }
 document.getElementById('posClearCartBtn').onclick = () => { posCart = []; renderPosCart(); };
+
+/** Roll/batch picker for a cart line — shows the cashier every available roll (batch_no) and
+ * its remaining length/lot number, exactly as the mandate asked ("show the cashier available
+ * rolls+lengths at POS"). Left on "تلقائي" (no explicit batchId) falls back to the existing
+ * FEFO auto-pick in services/posCheckout.js — unchanged behavior for a cashier who doesn't
+ * care which specific roll a sale comes from. */
+async function populatePosCartBatchSelect(cartLine, selectEl) {
+  const warehouseId = document.getElementById('posWarehouseSelect').value;
+  if (!warehouseId) { selectEl.innerHTML = '<option value="">يرجى اختيار المستودع أولاً</option>'; return; }
+  const batches = await Api.get(`/units/batches/${cartLine.id}/${warehouseId}`);
+  selectEl.innerHTML = '<option value="">تلقائي (الأقرب انتهاءً/الأقدم استلاماً)</option>'
+    + batches.map((b) => `<option value="${b.id}" ${b.id === cartLine.batchId ? 'selected' : ''}>${escapeHtml(b.batch_no)}${b.lot_number ? ' — دفعة صبغ ' + escapeHtml(b.lot_number) : ''} (متبقي ${Number(b.remaining_qty)})</option>`).join('');
+  selectEl.onchange = (e) => { cartLine.batchId = e.target.value || null; };
+}
+
+/** "بيع الرول كامل" — sets the line's qty to exactly the selected roll's remaining length (a
+ * fabric-specific convenience; harmless no-op for any other batch-tracked item). */
+async function sellWholePosCartRoll(cartItemId) {
+  const line = posCart.find((c) => c.id === cartItemId);
+  if (!line || !line.batchId) { alert('يرجى اختيار رول/دفعة محددة أولاً'); return; }
+  const warehouseId = document.getElementById('posWarehouseSelect').value;
+  const batches = await Api.get(`/units/batches/${cartItemId}/${warehouseId}`);
+  const batch = batches.find((b) => b.id === line.batchId);
+  if (!batch) return;
+  setPosCartQty(cartItemId, Number(batch.remaining_qty));
+}
 function renderPosCart() {
   const list = document.getElementById('posCartList');
   if (posCart.length === 0) { list.innerHTML = '<div class="empty-note">أضف أصنافاً من القائمة</div>'; }
@@ -119,13 +146,19 @@ function renderPosCart() {
     posCart.forEach((c) => {
       const row = document.createElement('div');
       row.className = 'cart-row';
-      row.innerHTML = `<div style="flex:1;"><div class="cn">${escapeHtml(c.name)}</div><div class="mono" style="font-size:11px; color:var(--muted);">${money(c.price)}${c.unitLabel ? ' / ' + escapeHtml(c.unitLabel) : ''}</div></div>
+      row.innerHTML = `<div style="flex:1;"><div class="cn">${escapeHtml(c.name)}</div><div class="mono" style="font-size:11px; color:var(--muted);">${money(c.price)}${c.unitLabel ? ' / ' + escapeHtml(c.unitLabel) : ''}</div>
+          ${c.usesBatches ? `<div class="pos-batch-picker" data-item="${c.id}" style="margin-top:4px;"><select class="pos-batch-select" style="width:100%; font-size:11px;"><option value="">...جارِ تحميل الرولات/الدفعات</option></select></div>` : ''}</div>
         <div class="qty-ctrl">
           <input type="number" min="0" step="0.001" value="${c.qty}" class="cart-qty-input" style="width:64px; text-align:center;">
           <button data-d="0.5">+0.5</button><button data-d="1">+1</button><button data-d="2">+2</button><button data-d="-1">−</button>
+          ${c.usesBatches ? `<button class="pos-sell-whole-roll-btn" title="بيع الرول/الدفعة المختارة بالكامل">الرول كامل</button>` : ''}
         </div>`;
-      row.querySelectorAll('button').forEach((b) => b.onclick = () => changePosCartQty(c.id, parseFloat(b.dataset.d)));
+      row.querySelectorAll('.qty-ctrl > button[data-d]').forEach((b) => b.onclick = () => changePosCartQty(c.id, parseFloat(b.dataset.d)));
       row.querySelector('.cart-qty-input').addEventListener('change', (e) => setPosCartQty(c.id, e.target.value));
+      if (c.usesBatches) {
+        row.querySelector('.pos-sell-whole-roll-btn').onclick = () => sellWholePosCartRoll(c.id);
+        populatePosCartBatchSelect(c, row.querySelector('.pos-batch-select'));
+      }
       list.appendChild(row);
     });
   }
@@ -161,7 +194,7 @@ document.getElementById('posCheckoutBtn').onclick = async () => {
     cashierId, warehouseId, payMethod, payEntityId, payMethodLabel,
     orderType: document.getElementById('posOrderType').value,
     orderSource: document.getElementById('posOrderSource').value,
-    items: posCart.map((c) => ({ itemId: c.id, qty: c.qty, unitId: c.unitId || undefined })),
+    items: posCart.map((c) => ({ itemId: c.id, qty: c.qty, unitId: c.unitId || undefined, batchId: c.batchId || undefined })),
     customerId: posSelectedCustomer?.id || null,
     loyaltyPointsToRedeem: redeemInput ? parseInt(redeemInput.value, 10) || 0 : 0,
     customerName: document.getElementById('posOrderCustomerName').value.trim(),
@@ -206,6 +239,12 @@ document.getElementById('posCheckoutBtn').onclick = async () => {
     // to review, not a reason to undo anything (see services/priceLists.js checkBelowCost()).
     if (invoice.belowCostWarnings?.length) {
       alert('تنبيه: بعض الأصناف بيعت بسعر أقل من التكلفة:\n' + invoice.belowCostWarnings.map((w) => `${w.name}: السعر ${w.unitPrice.toFixed(2)} / التكلفة ${w.unitCost.toFixed(2)}`).join('\n'));
+    }
+    // Non-blocking, same pattern as belowCostWarnings above — selling from two rolls of
+    // different dye lots for the same item in one sale is usually a mistake worth flagging,
+    // never a reason to undo the sale (fabric/tailoring — see services/posCheckout.js).
+    if (invoice.dyeLotWarnings?.length) {
+      alert('تنبيه: تم البيع من أكثر من دفعة/رول بأرقام دفعة صبغ مختلفة لنفس الصنف:\n' + invoice.dyeLotWarnings.map((w) => `${w.name}: ${w.lots.join(' / ')}`).join('\n'));
     }
   } catch (err) { alert(err.message); }
 };

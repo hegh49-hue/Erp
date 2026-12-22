@@ -204,6 +204,57 @@ router.get('/stock-counts/:id', asyncHandler(async (req, res) => {
   })));
 }));
 
+// ---------- رصيد الأقمشة حسب اللون ودفعة الصبغ (بالمتر/الرول) — fabric/tailoring Phase 1.
+// Joins the generic item_batches (a roll = one batch; batch_no = roll #, lot_number = dye
+// lot, remaining_qty already in the roll's own unit, usually متر) to the generic
+// custom_field_values (fabric_color, seeded in migration 035) — no new fabric-specific table
+// or column needed, both mechanisms already existed generically. ----------
+router.get('/fabric-balance', asyncHandler(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT b.id AS batch_id, i.id AS item_id, i.name AS item_name, i.sku, e.name AS warehouse_name,
+       b.batch_no, b.lot_number, b.original_qty, b.remaining_qty, u.code AS unit_code, u.name_ar AS unit_name,
+       (SELECT v.value_text FROM custom_field_values v JOIN custom_field_defs d ON d.id = v.field_def_id
+        WHERE d.entity_type = 'item' AND d.field_key = 'fabric_color' AND v.entity_id = i.id) AS color
+     FROM item_batches b
+     JOIN items i ON i.id = b.item_id
+     JOIN subledger_entities e ON e.id = b.warehouse_id
+     LEFT JOIN units u ON u.id = b.unit_id
+     WHERE b.status = 'in_stock'
+     ORDER BY color, i.name, b.batch_no`
+  );
+  const mapped = rows.map((r) => ({ ...r, original_qty: Number(r.original_qty), remaining_qty: Number(r.remaining_qty) }));
+  const byColor = new Map();
+  for (const r of mapped) {
+    const key = r.color || '(بدون لون محدد)';
+    const agg = byColor.get(key) || { color: key, roll_count: 0, total_remaining: 0 };
+    agg.roll_count += 1; agg.total_remaining = Math.round((agg.total_remaining + r.remaining_qty) * 1000) / 1000;
+    byColor.set(key, agg);
+  }
+  res.json({ rolls: mapped, byColor: [...byColor.values()] });
+}));
+
+// ---------- حركة الرولات/الدفعات (كل حركة مخزون مرتبطة برول أو دفعة) ----------
+router.get('/roll-movement', asyncHandler(async (req, res) => {
+  const { from, to, itemId } = req.query;
+  const params = [];
+  let where = 'sm.batch_id IS NOT NULL';
+  if (from) { params.push(from); where += ` AND sm.move_date >= $${params.length}`; }
+  if (to) { params.push(to); where += ` AND sm.move_date <= $${params.length}`; }
+  if (itemId) { params.push(itemId); where += ` AND sm.item_id = $${params.length}`; }
+  const { rows } = await pool.query(
+    `SELECT sm.move_date, sm.move_type, sm.qty, sm.unit_cost, sm.ref_type, sm.note,
+       i.name AS item_name, e.name AS warehouse_name, b.batch_no, b.lot_number
+     FROM stock_moves sm
+     JOIN items i ON i.id = sm.item_id
+     JOIN subledger_entities e ON e.id = sm.warehouse_id
+     JOIN item_batches b ON b.id = sm.batch_id
+     WHERE ${where}
+     ORDER BY sm.move_date DESC, sm.created_at DESC LIMIT 1000`,
+    params
+  );
+  res.json(rows.map((r) => ({ ...r, qty: Number(r.qty), unit_cost: Number(r.unit_cost) })));
+}));
+
 // ---------- تقرير مجموعات الأصناف (بحسب حقل الفئة النصي) ----------
 router.get('/by-category', asyncHandler(async (req, res) => {
   const { rows } = await pool.query(

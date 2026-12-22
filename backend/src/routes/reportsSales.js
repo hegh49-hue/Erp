@@ -118,4 +118,24 @@ router.get('/output-vat-summary', asyncHandler(async (req, res) => {
   res.json({ rows: mapped, totalOutputVat: mapped.reduce((s, r) => s + r.output_vat, 0) });
 }));
 
+// ---------- مبيعات الجملة مقابل التجزئة — fabric/tailoring Phase 1, but generic for any
+// business using multiple price lists. Groups by which price_lists.kind resolved each line's
+// price (migration 039's new pos_invoice_lines.price_list_id); a line whose price came from
+// an order override or the plain catalog price (no price list matched) falls under "أخرى/غير
+// محدد" rather than being silently dropped. ----------
+router.get('/wholesale-vs-retail', asyncHandler(async (req, res) => {
+  const { from, to } = await resolveRangeFromQuery(req.query);
+  const { rows } = await pool.query(
+    `SELECT COALESCE(pl.kind, 'unspecified') AS kind, COALESCE(pl.name, 'أخرى/غير محدد') AS price_list_name,
+       COUNT(DISTINCT l.invoice_id)::int AS invoice_count, SUM(l.qty) AS qty, SUM(l.qty * l.unit_price) AS revenue
+     FROM pos_invoice_lines l
+     JOIN pos_invoices pi ON pi.id = l.invoice_id
+     LEFT JOIN price_lists pl ON pl.id = l.price_list_id
+     WHERE pi.doc_type = 'sale' AND ($1::date IS NULL OR pi.business_date >= $1) AND ($2::date IS NULL OR pi.business_date <= $2)
+     GROUP BY kind, price_list_name ORDER BY revenue DESC`,
+    [from || null, to || null]
+  );
+  res.json(rows.map((r) => ({ ...r, qty: Number(r.qty), revenue: Number(r.revenue) })));
+}));
+
 module.exports = router;
