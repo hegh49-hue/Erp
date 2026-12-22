@@ -13,6 +13,7 @@ const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { requireRole } = require('../middleware/auth');
 const { postJournalEntry } = require('../services/accounting');
 const { getAccountByCode, receiveStock, issueStock } = require('../services/inventory');
+const { toStockQtyForLine } = require('../services/units');
 const { nextDocNumber, computeLine, applyDocumentDiscount, dueDateFromTerms } = require('../services/docNumbering');
 const { round2 } = require('../services/money');
 const recovery = require('../services/recovery');
@@ -32,6 +33,12 @@ async function fetchInvoiceLines(client, invoiceId) {
   }));
 }
 
+/** `l.qty`/`l.unitCost` are in whatever unit the line was entered in (`l.unitId` — e.g. a
+ * purchase carton); money totals (computeLine) stay computed from that entered qty/cost
+ * exactly as before (unit-agnostic). The STORED `qty` column, like on every other document
+ * line table since migration 035, is converted to the item's stock-unit quantity right here
+ * at entry time — so posting-time receiveStock()/returns/cancellation code downstream needs
+ * zero changes, it just keeps reading `qty` as it always has. */
 async function replaceInvoiceLines(client, invoiceId, lines) {
   await client.query('DELETE FROM purchase_invoice_lines WHERE invoice_id = $1', [invoiceId]);
   let subtotal = 0, taxTotal = 0;
@@ -40,10 +47,11 @@ async function replaceInvoiceLines(client, invoiceId, lines) {
     const taxStatus = ['subject', 'zero_rated', 'exempt'].includes(l.taxStatus) ? l.taxStatus : 'subject';
     const { lineSubtotal, lineTax, lineTotal } = computeLine({ qty: l.qty, unitPrice: l.unitCost || 0, discountPercent: l.discountPercent || 0, taxStatus });
     subtotal += lineSubtotal; taxTotal += lineTax;
+    const stockQty = await toStockQtyForLine(client, l.itemId, l.qty, l.unitId);
     await client.query(
-      `INSERT INTO purchase_invoice_lines (invoice_id, item_id, qty, unit_cost, discount_percent, tax_status, line_subtotal, line_tax, line_total, source_order_line_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-      [invoiceId, l.itemId, l.qty, l.unitCost || 0, l.discountPercent || 0, taxStatus, lineSubtotal, lineTax, lineTotal, l.sourceOrderLineId || null]
+      `INSERT INTO purchase_invoice_lines (invoice_id, item_id, qty, unit_cost, discount_percent, tax_status, line_subtotal, line_tax, line_total, source_order_line_id, unit_id, entered_qty)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+      [invoiceId, l.itemId, stockQty, l.unitCost || 0, l.discountPercent || 0, taxStatus, lineSubtotal, lineTax, lineTotal, l.sourceOrderLineId || null, l.unitId || null, l.qty]
     );
   }
   return { subtotal: round2(subtotal), taxTotal: round2(taxTotal) };

@@ -7,6 +7,8 @@ const { requireRole } = require('../middleware/auth');
 const recovery = require('../services/recovery');
 const backup = require('../services/backup');
 const { checkItemDeletable } = require('../services/itemDeletion');
+const customFields = require('../services/customFields');
+const { itemFactorToStock, toStockQtyForLine } = require('../services/units');
 
 const router = express.Router();
 const adminOnly = requireRole('admin');
@@ -55,8 +57,18 @@ router.get('/items', asyncHandler(async (req, res) => {
   // supplier catalog links, the reports tree — relies on that and must keep seeing it).
   // ?status=archived|all is additive, for the items management screen's own list.
   const { status } = req.query;
-  const where = status === 'archived' ? 'NOT is_active' : status === 'all' ? 'TRUE' : 'is_active';
-  const { rows: items } = await pool.query(`SELECT * FROM items WHERE ${where} ORDER BY name`);
+  const where = status === 'archived' ? 'NOT it.is_active' : status === 'all' ? 'TRUE' : 'it.is_active';
+  const { rows: items } = await pool.query(
+    `SELECT it.*,
+            su.code AS stock_unit_code, su.name_ar AS stock_unit_name,
+            pu.code AS purchase_unit_code, pu.name_ar AS purchase_unit_name,
+            sl.code AS sell_unit_code, sl.name_ar AS sell_unit_name
+     FROM items it
+     LEFT JOIN units su ON su.id = it.stock_unit_id
+     LEFT JOIN units pu ON pu.id = it.purchase_unit_id
+     LEFT JOIN units sl ON sl.id = it.sell_unit_id
+     WHERE ${where} ORDER BY it.name`
+  );
   const { rows: balances } = await pool.query(
     `SELECT sb.item_id, sb.warehouse_id, sb.qty, sb.avg_cost, e.code AS warehouse_code, e.name AS warehouse_name
      FROM stock_balances sb JOIN subledger_entities e ON e.id = sb.warehouse_id`
@@ -72,37 +84,73 @@ router.get('/items', asyncHandler(async (req, res) => {
   }));
 }));
 
+router.get('/items/:id', asyncHandler(async (req, res) => {
+  const { rows } = await pool.query('SELECT * FROM items WHERE id = $1', [req.params.id]);
+  if (!rows[0]) throw new ApiError(404, 'صنف غير موجود');
+  const customFieldValues = await customFields.getValues(pool, 'item', req.params.id);
+  res.json({ ...rows[0], customFieldValues });
+}));
+
 router.post('/items', adminOnly, asyncHandler(async (req, res) => {
-  const { sku, name, category, nature, itemType, unit, price, taxable, isSellable, isStockTracked, reorderPoint, isBorrowable, borrowDepositAmount } = req.body;
+  const {
+    sku, name, category, nature, itemType, unit, price, taxable, isSellable, isStockTracked, reorderPoint, isBorrowable, borrowDepositAmount,
+    barcode, parentItemId, stockUnitId, purchaseUnitId, sellUnitId, usesBatches, customFieldValues,
+  } = req.body;
   if (!name) throw new ApiError(400, 'اسم الصنف مطلوب');
   const finalNature = nature === 'service' ? 'service' : 'goods';
   const finalStockTracked = finalNature === 'service' ? false : (isStockTracked !== false);
   try {
-    const { rows } = await pool.query(
-      `INSERT INTO items (sku, name, category, nature, item_type, unit, price, taxable, is_sellable, is_stock_tracked, reorder_point, is_borrowable, borrow_deposit_amount)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
-      [sku || null, name, category || 'عام', finalNature, itemType || 'finished', unit || 'قطعة', Number(price) || 0,
-        taxable !== false, isSellable !== false, finalStockTracked, Number(reorderPoint) || 0, !!isBorrowable, Number(borrowDepositAmount) || 0]
-    );
-    res.status(201).json(rows[0]);
+    const result = await withTransaction(async (client) => {
+      const { rows } = await client.query(
+        `INSERT INTO items (sku, name, category, nature, item_type, unit, price, taxable, is_sellable, is_stock_tracked, reorder_point, is_borrowable, borrow_deposit_amount,
+            barcode, parent_item_id, stock_unit_id, purchase_unit_id, sell_unit_id, uses_batches)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING *`,
+        [sku || null, name, category || 'عام', finalNature, itemType || 'finished', unit || 'قطعة', Number(price) || 0,
+          taxable !== false, isSellable !== false, finalStockTracked, Number(reorderPoint) || 0, !!isBorrowable, Number(borrowDepositAmount) || 0,
+          barcode || null, parentItemId || null, stockUnitId || null, purchaseUnitId || null, sellUnitId || null, !!usesBatches]
+      );
+      if (customFieldValues) await customFields.setValues(client, 'item', rows[0].id, customFieldValues);
+      return rows[0];
+    });
+    res.status(201).json(result);
   } catch (err) {
-    if (err.code === 'SQLITE_CONSTRAINT_UNIQUE') throw new ApiError(409, 'رمز الصنف (SKU) مستخدم مسبقاً');
+    if (err.code === 'SQLITE_CONSTRAINT_UNIQUE') throw new ApiError(409, 'رمز الصنف (SKU) أو الباركود مستخدم مسبقاً');
     throw err;
   }
 }));
 
 router.put('/items/:id', adminOnly, asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const { name, category, nature, itemType, unit, price, taxable, isSellable, isStockTracked, reorderPoint } = req.body;
+  const {
+    name, category, nature, itemType, unit, price, taxable, isSellable, isStockTracked, reorderPoint,
+    barcode, parentItemId, stockUnitId, purchaseUnitId, sellUnitId, usesBatches, customFieldValues,
+  } = req.body;
   const finalNature = nature === 'service' ? 'service' : 'goods';
   const finalStockTracked = finalNature === 'service' ? false : !!isStockTracked;
-  const { rows } = await pool.query(
-    `UPDATE items SET name=$1, category=$2, nature=$3, item_type=$4, unit=$5, price=$6, taxable=$7, is_sellable=$8, is_stock_tracked=$9, reorder_point=$10, updated_at=now()
-     WHERE id=$11 RETURNING *`,
-    [name, category, finalNature, itemType, unit, Number(price) || 0, !!taxable, !!isSellable, finalStockTracked, Number(reorderPoint) || 0, id]
-  );
-  if (!rows[0]) throw new ApiError(404, 'صنف غير موجود');
-  res.json(rows[0]);
+  try {
+    const result = await withTransaction(async (client) => {
+      const { rows: beforeRows } = await client.query('SELECT price FROM items WHERE id = $1', [id]);
+      const { rows } = await client.query(
+        `UPDATE items SET name=$1, category=$2, nature=$3, item_type=$4, unit=$5, price=$6, taxable=$7, is_sellable=$8, is_stock_tracked=$9, reorder_point=$10,
+            barcode=$11, parent_item_id=$12, stock_unit_id=$13, purchase_unit_id=$14, sell_unit_id=$15, uses_batches=$16, updated_at=now()
+         WHERE id=$17 RETURNING *`,
+        [name, category, finalNature, itemType, unit, Number(price) || 0, !!taxable, !!isSellable, finalStockTracked, Number(reorderPoint) || 0,
+          barcode || null, parentItemId || null, stockUnitId || null, purchaseUnitId || null, sellUnitId || null, !!usesBatches, id]
+      );
+      if (!rows[0]) throw new ApiError(404, 'صنف غير موجود');
+      if (beforeRows[0] && Number(beforeRows[0].price) !== Number(rows[0].price)) {
+        await require('../services/priceLists').logPriceChange(client, {
+          itemId: id, priceListId: null, unitId: null, oldPrice: beforeRows[0].price, newPrice: rows[0].price, changedBy: req.user.id,
+        });
+      }
+      if (customFieldValues) await customFields.setValues(client, 'item', id, customFieldValues);
+      return rows[0];
+    });
+    res.json(result);
+  } catch (err) {
+    if (err.code === 'SQLITE_CONSTRAINT_UNIQUE') throw new ApiError(409, 'الباركود مستخدم مسبقاً لصنف آخر');
+    throw err;
+  }
 }));
 
 router.post('/items/:id/archive', adminOnly, asyncHandler(async (req, res) => {
@@ -216,17 +264,24 @@ router.delete('/items/categories/:category', adminOnly, asyncHandler(async (req,
 // ---------- Manual receipt (opening balance / stock intake before a Purchases module exists) ----------
 router.post('/items/:id/receive', adminOnly, asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const { warehouseId, qty, unitCost, date, note } = req.body;
+  const { warehouseId, qty, unitCost, date, note, unitId } = req.body;
   if (!warehouseId) throw new ApiError(400, 'المستودع مطلوب');
-  const { rows: itemRows } = await pool.query('SELECT is_stock_tracked FROM items WHERE id = $1', [id]);
+  const { rows: itemRows } = await pool.query('SELECT * FROM items WHERE id = $1', [id]);
   if (!itemRows[0]) throw new ApiError(404, 'صنف غير موجود');
   if (!itemRows[0].is_stock_tracked) throw new ApiError(400, 'هذا صنف خدمي ولا يُدار كمخزون');
   const result = await withTransaction(async (client) => {
     const invAccount = await getInventoryControlAccount(client);
     const openingAccount = await getAccountByCode(client, '3900');
     const moveDate = date || new Date().toISOString().slice(0, 10);
+    // `qty`/`unitCost` are in whatever unit the admin typed (unitId) — converted to the
+    // item's stock unit right here, same as every document-line entry point (see migration
+    // 035's note). `value` (the journal amount) uses the ORIGINAL entered qty*unitCost
+    // (unit-agnostic, same total value either way), not the converted stock qty.
+    const factor = unitId ? await itemFactorToStock(client, itemRows[0], unitId) : 1;
+    const stockQty = Number(qty) * factor;
+    const stockUnitCost = factor > 0 ? (Number(unitCost) || 0) / factor : (Number(unitCost) || 0);
     const stock = await receiveStock(client, {
-      itemId: id, warehouseId, qty: Number(qty), unitCost: Number(unitCost) || 0,
+      itemId: id, warehouseId, qty: stockQty, unitCost: stockUnitCost,
       moveDate, note, refType: 'manual_receipt', createdBy: req.user.id,
     });
     const value = Number(qty) * (Number(unitCost) || 0);
@@ -252,17 +307,18 @@ router.post('/items/:id/receive', adminOnly, asyncHandler(async (req, res) => {
 // ---------- Manual adjustment (+/-) e.g. damage, shrinkage found outside a formal count ----------
 router.post('/items/:id/adjust', adminOnly, asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const { warehouseId, qty, date, note } = req.body;
-  const delta = Number(qty);
+  const { warehouseId, qty, date, note, unitId } = req.body;
   if (!warehouseId) throw new ApiError(400, 'المستودع مطلوب');
-  if (!delta) throw new ApiError(400, 'كمية التسوية يجب ألا تساوي صفر');
-  const { rows: itemRows } = await pool.query('SELECT is_stock_tracked FROM items WHERE id = $1', [id]);
+  if (!Number(qty)) throw new ApiError(400, 'كمية التسوية يجب ألا تساوي صفر');
+  const { rows: itemRows } = await pool.query('SELECT * FROM items WHERE id = $1', [id]);
   if (!itemRows[0]) throw new ApiError(404, 'صنف غير موجود');
   if (!itemRows[0].is_stock_tracked) throw new ApiError(400, 'هذا صنف خدمي ولا يُدار كمخزون');
   const result = await withTransaction(async (client) => {
     const invAccount = await getInventoryControlAccount(client);
     const varianceAccount = await getAccountByCode(client, '5900');
     const moveDate = date || new Date().toISOString().slice(0, 10);
+    const factor = unitId ? await itemFactorToStock(client, itemRows[0], unitId) : 1;
+    const delta = Number(qty) * factor;
     const current = await getStockBalance(client, id, warehouseId);
     let value;
     if (delta > 0) {
@@ -434,12 +490,18 @@ router.put('/counts/:id/lines', adminOnly, asyncHandler(async (req, res) => {
   const { rows: countRows } = await pool.query('SELECT status FROM stock_counts WHERE id = $1', [id]);
   if (!countRows[0]) throw new ApiError(404, 'جرد غير موجود');
   if (countRows[0].status !== 'draft') throw new ApiError(409, 'لا يمكن تعديل جرد مُرحَّل');
-  for (const line of lines || []) {
-    await pool.query(
-      `UPDATE stock_count_lines SET counted_qty = $1 WHERE count_id = $2 AND item_id = $3`,
-      [line.countedQty, id, line.itemId]
-    );
-  }
+  await withTransaction(async (client) => {
+    for (const line of lines || []) {
+      // countedQty may be entered in an alternate unit (line.unitId) — converted to the
+      // item's stock unit here so `counted_qty` stays directly comparable to `system_qty`
+      // (always stock-unit), exactly like every other document line in this app.
+      const stockQty = await toStockQtyForLine(client, line.itemId, line.countedQty, line.unitId);
+      await client.query(
+        `UPDATE stock_count_lines SET counted_qty = $1, unit_id = $2, entered_qty = $3 WHERE count_id = $4 AND item_id = $5`,
+        [stockQty, line.unitId || null, line.countedQty, id, line.itemId]
+      );
+    }
+  });
   res.status(204).end();
 }));
 

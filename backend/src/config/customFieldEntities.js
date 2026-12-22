@@ -1,0 +1,10 @@
+// Registry of entity types that can carry custom fields (custom_field_defs.entity_type /
+// custom_field_values.entity_id — see migration 035). Deliberately an app-level array, not a
+// DB CHECK constraint: SQLite can't widen a CHECK in place (005_item_nature.sql), so a brand
+// new document type can be added here later with zero migration.
+const CUSTOM_FIELD_ENTITY_TYPES = [
+  'item', 'customer', 'supplier', 'employee',
+  'purchase_order', 'purchase_invoice', 'sales_order', 'sales_invoice',
+];
+
+module.exports = { CUSTOM_FIELD_ENTITY_TYPES };

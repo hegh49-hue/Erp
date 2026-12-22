@@ -86,15 +86,28 @@ function addToPosCart(item) {
   const line = posCart.find((c) => c.id === item.id);
   const inCartQty = line ? line.qty : 0;
   if (!isBomItem && item.is_stock_tracked && inCartQty + 1 > item.totalQty) { alert('الكمية المتاحة في المخزون غير كافية'); return; }
-  if (line) line.qty += 1; else posCart.push({ id: item.id, name: item.name, price: Number(item.price), taxable: item.taxable, qty: 1, tracked: item.is_stock_tracked && !isBomItem, isBom: isBomItem, avail: item.totalQty });
+  if (line) line.qty += 1; else posCart.push({
+    id: item.id, name: item.name, price: Number(item.price), taxable: item.taxable, qty: 1,
+    tracked: item.is_stock_tracked && !isBomItem, isBom: isBomItem, avail: item.totalQty,
+    unitId: item.sell_unit_id || null, unitLabel: item.sell_unit_name || item.unit,
+  });
   renderPosCart();
 }
 function changePosCartQty(id, delta) {
   const line = posCart.find((c) => c.id === id);
   if (!line) return;
-  if (delta > 0 && line.tracked && line.qty + 1 > line.avail) { alert('الكمية المتاحة بالمخزون غير كافية'); return; }
-  line.qty += delta;
+  if (delta > 0 && line.tracked && line.qty + delta > line.avail) { alert('الكمية المتاحة بالمخزون غير كافية'); return; }
+  line.qty = Math.round((line.qty + delta) * 1000) / 1000;
   if (line.qty <= 0) posCart = posCart.filter((c) => c.id !== id);
+  renderPosCart();
+}
+function setPosCartQty(id, qty) {
+  const line = posCart.find((c) => c.id === id);
+  if (!line) return;
+  const n = Number(qty);
+  if (!(n > 0)) { posCart = posCart.filter((c) => c.id !== id); renderPosCart(); return; }
+  if (line.tracked && n > line.avail) { alert('الكمية المتاحة بالمخزون غير كافية'); renderPosCart(); return; }
+  line.qty = n;
   renderPosCart();
 }
 document.getElementById('posClearCartBtn').onclick = () => { posCart = []; renderPosCart(); };
@@ -106,9 +119,13 @@ function renderPosCart() {
     posCart.forEach((c) => {
       const row = document.createElement('div');
       row.className = 'cart-row';
-      row.innerHTML = `<div style="flex:1;"><div class="cn">${escapeHtml(c.name)}</div><div class="mono" style="font-size:11px; color:var(--muted);">${money(c.price)}</div></div>
-        <div class="qty-ctrl"><button data-d="1">+</button><b>${c.qty}</b><button data-d="-1">−</button></div>`;
-      row.querySelectorAll('button').forEach((b) => b.onclick = () => changePosCartQty(c.id, parseInt(b.dataset.d)));
+      row.innerHTML = `<div style="flex:1;"><div class="cn">${escapeHtml(c.name)}</div><div class="mono" style="font-size:11px; color:var(--muted);">${money(c.price)}${c.unitLabel ? ' / ' + escapeHtml(c.unitLabel) : ''}</div></div>
+        <div class="qty-ctrl">
+          <input type="number" min="0" step="0.001" value="${c.qty}" class="cart-qty-input" style="width:64px; text-align:center;">
+          <button data-d="0.5">+0.5</button><button data-d="1">+1</button><button data-d="2">+2</button><button data-d="-1">−</button>
+        </div>`;
+      row.querySelectorAll('button').forEach((b) => b.onclick = () => changePosCartQty(c.id, parseFloat(b.dataset.d)));
+      row.querySelector('.cart-qty-input').addEventListener('change', (e) => setPosCartQty(c.id, e.target.value));
       list.appendChild(row);
     });
   }
@@ -144,7 +161,7 @@ document.getElementById('posCheckoutBtn').onclick = async () => {
     cashierId, warehouseId, payMethod, payEntityId, payMethodLabel,
     orderType: document.getElementById('posOrderType').value,
     orderSource: document.getElementById('posOrderSource').value,
-    items: posCart.map((c) => ({ itemId: c.id, qty: c.qty })),
+    items: posCart.map((c) => ({ itemId: c.id, qty: c.qty, unitId: c.unitId || undefined })),
     customerId: posSelectedCustomer?.id || null,
     loyaltyPointsToRedeem: redeemInput ? parseInt(redeemInput.value, 10) || 0 : 0,
     customerName: document.getElementById('posOrderCustomerName').value.trim(),
@@ -185,6 +202,11 @@ document.getElementById('posCheckoutBtn').onclick = async () => {
     invoice.cashier_name = document.querySelector('#posCashierSelect option:checked').textContent;
     showPosReceipt(invoice);
     await printInvoiceAuto(invoice, receiptWin, kitchenWin);
+    // Non-blocking — the sale already went through; this is a heads-up for the admin/cashier
+    // to review, not a reason to undo anything (see services/priceLists.js checkBelowCost()).
+    if (invoice.belowCostWarnings?.length) {
+      alert('تنبيه: بعض الأصناف بيعت بسعر أقل من التكلفة:\n' + invoice.belowCostWarnings.map((w) => `${w.name}: السعر ${w.unitPrice.toFixed(2)} / التكلفة ${w.unitCost.toFixed(2)}`).join('\n'));
+    }
   } catch (err) { alert(err.message); }
 };
 
