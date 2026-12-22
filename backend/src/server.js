@@ -13,6 +13,7 @@ const reportsRoutes = require('./routes/reports');
 const reportsCustomersRoutes = require('./routes/reportsCustomers');
 const reportsSuppliersRoutes = require('./routes/reportsSuppliers');
 const reportsInventoryRoutes = require('./routes/reportsInventory');
+const reportsWorkOrdersRoutes = require('./routes/reportsWorkOrders');
 const reportsSalesRoutes = require('./routes/reportsSales');
 const reportsManagementRoutes = require('./routes/reportsManagement');
 const settingsRoutes = require('./routes/settings');
@@ -84,6 +85,7 @@ app.use('/api/reports', requireAuth, requireRole('admin', 'accountant'), reports
 app.use('/api/reports/customers', requireAuth, requireRole('admin', 'accountant'), reportsCustomersRoutes);
 app.use('/api/reports/suppliers', requireAuth, requireRole('admin', 'accountant'), reportsSuppliersRoutes);
 app.use('/api/reports/inventory', requireAuth, requireRole('admin', 'accountant'), reportsInventoryRoutes);
+app.use('/api/reports/work-orders', requireAuth, requireRole('admin', 'accountant'), reportsWorkOrdersRoutes);
 app.use('/api/reports/sales', requireAuth, requireRole('admin', 'accountant'), reportsSalesRoutes);
 app.use('/api/reports/management', requireAuth, requireRole('admin', 'accountant'), reportsManagementRoutes);
 app.use('/api/settings', requireAuth, settingsRoutes);

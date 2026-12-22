@@ -896,6 +896,78 @@ const REPORTS_TREE = [
     ],
   },
   {
+    id: 'work-orders', label: 'تقارير أوامر العمل', children: [
+      {
+        id: 'wo-by-stage', label: 'أوامر العمل بحسب المرحلة', render: () => renderGenericReport('rp-generic', {
+          title: 'أوامر العمل بحسب المرحلة والحالة', description: 'عدد الأوامر في كل مرحلة، لأي قطاع (إنتاج، تفصيل، صيانة...).',
+          filters: [],
+          load: async () => {
+            const rows = await Api.get('/reports/work-orders/by-stage');
+            return { columns: [{ key: 'stage_label', label: 'المرحلة' }, { key: 'status', label: 'الحالة' }, { key: 'order_count', label: 'عدد الأوامر' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'wo-overdue', label: 'الأوامر المتأخرة', render: () => renderGenericReport('rp-generic', {
+          title: 'أوامر العمل المتأخرة', description: 'أوامر تجاوزت موعد الاستحقاق ولم تُنجَز أو تُلغَ.',
+          filters: [],
+          load: async () => {
+            const rows = await Api.get('/reports/work-orders/overdue');
+            return { columns: [{ key: 'doc_no', label: 'الرقم' }, { key: 'kind', label: 'النوع' }, { key: 'output_item_name', label: 'الصنف/الخدمة' }, { key: 'customer_name', label: 'العميل' }, { key: 'stage_label', label: 'المرحلة' }, { key: 'due_date', label: 'موعد الاستحقاق' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'wo-cost-variance', label: 'التكلفة الفعلية مقابل المخططة', render: () => renderGenericReport('rp-generic', {
+          title: 'التكلفة الفعلية مقابل المخططة', description: 'مقارنة تكلفة المواد والعمالة المخططة بما استُهلك فعلياً لكل أمر عمل قيد التنفيذ أو مكتمل.',
+          filters: [],
+          load: async () => {
+            const rows = await Api.get('/reports/work-orders/cost-variance');
+            return {
+              columns: [
+                { key: 'doc_no', label: 'الرقم' }, { key: 'output_item_name', label: 'الصنف/الخدمة' }, { key: 'status', label: 'الحالة' },
+                { key: 'plannedTotal', label: 'المخطط', type: 'money' }, { key: 'actualTotal', label: 'الفعلي', type: 'money' }, { key: 'variance', label: 'الفرق', type: 'money' },
+              ],
+              rows,
+            };
+          },
+        }),
+      },
+      {
+        id: 'wo-material-consumption', label: 'استهلاك المواد', render: () => renderGenericReport('rp-generic', {
+          title: 'استهلاك المواد في أوامر العمل', description: 'إجمالي الكمية والتكلفة المستهلكة لكل صنف خلال الفترة.',
+          filters: [{ type: 'date', key: 'from', label: 'من' }, { type: 'date', key: 'to', label: 'إلى' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
+            const rows = await Api.get(`/reports/work-orders/material-consumption?${params}`);
+            return { columns: [{ key: 'item_name', label: 'الصنف' }, { key: 'sku', label: 'الرمز' }, { key: 'consume_events', label: 'عدد عمليات الصرف' }, { key: 'total_qty', label: 'إجمالي الكمية' }, { key: 'total_cost', label: 'إجمالي التكلفة', type: 'money' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'wo-by-employee', label: 'أجور العاملين بحسب الموظف', render: () => renderGenericReport('rp-generic', {
+          title: 'أجور العاملين على أوامر العمل', description: 'إجمالي الساعات والأجور المسجَّلة لكل عامل/موظف خلال الفترة.',
+          filters: [{ type: 'date', key: 'from', label: 'من' }, { type: 'date', key: 'to', label: 'إلى' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
+            const rows = await Api.get(`/reports/work-orders/by-employee?${params}`);
+            return { columns: [{ key: 'employee_name', label: 'العامل/الموظف' }, { key: 'employee_code', label: 'الكود' }, { key: 'entries', label: 'عدد الإدخالات' }, { key: 'total_hours', label: 'إجمالي الساعات' }, { key: 'total_amount', label: 'إجمالي الأجر', type: 'money' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'wo-profitability', label: 'ربحية أوامر العمل', render: () => renderGenericReport('rp-generic', {
+          title: 'ربحية أوامر العمل', description: 'الإيراد (من فواتير المبيعات المرتبطة) مقابل التكلفة الفعلية لكل أمر عمل مكتمل.',
+          filters: [],
+          load: async () => {
+            const rows = await Api.get('/reports/work-orders/profitability');
+            return { columns: [{ key: 'doc_no', label: 'الرقم' }, { key: 'output_item_name', label: 'الصنف/الخدمة' }, { key: 'customer_name', label: 'العميل' }, { key: 'revenue', label: 'الإيراد', type: 'money' }, { key: 'total_cost', label: 'التكلفة', type: 'money' }, { key: 'profit', label: 'الربح', type: 'money' }], rows };
+          },
+        }),
+      },
+    ],
+  },
+  {
     id: 'management', label: 'تقارير الإدارة', children: [
       {
         id: 'mgmt-expenses', label: 'المصروفات', render: () => renderGenericReport('rp-generic', {
