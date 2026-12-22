@@ -117,7 +117,11 @@ async function approveBulkOrder(client, { bulkOrderId, userId }) {
       sourceWarehouseId: bulkOrder.source_warehouse_id, targetWarehouseId: bulkOrder.target_warehouse_id,
       dueDate: bulkOrder.due_date, note: [line.person_name, line.size_label].filter(Boolean).join(' - ') || null, createdBy: userId,
     });
-    createdWorkOrders.push(workOrder);
+    // Approving the bulk order IS the production go-ahead for every line's work order — left
+    // in 'draft' they couldn't be consumed against or completed until someone separately
+    // approved each one by hand, defeating "an automatic production order".
+    const approvedWorkOrder = await wo.approveWorkOrder(client, workOrder.id, userId);
+    createdWorkOrders.push(approvedWorkOrder);
   }
   await client.query(`UPDATE bulk_orders SET status = 'in_progress', updated_at = now() WHERE id = $1`, [bulkOrderId]);
   return { bulkOrder, workOrders: createdWorkOrders };
@@ -138,11 +142,13 @@ async function createBatchWorkOrder(client, { lineId, qty, createdBy }) {
   const batchQty = Math.min(Number(qty) || remaining, remaining);
   if (!(batchQty > 0)) throw new ApiError(400, 'لا توجد كمية متبقية لهذا السطر لإنتاجها');
   const { rows: bomRows } = await client.query('SELECT id FROM boms WHERE output_item_id = $1 AND is_active ORDER BY created_at DESC LIMIT 1', [line.item_id]);
-  return wo.createWorkOrder(client, {
+  const workOrder = await wo.createWorkOrder(client, {
     kind: 'bulk_tailoring', refType: 'bulk_order_line', refId: line.id, customerEntityId: line.customer_entity_id,
     bomId: bomRows[0]?.id || null, outputItemId: line.item_id, plannedQty: batchQty,
     sourceWarehouseId: line.source_warehouse_id, targetWarehouseId: line.target_warehouse_id, dueDate: line.due_date, createdBy,
   });
+  // Same reasoning as approveBulkOrder: the admin requesting this batch IS the go-ahead.
+  return wo.approveWorkOrder(client, workOrder.id, createdBy);
 }
 
 /** Completes a bulk-tailoring batch work order exactly like any other work order

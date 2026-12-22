@@ -155,7 +155,7 @@ async function openBoDetail(id) {
   const c = bulkOrder.consumption || {};
   card.innerHTML = `
     <div class="panel-header" style="padding:0 0 10px;"><h3 style="margin:0;">${escapeHtml(bulkOrder.doc_no)} — ${escapeHtml(bulkOrder.customer_name)} ${boBadge(bulkOrder.status)}</h3></div>
-    <p style="color:var(--muted); font-size:12.5px;">استهلاك المواد: مخطط ${money(c.planned_material_cost)} — فعلي ${money(c.actual_material_cost)} | العمالة: مخطط ${money(c.planned_labor_cost)} — فعلي ${money(c.actual_labor_cost)}</p>
+    <p style="color:var(--muted); font-size:12.5px;">استهلاك المواد: مخطط ${money(c.plannedMaterial)} — فعلي ${money(c.actualMaterial)} | العمالة: مخطط ${money(c.plannedLabor)} — فعلي ${money(c.actualLabor)}</p>
     <div style="display:flex; gap:8px; margin:10px 0;">
       ${bulkOrder.status === 'draft' ? `<button class="btn btn-blue" id="boApproveBtn">اعتماد وتوليد أوامر الإنتاج</button>` : ''}
     </div>
