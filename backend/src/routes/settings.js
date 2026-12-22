@@ -96,6 +96,22 @@ router.put('/reservations', requireRole('admin'), asyncHandler(async (req, res) 
   res.json(sanitizeCompany(rows[0]));
 }));
 
+// مشغل نسائي (طلب H) — كم يوماً قبل تاريخ المناسبة يظهر الأمر "مقترب" في عدّاد التنبيهات،
+// ونسبة العربون الافتراضية المقترحة عند إنشاء أمر تفصيل جديد (اقتراح واجهة فقط، لا يُفرَض).
+// منفصل عن /company لنفس سبب /production و/reservations أعلاه.
+router.put('/tailoring', requireRole('admin'), asyncHandler(async (req, res) => {
+  const { occasionAlertDays, defaultDepositPercent } = req.body;
+  const { rows: existing } = await pool.query('SELECT * FROM companies ORDER BY created_at LIMIT 1');
+  if (!existing[0]) return res.status(400).json({ error: 'بيانات المنشأة غير مهيأة بعد' });
+  const { rows } = await pool.query(
+    `UPDATE companies SET tailoring_occasion_alert_days=$1, tailoring_default_deposit_percent=$2, updated_at=now() WHERE id=$3 RETURNING *`,
+    [occasionAlertDays !== undefined ? Math.max(0, Number(occasionAlertDays) || 0) : existing[0].tailoring_occasion_alert_days,
+      defaultDepositPercent !== undefined ? Math.min(100, Math.max(0, Number(defaultDepositPercent) || 0)) : existing[0].tailoring_default_deposit_percent,
+      existing[0].id]
+  );
+  res.json(sanitizeCompany(rows[0]));
+}));
+
 // Backup/restore config: the auto-backup folder (chosen via POST /api/backup/choose-folder,
 // then saved here), the daily time (empty = the "on close / first open of the day" default),
 // and how many auto-backups to keep (src/services/backup.js, backupScheduler.js).

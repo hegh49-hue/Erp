@@ -156,4 +156,72 @@ router.get('/bulk-orders', asyncHandler(async (req, res) => {
   }));
 }));
 
+// أوامر العمل بحسب درجة الاستعجال (مشغل نسائي، طلب H).
+router.get('/by-urgency', asyncHandler(async (req, res) => {
+  const { kind } = req.query;
+  const params = [];
+  let where = 'TRUE';
+  if (kind) { params.push(kind); where += ` AND w.kind = $${params.length}`; }
+  const { rows } = await pool.query(
+    `SELECT w.urgency, COUNT(*)::int AS order_count
+     FROM work_orders w WHERE ${where} GROUP BY w.urgency ORDER BY CASE w.urgency WHEN 'rush' THEN 1 WHEN 'urgent' THEN 2 ELSE 3 END`,
+    params
+  );
+  res.json(rows);
+}));
+
+// أجور العاملين بحسب المرحلة (طلب H) — فلترة لنفس work_order_labor الموجود أصلاً، بحسب
+// stage_id بدل التجميع الكلي لكل عامل فقط (الذي يوفّره /by-employee أصلاً).
+router.get('/wages-by-stage', asyncHandler(async (req, res) => {
+  const { from, to } = await resolveRangeFromQuery(req.query);
+  const params = [];
+  let where = 'l.stage_id IS NOT NULL';
+  if (from) { params.push(from); where += ` AND l.created_at >= $${params.length}`; }
+  if (to) { params.push(to); where += ` AND l.created_at <= $${params.length}`; }
+  const { rows } = await pool.query(
+    `SELECT s.label AS stage_label, e.name AS employee_name, COUNT(*)::int AS entries, SUM(l.amount) AS total_amount
+     FROM work_order_labor l JOIN work_order_stages s ON s.id = l.stage_id JOIN subledger_entities e ON e.id = l.employee_entity_id
+     WHERE ${where} GROUP BY s.id, s.label, e.id, e.name ORDER BY s.sort_order, total_amount DESC`,
+    params
+  );
+  res.json(rows.map((r) => ({ ...r, total_amount: Number(r.total_amount) })));
+}));
+
+// طلبات التعديل (تعديل ثوب جاهز — order_subtype='alteration') — فلترة لنفس أوامر العمل.
+router.get('/alterations', asyncHandler(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT w.doc_no, w.status, w.urgency, i.name AS output_item_name, c.name AS customer_name, w.due_date, w.created_at
+     FROM work_orders w LEFT JOIN items i ON i.id = w.output_item_id LEFT JOIN subledger_entities c ON c.id = w.customer_entity_id
+     WHERE w.order_subtype = 'alteration' ORDER BY w.created_at DESC`
+  );
+  res.json(rows);
+}));
+
+// قماش العملاء المتبقي كأمانة (لم يُرجَع بالكامل بعد) — طلب H، بلا أي صلة بالمخزون عمداً.
+router.get('/fabric-bailments', asyncHandler(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT b.*, w.doc_no, c.name AS customer_name
+     FROM customer_fabric_bailments b JOIN work_orders w ON w.id = b.work_order_id LEFT JOIN subledger_entities c ON c.id = w.customer_entity_id
+     WHERE b.qty > b.returned_qty ORDER BY b.received_at`
+  );
+  res.json(rows.map((r) => ({ ...r, qty: Number(r.qty), returned_qty: Number(r.returned_qty), remaining: Number(r.qty) - Number(r.returned_qty) })));
+}));
+
+// إيراد المشغل بحسب نوع الخدمة (الصنف المفوتَر) — فواتير أوامر العمل المباشرة فقط
+// (pos_invoices.source_work_order_id، الطريقة الأساسية التي تُفوتَر بها أوامر هذا القطاع).
+router.get('/revenue-by-service', asyncHandler(async (req, res) => {
+  const { from, to } = await resolveRangeFromQuery(req.query);
+  const params = [];
+  let where = "pi.doc_type = 'sale' AND pi.source_work_order_id IS NOT NULL";
+  if (from) { params.push(from); where += ` AND pi.created_at >= $${params.length}`; }
+  if (to) { params.push(to); where += ` AND pi.created_at <= $${params.length}`; }
+  const { rows } = await pool.query(
+    `SELECT i.name AS item_name, COUNT(*)::int AS line_count, SUM(pil.qty) AS total_qty, SUM(pil.qty * pil.unit_price) AS total_revenue
+     FROM pos_invoice_lines pil JOIN pos_invoices pi ON pi.id = pil.invoice_id JOIN items i ON i.id = pil.item_id
+     WHERE ${where} GROUP BY i.id, i.name ORDER BY total_revenue DESC`,
+    params
+  );
+  res.json(rows.map((r) => ({ ...r, total_qty: Number(r.total_qty), total_revenue: Number(r.total_revenue) })));
+}));
+
 module.exports = router;

@@ -67,7 +67,7 @@ router.get('/board', staff, asyncHandler(async (req, res) => {
   const { rows: orders } = await pool.query(
     `SELECT w.*, i.name AS output_item_name, c.name AS customer_name
      FROM work_orders w LEFT JOIN items i ON i.id = w.output_item_id LEFT JOIN subledger_entities c ON c.id = w.customer_entity_id
-     WHERE w.status IN ('approved','in_progress') ORDER BY w.due_date IS NULL, w.due_date`
+     WHERE w.status IN ('approved','in_progress') ORDER BY COALESCE(w.occasion_date, w.due_date) IS NULL, COALESCE(w.occasion_date, w.due_date)`
   );
   const today = new Date().toISOString().slice(0, 10);
   const byStage = new Map(stages.map((s) => [s.id, { stage: s, orders: [] }]));
@@ -88,14 +88,21 @@ router.get('/board', staff, asyncHandler(async (req, res) => {
  * doesn't try to match "alerts-count" as a work-order id. */
 router.get('/alerts-count', staff, asyncHandler(async (req, res) => {
   const today = new Date().toISOString().slice(0, 10);
+  const { rows: companyRows } = await pool.query('SELECT tailoring_occasion_alert_days FROM companies ORDER BY created_at LIMIT 1');
+  const occasionAlertDays = Number(companyRows[0]?.tailoring_occasion_alert_days) || 3;
   const { rows } = await pool.query(
     `SELECT
        COUNT(*) FILTER (WHERE w.due_date < $1 AND w.status NOT IN ('completed','cancelled')) AS overdue,
-       COUNT(*) FILTER (WHERE s.code = 'ready' AND w.status NOT IN ('completed','cancelled')) AS ready
+       COUNT(*) FILTER (WHERE s.code = 'ready' AND w.status NOT IN ('completed','cancelled')) AS ready,
+       COUNT(*) FILTER (WHERE w.occasion_date IS NOT NULL AND w.occasion_date >= $1 AND julianday(w.occasion_date) - julianday($1) <= $2
+                        AND s.code NOT IN ('ready','delivered') AND w.status NOT IN ('completed','cancelled')) AS occasion_approaching
      FROM work_orders w LEFT JOIN work_order_stages s ON s.id = w.current_stage_id`,
-    [today]
+    [today, occasionAlertDays]
   );
-  res.json({ overdue: Number(rows[0].overdue) || 0, ready: Number(rows[0].ready) || 0 });
+  res.json({
+    overdue: Number(rows[0].overdue) || 0, ready: Number(rows[0].ready) || 0,
+    occasionApproaching: Number(rows[0].occasion_approaching) || 0,
+  });
 }));
 
 router.get('/:id', staff, asyncHandler(async (req, res) => {
@@ -120,16 +127,101 @@ router.get('/:id', staff, asyncHandler(async (req, res) => {
     `SELECT sl.*, s.label AS stage_label, u.full_name AS entered_by_name FROM work_order_stage_log sl JOIN work_order_stages s ON s.id = sl.stage_id
      LEFT JOIN users u ON u.id = sl.entered_by WHERE sl.work_order_id = $1 ORDER BY sl.entered_at`, [id]
   );
-  res.json({ ...rows[0], lines, components, labor, stageLog });
+  const { rows: fabricBailments } = await pool.query('SELECT * FROM customer_fabric_bailments WHERE work_order_id = $1 ORDER BY received_at', [id]);
+  const { rows: stageAssignments } = await pool.query(
+    `SELECT a.*, s.label AS stage_label, e.name AS employee_name FROM work_order_stage_assignments a
+     JOIN work_order_stages s ON s.id = a.stage_id JOIN subledger_entities e ON e.id = a.employee_entity_id
+     WHERE a.work_order_id = $1 ORDER BY s.sort_order`, [id]
+  );
+  res.json({ ...rows[0], lines, components, labor, stageLog, fabricBailments, stageAssignments });
 }));
 
 router.post('/', staff, asyncHandler(async (req, res) => {
-  const { kind, refType, refId, customerEntityId, bomId, outputItemId, plannedQty, sourceWarehouseId, targetWarehouseId, dueDate, note, lines } = req.body;
-  const result = await withTransaction((client) => wo.createWorkOrder(client, {
-    kind, refType, refId, customerEntityId, bomId, outputItemId, plannedQty, sourceWarehouseId, targetWarehouseId, dueDate, note, lines, createdBy: req.user.id,
-  }));
+  const {
+    kind, refType, refId, customerEntityId, bomId, outputItemId, plannedQty, sourceWarehouseId, targetWarehouseId, dueDate, note, lines,
+    occasionDate, urgency, isCustomerFabric, orderSubtype, referenceModel, customerFabric, stageAssignments,
+  } = req.body;
+  const result = await withTransaction(async (client) => {
+    const workOrder = await wo.createWorkOrder(client, {
+      kind, refType, refId, customerEntityId, bomId, outputItemId, plannedQty, sourceWarehouseId, targetWarehouseId, dueDate, note, lines, createdBy: req.user.id,
+      occasionDate, urgency, isCustomerFabric, orderSubtype, referenceModel,
+    });
+    // قماش العميل (أمانة) — سطر واحد أو أكثر عند الإنشاء مباشرة، بلا أي صلة بالمخزون (انظر
+    // تعليق الترحيل 041). اختياري: يمكن إضافته لاحقاً عبر /:id/fabric-bailments.
+    if (isCustomerFabric && Array.isArray(customerFabric)) {
+      for (const f of customerFabric) {
+        if (!f.description || !(Number(f.qty) > 0)) continue;
+        await client.query(
+          `INSERT INTO customer_fabric_bailments (work_order_id, description, qty, unit, note, created_by) VALUES ($1,$2,$3,$4,$5,$6)`,
+          [workOrder.id, f.description, f.qty, f.unit || null, f.note || null, req.user.id]
+        );
+      }
+    }
+    // عامل + أجر بالقطعة لكل مرحلة (اختياري عند الإنشاء) — نفس work_order_stage_assignments.
+    if (Array.isArray(stageAssignments)) {
+      for (const a of stageAssignments) {
+        if (!a.stageId || !a.employeeEntityId) continue;
+        await client.query(
+          `INSERT INTO work_order_stage_assignments (work_order_id, stage_id, employee_entity_id, piece_rate) VALUES ($1,$2,$3,$4)`,
+          [workOrder.id, a.stageId, a.employeeEntityId, Number(a.pieceRate) || 0]
+        );
+      }
+    }
+    return workOrder;
+  });
   await recovery.logSecurityEvent(pool, { eventType: 'work_order_created', userId: req.user.id, email: req.user.username, detail: `إنشاء أمر عمل "${result.doc_no}"` });
   res.status(201).json(result);
+}));
+
+// قماش العميل (أمانة) — إضافة/إرجاع، لأمر تفصيل قائم مُعلَّم is_customer_fabric.
+router.post('/:id/fabric-bailments', staff, asyncHandler(async (req, res) => {
+  const { description, qty, unit, note } = req.body;
+  if (!description || !(Number(qty) > 0)) throw new ApiError(400, 'الوصف والكمية مطلوبان');
+  const { rows } = await pool.query(
+    `INSERT INTO customer_fabric_bailments (work_order_id, description, qty, unit, note, created_by) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+    [req.params.id, description, qty, unit || null, note || null, req.user.id]
+  );
+  await recovery.logSecurityEvent(pool, { eventType: 'fabric_bailment_received', userId: req.user.id, email: req.user.username, detail: `استلام قماش عميل (أمانة) لأمر عمل` });
+  res.status(201).json(rows[0]);
+}));
+router.get('/:id/fabric-bailments', staff, asyncHandler(async (req, res) => {
+  const { rows } = await pool.query('SELECT * FROM customer_fabric_bailments WHERE work_order_id = $1 ORDER BY received_at', [req.params.id]);
+  res.json(rows);
+}));
+router.post('/fabric-bailments/:bailmentId/return', staff, asyncHandler(async (req, res) => {
+  const { returnedQty } = req.body;
+  if (!(Number(returnedQty) >= 0)) throw new ApiError(400, 'الكمية المُرجَعة غير صحيحة');
+  const { rows } = await pool.query(
+    `UPDATE customer_fabric_bailments SET returned_qty = returned_qty + $1, returned_at = now() WHERE id = $2 RETURNING *`,
+    [returnedQty, req.params.bailmentId]
+  );
+  if (!rows[0]) throw new ApiError(404, 'سجل الأمانة غير موجود');
+  await recovery.logSecurityEvent(pool, { eventType: 'fabric_bailment_returned', userId: req.user.id, email: req.user.username, detail: `إرجاع قماش عميل (أمانة)` });
+  res.json(rows[0]);
+}));
+
+// عامل + أجر بالقطعة لمرحلة على أمر قائم (طلب H) — يُستحَق الأجر تلقائياً عند الوصول الفعلي
+// لتلك المرحلة عبر advanceStage الموجود أصلاً، لا عند الإنشاء.
+router.put('/:id/stage-assignments', staff, asyncHandler(async (req, res) => {
+  const { stageId, employeeEntityId, pieceRate } = req.body;
+  if (!stageId || !employeeEntityId) throw new ApiError(400, 'المرحلة والعامل مطلوبان');
+  const { rows } = await pool.query(
+    `INSERT INTO work_order_stage_assignments (work_order_id, stage_id, employee_entity_id, piece_rate)
+     VALUES ($1,$2,$3,$4)
+     ON CONFLICT (work_order_id, stage_id) DO UPDATE SET employee_entity_id = $3, piece_rate = $4
+     RETURNING *`,
+    [req.params.id, stageId, employeeEntityId, Number(pieceRate) || 0]
+  );
+  res.json(rows[0]);
+}));
+router.get('/:id/stage-assignments', staff, asyncHandler(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT a.*, s.label AS stage_label, e.name AS employee_name FROM work_order_stage_assignments a
+     JOIN work_order_stages s ON s.id = a.stage_id JOIN subledger_entities e ON e.id = a.employee_entity_id
+     WHERE a.work_order_id = $1 ORDER BY s.sort_order`,
+    [req.params.id]
+  );
+  res.json(rows);
 }));
 
 router.post('/:id/approve', approverOnly, asyncHandler(async (req, res) => {
@@ -185,7 +277,7 @@ router.post('/:id/cancel', staff, asyncHandler(async (req, res) => {
  * cash/bank invoice never touched 1100 AR and so has nothing to settle a deposit against). */
 router.post('/:id/invoice', staff, asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const { cashierId, payMethod, payEntityId, payMethodLabel, unitPrice, qty, isFullTaxInvoice } = req.body;
+  const { cashierId, payMethod, payEntityId, payMethodLabel, unitPrice, qty, isFullTaxInvoice, extraItems } = req.body;
   const result = await withTransaction(async (client) => {
     const { rows } = await client.query('SELECT * FROM work_orders WHERE id = $1', [id]);
     const workOrder = rows[0];
@@ -194,11 +286,22 @@ router.post('/:id/invoice', staff, asyncHandler(async (req, res) => {
     if (!workOrder.customer_entity_id) throw new ApiError(400, 'أمر العمل بلا عميل محدَّد');
     if (!workOrder.output_item_id) throw new ApiError(400, 'أمر العمل بلا صنف/خدمة ناتجة يمكن فوترتها');
 
+    // بنود إضافية مستقلة (تطريز/تكسير/إكسسوارات...، كل منها بسعره وتكلفته الخاصين) — تُضاف
+    // لفاتورة الأمر نفسها عبر مصفوفة items المتعددة التي يدعمها performCheckout أصلاً (ليست
+    // مكوّناً يُحتسَب ضمن تكلفة WIP، بل صنف/خدمة منفصلة تُباع وتُفوتَر معه مباشرة).
+    const items = [{ itemId: workOrder.output_item_id, qty: Number(qty) || Number(workOrder.produced_qty) || 1, unitPriceOverride: Number(unitPrice), taxableOverride: true }];
+    if (Array.isArray(extraItems)) {
+      for (const e of extraItems) {
+        if (!e.itemId || !(Number(e.qty) > 0)) continue;
+        items.push({ itemId: e.itemId, qty: Number(e.qty), unitPriceOverride: Number(e.unitPrice), taxableOverride: true });
+      }
+    }
+
     const invoice = await performCheckout(client, req.user, {
       cashierId, warehouseId: workOrder.target_warehouse_id || workOrder.source_warehouse_id,
       payMethod: payMethod || 'credit_customer', payEntityId, payMethodLabel,
       customerId: workOrder.customer_entity_id, isFullTaxInvoice,
-      items: [{ itemId: workOrder.output_item_id, qty: Number(qty) || Number(workOrder.produced_qty) || 1, unitPriceOverride: Number(unitPrice), taxableOverride: true }],
+      items,
       sourceWorkOrderId: id,
     });
 
