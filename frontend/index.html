@@ -52,7 +52,12 @@
         <option value="retail">تجزئة / ملابس</option>
         <option value="laundry">مغسلة</option>
         <option value="services">خدمات</option>
-        <option value="factory">مصنع</option>
+        <option value="factory">مصنع / معمل حلويات</option>
+        <option value="distributor">موزع</option>
+        <option value="fabric_tailoring">خياطة وأقمشة</option>
+        <option value="produce">خضار وفواكه</option>
+        <option value="car_service">مركز خدمة سيارات</option>
+        <option value="custom">مخصّص (عرض كل الشاشات)</option>
         <option value="other">أخرى</option>
       </select>
     </div>
@@ -509,7 +514,23 @@
           </div>
           <div class="field"><label>قيمة التأمين الافتراضية لكل وحدة</label><input id="itBorrowDeposit" type="number" step="0.01" value="0"></div>
         </div>
+        <div class="field-row">
+          <div class="field"><label>الباركود (اختياري)</label><input id="itBarcode" placeholder="يُمسح بالقارئ أو يُكتب يدوياً"></div>
+          <div class="field"><label>صنف أصلي (متغير من)</label><select id="itParent"><option value="">— ليس متغيراً —</option></select></div>
+          <div class="field" style="flex:0 0 auto; display:flex; align-items:center; gap:8px; margin-bottom:0;">
+            <input type="checkbox" id="itUsesBatches" style="width:auto;">
+            <label style="margin-bottom:0;">يُدار بنظام الدفعات/الرولات (دفعة لكل استلام، برصيد متبقٍّ خاص بها)</label>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field"><label>وحدة التخزين (اختياري)</label><select id="itStockUnit"><option value="">— الوحدة النصية أعلاه —</option></select></div>
+          <div class="field"><label>وحدة الشراء (اختياري)</label><select id="itPurchaseUnit"><option value="">— نفس وحدة التخزين —</option></select></div>
+          <div class="field"><label>وحدة البيع (اختياري)</label><select id="itSellUnit"><option value="">— نفس وحدة التخزين —</option></select></div>
+        </div>
+        <div id="itCustomFieldsWrap"></div>
+        <input type="hidden" id="itEditingId">
         <button class="btn btn-blue" id="addItemBtn">إضافة صنف</button>
+        <button class="btn" id="cancelEditItemBtn" style="display:none;">إلغاء التعديل</button>
       </div>
       <div class="field-row" style="align-items:center;">
         <div class="field"><label>عرض</label>
@@ -915,7 +936,12 @@
                   <option value="retail">تجزئة / ملابس</option>
                   <option value="laundry">مغسلة</option>
                   <option value="services">خدمات</option>
-                  <option value="factory">مصنع</option>
+                  <option value="factory">مصنع / معمل حلويات</option>
+                  <option value="distributor">موزع</option>
+                  <option value="fabric_tailoring">خياطة وأقمشة</option>
+                  <option value="produce">خضار وفواكه</option>
+                  <option value="car_service">مركز خدمة سيارات</option>
+                  <option value="custom">مخصّص (عرض كل الشاشات)</option>
                   <option value="other">أخرى</option>
                 </select>
               </div>
@@ -1590,6 +1616,89 @@
             </div>
           </div>
 
+          <div class="settings-panel" id="sp-units">
+            <div class="panel-header"><h2>وحدات القياس</h2></div>
+            <div class="form-card" style="max-width:640px;">
+              <div style="font-size:12px; color:var(--muted); margin-bottom:14px; line-height:1.7;">وحدات القياس المتاحة للأصناف (قطعة، كجم، متر، كرتون...) ومنازلها العشرية. التحويل بين الوحدات لكل صنف يُضبط من بطاقة الصنف نفسها.</div>
+              <div class="field-row">
+                <div class="field"><label>رمز الوحدة</label><input id="unCode" placeholder="box"></div>
+                <div class="field"><label>الاسم بالعربية</label><input id="unName" placeholder="صندوق"></div>
+                <div class="field"><label>عدد المنازل العشرية</label><input id="unDecimals" type="number" min="0" max="3" value="0"></div>
+              </div>
+              <button class="btn btn-blue" id="addUnitBtn">إضافة وحدة</button>
+              <div id="unitsMsg" class="msg" style="display:none; margin-top:8px;"></div>
+            </div>
+            <table><thead><tr><th>الرمز</th><th>الاسم</th><th>المنازل العشرية</th><th>الحالة</th></tr></thead><tbody id="unitsBody"></tbody></table>
+          </div>
+
+          <div class="settings-panel" id="sp-price-lists">
+            <div class="panel-header"><h2>قوائم الأسعار</h2></div>
+            <div class="form-card" style="max-width:640px;">
+              <div style="font-size:12px; color:var(--muted); margin-bottom:14px; line-height:1.7;">أكثر من قائمة سعر (تجزئة/جملة/سعر عقد لعميل محدد). لربط عميل بقائمة أسعار معينة، افتح بطاقة العميل. سعر الجملة يُطبَّق تلقائياً عند بلوغ الكمية الدنيا المحددة لكل صنف ضمن القائمة.</div>
+              <div class="field-row">
+                <div class="field" style="flex:2;"><label>اسم القائمة</label><input id="plName" placeholder="مثال: سعر عقد — عميل كبير"></div>
+                <div class="field"><label>النوع</label>
+                  <select id="plKind"><option value="retail">تجزئة</option><option value="wholesale">جملة</option><option value="customer_specific">عقد عميل محدد</option><option value="other">أخرى</option></select>
+                </div>
+              </div>
+              <button class="btn btn-blue" id="addPriceListBtn">إضافة قائمة</button>
+              <div id="priceListsMsg" class="msg" style="display:none; margin-top:8px;"></div>
+            </div>
+            <table><thead><tr><th>الاسم</th><th>النوع</th><th>افتراضية</th><th></th></tr></thead><tbody id="priceListsBody"></tbody></table>
+
+            <div id="plItemsPanel" class="form-card" style="display:none; margin-top:16px;">
+              <div class="panel-header"><h3 id="plItemsTitle" style="margin:0;"></h3></div>
+              <div class="field-row">
+                <div class="field"><label>الصنف</label><select id="pliItem"></select></div>
+                <div class="field"><label>الوحدة (اختياري)</label><select id="pliUnit"></select></div>
+                <div class="field"><label>حد أدنى للكمية</label><input id="pliMinQty" type="number" step="0.001" value="0"></div>
+                <div class="field"><label>السعر</label><input id="pliPrice" type="number" step="0.01"></div>
+              </div>
+              <button class="btn btn-blue" id="addPriceListItemBtn">حفظ السعر</button>
+              <table style="margin-top:12px;"><thead><tr><th>الصنف</th><th>الوحدة</th><th>الحد الأدنى</th><th>السعر</th><th></th></tr></thead><tbody id="plItemsBody"></tbody></table>
+              <button class="btn" id="bulkUpdatePricesBtn" style="margin-top:12px;">تحديث جماعي للأسعار</button>
+            </div>
+          </div>
+
+          <div class="settings-panel" id="sp-custom-fields">
+            <div class="panel-header"><h2>الحقول المخصصة</h2></div>
+            <div class="form-card" style="max-width:720px;">
+              <div style="font-size:12px; color:var(--muted); margin-bottom:14px; line-height:1.7;">حقول إضافية تظهر في بطاقة الصنف (أو العميل/المورد لاحقاً) حسب نوع النشاط المختار في بيانات المنشأة — مثال: اللون والعرض لنشاط "خياطة وأقمشة". اتركها فارغة لتظهر لكل الأنشطة.</div>
+              <div class="field-row">
+                <div class="field"><label>نوع الكيان</label>
+                  <select id="cfEntityType"><option value="item">صنف</option><option value="customer">عميل</option><option value="supplier">مورد</option></select>
+                </div>
+                <div class="field"><label>مفتاح الحقل (إنجليزي، بدون مسافات)</label><input id="cfKey" placeholder="warranty_months"></div>
+                <div class="field"><label>الاسم المعروض</label><input id="cfLabel" placeholder="مدة الضمان (أشهر)"></div>
+              </div>
+              <div class="field-row">
+                <div class="field"><label>نوع البيانات</label>
+                  <select id="cfType"><option value="text">نص</option><option value="number">رقم</option><option value="date">تاريخ</option><option value="select">قائمة اختيار</option><option value="attachment">مرفق</option></select>
+                </div>
+                <div class="field"><label>خيارات القائمة (مفصولة بفاصلة، لنوع "قائمة اختيار" فقط)</label><input id="cfOptions" placeholder="أحمر, أزرق, أخضر"></div>
+                <div class="field"><label>يظهر فقط لنشاط (اختياري)</label>
+                  <select id="cfBizType">
+                    <option value="">كل الأنشطة</option>
+                    <option value="restaurant">مطعم</option><option value="retail">تجزئة / ملابس</option><option value="laundry">مغسلة</option>
+                    <option value="services">خدمات</option><option value="factory">مصنع / معمل حلويات</option><option value="distributor">موزع</option>
+                    <option value="fabric_tailoring">خياطة وأقمشة</option><option value="produce">خضار وفواكه</option><option value="car_service">مركز خدمة سيارات</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field-row" style="align-items:center;">
+                <div class="field" style="flex:0 0 auto; display:flex; align-items:center; gap:8px; margin-bottom:0;">
+                  <input type="checkbox" id="cfRequired" style="width:auto;"><label style="margin-bottom:0;">مطلوب</label>
+                </div>
+                <div class="field" style="flex:0 0 auto; display:flex; align-items:center; gap:8px; margin-bottom:0;">
+                  <input type="checkbox" id="cfSearchable" style="width:auto;"><label style="margin-bottom:0;">قابل للبحث</label>
+                </div>
+              </div>
+              <button class="btn btn-blue" id="addCustomFieldBtn">إضافة حقل</button>
+              <div id="customFieldsMsg" class="msg" style="display:none; margin-top:8px;"></div>
+            </div>
+            <table><thead><tr><th>الكيان</th><th>الاسم</th><th>النوع</th><th>يظهر لنشاط</th><th>الحالة</th></tr></thead><tbody id="customFieldsBody"></tbody></table>
+          </div>
+
         </div>
       </div>
     </div>
@@ -1677,6 +1786,7 @@
 <script src="js/reservations.js"></script>
 <script src="js/fiscalYears.js"></script>
 <script src="js/vendorLicensing.js"></script>
+<script src="js/unitsPricing.js"></script>
 <script src="js/settingsTree.js"></script>
 <script src="js/reportsCommon.js"></script>
 <script src="js/reportsTree.js"></script>

@@ -18,6 +18,11 @@
 //
 // `roles` on a leaf restricts which logged-in roles may see/open it (defaults to admin-only,
 // matching every existing settings screen today — see main.js's ROLE_APPS/ROLE_POS_SUBTABS).
+// `bizTypes` on a leaf (or a whole category) restricts it to facilities whose
+// companies.business_type is in that list — e.g. the fabric/tailoring screens below only
+// show up when the facility chose "خياطة وأقمشة" at setup/settings. Omitting it (every
+// pre-existing leaf) means "show for every business type", so no existing install's
+// settings tree changes at all.
 
 const SETTINGS_TREE = [
   {
@@ -81,6 +86,13 @@ const SETTINGS_TREE = [
     ],
   },
   {
+    id: 'units-pricing', label: 'الوحدات والتسعير', children: [
+      { id: 'units', label: 'وحدات القياس', render: renderUnitsPanel },
+      { id: 'price-lists', label: 'قوائم الأسعار', render: renderPriceListsPanel },
+      { id: 'custom-fields', label: 'الحقول المخصصة', render: renderCustomFieldsPanel },
+    ],
+  },
+  {
     id: 'system', label: 'النظام', children: [
       { id: 'backup', label: 'النسخ الاحتياطي والاستعادة', render: renderBackupSection },
       { id: 'device', label: 'أداء الجهاز والدعم الفني', render: renderDevicePerformanceSection },
@@ -130,9 +142,13 @@ function saveSettingsTreeState(patch) {
 }
 
 function leafAllowed(leaf) {
-  return !leaf.roles || leaf.roles.includes(currentUser?.role);
+  if (leaf.roles && !leaf.roles.includes(currentUser?.role)) return false;
+  if (companyCache?.business_type === 'custom') return true;
+  if (leaf.bizTypes && !leaf.bizTypes.includes(companyCache?.business_type)) return false;
+  return true;
 }
 function categoryVisibleChildren(cat) {
+  if (companyCache?.business_type !== 'custom' && cat.bizTypes && !cat.bizTypes.includes(companyCache?.business_type)) return [];
   return cat.children.filter(leafAllowed);
 }
 function findLeaf(leafId) {

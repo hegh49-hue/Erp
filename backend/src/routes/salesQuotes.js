@@ -7,6 +7,7 @@ const { pool, withTransaction } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { requireRole } = require('../middleware/auth');
 const { nextDocNumber, computeLine, applyDocumentDiscount } = require('../services/docNumbering');
+const { toStockQtyForLine } = require('../services/units');
 const { round2 } = require('../services/money');
 const recovery = require('../services/recovery');
 const { getAttachments, mountAttachmentRoutes } = require('../services/salesAttachments');
@@ -33,10 +34,11 @@ async function replaceLines(client, quoteId, lines) {
     const taxStatus = ['subject', 'zero_rated', 'exempt'].includes(l.taxStatus) ? l.taxStatus : 'subject';
     const { lineSubtotal, lineTax, lineTotal } = computeLine({ qty: l.qty, unitPrice: l.unitPrice || 0, discountPercent: l.discountPercent || 0, taxStatus });
     subtotal += lineSubtotal; taxTotal += lineTax;
+    const stockQty = await toStockQtyForLine(client, l.itemId, l.qty, l.unitId);
     await client.query(
-      `INSERT INTO sales_quote_lines (quote_id, item_id, qty, unit_price, discount_percent, tax_status, line_subtotal, line_tax, line_total)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-      [quoteId, l.itemId, l.qty, l.unitPrice || 0, l.discountPercent || 0, taxStatus, lineSubtotal, lineTax, lineTotal]
+      `INSERT INTO sales_quote_lines (quote_id, item_id, qty, unit_price, discount_percent, tax_status, line_subtotal, line_tax, line_total, unit_id, entered_qty)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+      [quoteId, l.itemId, stockQty, l.unitPrice || 0, l.discountPercent || 0, taxStatus, lineSubtotal, lineTax, lineTotal, l.unitId || null, l.qty]
     );
   }
   return { subtotal: round2(subtotal), taxTotal: round2(taxTotal) };
@@ -185,9 +187,9 @@ router.post('/:id/convert-to-order', staff, asyncHandler(async (req, res) => {
       const discountedSubtotal = round2(l.line_subtotal * discountFactor);
       const discountedTax = round2(l.line_tax * discountFactor);
       await client.query(
-        `INSERT INTO sales_order_lines (order_id, item_id, qty, unit_price, discount_percent, tax_status, line_subtotal, line_tax, line_total)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-        [order.id, l.item_id, l.qty, l.unit_price, l.discount_percent, l.tax_status, discountedSubtotal, discountedTax, round2(discountedSubtotal + discountedTax)]
+        `INSERT INTO sales_order_lines (order_id, item_id, qty, unit_price, discount_percent, tax_status, line_subtotal, line_tax, line_total, unit_id, entered_qty)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+        [order.id, l.item_id, l.qty, l.unit_price, l.discount_percent, l.tax_status, discountedSubtotal, discountedTax, round2(discountedSubtotal + discountedTax), l.unit_id, l.entered_qty]
       );
     }
     await client.query(`UPDATE sales_quotes SET status = 'converted', updated_at = now() WHERE id = $1`, [id]);

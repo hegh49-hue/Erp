@@ -11,6 +11,8 @@ const { postJournalEntry } = require('./accounting');
 const { getAccountByCode, issueStock, receiveStock } = require('./inventory');
 const { computeBusinessDate } = require('./businessDay');
 const { dueDateFromTerms } = require('./docNumbering');
+const { itemFactorToStock, deductFromBatch } = require('./units');
+const { resolvePrice, checkBelowCost } = require('./priceLists');
 const { ApiError } = require('../middleware/asyncHandler');
 
 function toTLV(tag, value) {
@@ -68,18 +70,49 @@ async function performCheckout(client, user, body) {
   if (requiresWarehouse && !warehouseId) throw new ApiError(400, 'يرجى اختيار المستودع — السلة تحتوي أصنافاً سلعية');
   const effectiveWarehouseId = requiresWarehouse ? warehouseId : (warehouseId || null);
 
+  // Fetched before the line loop (not after, as before) because unit-aware price resolution
+  // below needs the customer's own price-list/tier assignment.
+  let customerEntity = null;
+  if (customerId) {
+    const { rows: custRows } = await client.query('SELECT * FROM subledger_entities WHERE id = $1', [customerId]);
+    customerEntity = custRows[0];
+    if (!customerEntity) throw new ApiError(400, 'عميل غير موجود');
+  }
+
   let subtotal = 0, vat = 0, cogsTotal = 0;
   const lineDetails = [];
+  const belowCostWarnings = [];
   for (const line of items) {
     const item = itemsById.get(line.itemId);
     if (!item) throw new ApiError(400, 'صنف غير موجود');
     const qty = Number(line.qty);
     if (!(qty > 0)) throw new ApiError(400, 'كمية غير صحيحة');
+    // `unitId` is whatever the cashier/line explicitly chose to enter/sell in (e.g. "كرتون"
+    // instead of the item's plain stock unit); `factor` converts that into the item's
+    // STOCK-unit quantity, which is the only quantity issueStock()/BOM scaling/COGS ever
+    // use. `qty` itself (the entered amount) stays what pricing/receipt-printing/
+    // quantity-break thresholds use — see migration 035's header note on why qty vs
+    // entered_qty are kept separate everywhere. Deliberately NOT defaulting to
+    // item.sell_unit_id when the caller omits it: an order/quote-sourced invoice line (see
+    // routes/salesInvoices.js's from-order handler) passes its qty already converted to the
+    // stock unit and must NOT have a second conversion silently reapplied here — the POS
+    // cart UI is responsible for defaulting its own unit picker to the item's sell unit and
+    // sending that explicitly as line.unitId.
+    const unitId = line.unitId || null;
+    const factor = unitId ? await itemFactorToStock(client, item, unitId) : 1;
+    const stockQty = qty * factor;
+
     // Lines generated from a sales order/quote carry their own already-negotiated,
-    // already-discounted, tax-inclusive effective unit price instead of the catalog's current
-    // item.price — e.g. a till sale's price can have moved since the order was agreed, and the
-    // order's own line-level discount must survive into the invoice.
-    const effectiveUnitPrice = line.unitPriceOverride != null ? Number(line.unitPriceOverride) : Number(item.price);
+    // already-discounted, tax-inclusive effective unit price instead of a freshly resolved
+    // catalog/price-list price — e.g. a till sale's price can have moved since the order was
+    // agreed, and the order's own line-level discount must survive into the invoice.
+    let effectiveUnitPrice;
+    if (line.unitPriceOverride != null) {
+      effectiveUnitPrice = Number(line.unitPriceOverride);
+    } else {
+      const resolved = await resolvePrice(client, { item, unitId, qty, customerEntity });
+      effectiveUnitPrice = resolved.price;
+    }
     const effectiveTaxable = line.taxableOverride != null ? !!line.taxableOverride : item.taxable;
     const lineTotal = effectiveUnitPrice * qty;
     let lineVat = 0;
@@ -91,7 +124,7 @@ async function performCheckout(client, user, body) {
     if (bom) {
       let lineCost = 0;
       for (const comp of bom.components) {
-        const componentQty = (comp.qty * qty) / bom.outputQty;
+        const componentQty = (comp.qty * stockQty) / bom.outputQty;
         const stock = await issueStock(client, {
           itemId: comp.componentItemId, warehouseId: effectiveWarehouseId, qty: componentQty,
           moveDate: new Date().toISOString().slice(0, 10), note: `استهلاك وصفة — بيع نقاط البيع`,
@@ -99,25 +132,30 @@ async function performCheckout(client, user, body) {
         });
         lineCost += stock.unitCost * componentQty;
       }
-      unitCost = lineCost / qty;
+      unitCost = stockQty > 0 ? lineCost / stockQty : 0;
       cogsTotal += lineCost;
     } else if (item.is_stock_tracked) {
-      const stock = await issueStock(client, {
-        itemId: item.id, warehouseId: effectiveWarehouseId, qty, moveDate: new Date().toISOString().slice(0, 10),
-        note: 'بيع نقاط البيع', refType: 'pos_sale', createdBy: user.id,
-      });
+      const stock = line.batchId
+        ? await deductFromBatch(client, {
+            batchId: line.batchId, qty: stockQty, moveDate: new Date().toISOString().slice(0, 10),
+            note: 'بيع نقاط البيع', refType: 'pos_sale', refId: null, createdBy: user.id,
+          })
+        : await issueStock(client, {
+            itemId: item.id, warehouseId: effectiveWarehouseId, qty: stockQty, moveDate: new Date().toISOString().slice(0, 10),
+            note: 'بيع نقاط البيع', refType: 'pos_sale', createdBy: user.id,
+          });
       unitCost = stock.unitCost;
-      cogsTotal += unitCost * qty;
+      cogsTotal += unitCost * stockQty;
     }
-    lineDetails.push({ item, qty, unitPrice: effectiveUnitPrice, taxable: effectiveTaxable, unitCost });
+    if (line.unitPriceOverride == null) {
+      const { belowCost } = checkBelowCost(effectiveUnitPrice, unitCost * factor);
+      if (belowCost) belowCostWarnings.push({ itemId: item.id, name: item.name, unitPrice: effectiveUnitPrice, unitCost: unitCost * factor });
+    }
+    lineDetails.push({ item, qty: stockQty, enteredQty: qty, unitId, batchId: line.batchId || null, unitPrice: effectiveUnitPrice, taxable: effectiveTaxable, unitCost });
   }
 
   let loyaltyDiscount = 0, pointsRedeemed = 0;
-  let customerEntity = null;
-  if (customerId) {
-    const { rows: custRows } = await client.query('SELECT * FROM subledger_entities WHERE id = $1', [customerId]);
-    customerEntity = custRows[0];
-    if (!customerEntity) throw new ApiError(400, 'عميل غير موجود');
+  if (customerEntity) {
     pointsRedeemed = Math.max(0, parseInt(loyaltyPointsToRedeem, 10) || 0);
     const availablePoints = Number(customerEntity.extra?.loyaltyPoints) || 0;
     if (pointsRedeemed > availablePoints) throw new ApiError(400, `رصيد النقاط غير كافٍ (المتاح: ${availablePoints})`);
@@ -223,13 +261,15 @@ async function performCheckout(client, user, body) {
   const invoice = invRows[0];
   for (const d of lineDetails) {
     await client.query(
-      `INSERT INTO pos_invoice_lines (invoice_id, item_id, qty, unit_price, taxable, unit_cost) VALUES ($1,$2,$3,$4,$5,$6)`,
-      [invoice.id, d.item.id, d.qty, d.unitPrice, d.taxable, d.unitCost]
+      `INSERT INTO pos_invoice_lines (invoice_id, item_id, qty, unit_price, taxable, unit_cost, unit_id, entered_qty, batch_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [invoice.id, d.item.id, d.qty, d.unitPrice, d.taxable, d.unitCost, d.unitId || null, d.enteredQty, d.batchId || null]
     );
   }
   return {
     ...invoice,
-    lines: lineDetails.map((d) => ({ itemId: d.item.id, name: d.item.name, qty: d.qty, price: d.unitPrice })),
+    lines: lineDetails.map((d) => ({ itemId: d.item.id, name: d.item.name, qty: d.enteredQty, price: d.unitPrice, unitId: d.unitId })),
+    belowCostWarnings,
     customer_vat_number: customerEntity?.extra?.vatNumber || null,
     customer_trade_name: customerEntity?.extra?.tradeName || null,
     customer_entity_name: customerEntity?.name || null,

@@ -6,6 +6,7 @@ const { pool, withTransaction } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { requireRole } = require('../middleware/auth');
 const { nextDocNumber, computeLine } = require('../services/docNumbering');
+const { toStockQtyForLine } = require('../services/units');
 const recovery = require('../services/recovery');
 const { getAttachments, mountAttachmentRoutes } = require('../services/salesAttachments');
 
@@ -25,15 +26,19 @@ async function fetchOrderLines(client, orderId) {
   }));
 }
 
+/** Same qty/entered_qty/unit_id convention as purchase_order_lines — stored `qty` is always
+ * the item's stock-unit quantity, so invoiced_qty tracking against pos_invoice_lines.qty
+ * stays valid regardless of which unit the order was entered in. */
 async function insertOrderLines(client, orderId, lines) {
   for (const l of lines) {
     if (!l.itemId || !(Number(l.qty) > 0)) continue;
     const taxStatus = ['subject', 'zero_rated', 'exempt'].includes(l.taxStatus) ? l.taxStatus : 'subject';
     const { lineSubtotal, lineTax, lineTotal } = computeLine({ qty: l.qty, unitPrice: l.unitPrice || 0, discountPercent: l.discountPercent || 0, taxStatus });
+    const stockQty = await toStockQtyForLine(client, l.itemId, l.qty, l.unitId);
     await client.query(
-      `INSERT INTO sales_order_lines (order_id, item_id, qty, unit_price, discount_percent, tax_status, line_subtotal, line_tax, line_total)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-      [orderId, l.itemId, l.qty, l.unitPrice || 0, l.discountPercent || 0, taxStatus, lineSubtotal, lineTax, lineTotal]
+      `INSERT INTO sales_order_lines (order_id, item_id, qty, unit_price, discount_percent, tax_status, line_subtotal, line_tax, line_total, unit_id, entered_qty)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+      [orderId, l.itemId, stockQty, l.unitPrice || 0, l.discountPercent || 0, taxStatus, lineSubtotal, lineTax, lineTotal, l.unitId || null, l.qty]
     );
   }
 }

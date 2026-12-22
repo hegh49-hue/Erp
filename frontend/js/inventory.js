@@ -54,7 +54,68 @@ const ITEM_NATURE_LABELS = { goods: 'سلعي', service: 'خدمي' };
 document.getElementById('itNature').addEventListener('change', (e) => {
   document.getElementById('itTypeWrap').style.display = e.target.value === 'service' ? 'none' : 'block';
 });
+
+let cachedUnits = [];
+async function loadUnits() { cachedUnits = await Api.get(`/units?bizType=${companyCache?.business_type || ''}`); return cachedUnits; }
+function unitOptionsHtml(selectedId) {
+  return '<option value="">—</option>' + cachedUnits.map((u) => `<option value="${u.id}" ${u.id === selectedId ? 'selected' : ''}>${escapeHtml(u.name_ar)}</option>`).join('');
+}
+function parentItemOptionsHtml(selectedId, excludeId) {
+  return '<option value="">— ليس متغيراً —</option>' + cachedItemsManagement
+    .filter((i) => i.id !== excludeId && !i.parent_item_id)
+    .map((i) => `<option value="${i.id}" ${i.id === selectedId ? 'selected' : ''}>${escapeHtml(i.name)}</option>`).join('');
+}
+async function refreshItemFormPickers() {
+  await loadUnits();
+  document.getElementById('itStockUnit').innerHTML = unitOptionsHtml(document.getElementById('itStockUnit').value);
+  document.getElementById('itPurchaseUnit').innerHTML = unitOptionsHtml(document.getElementById('itPurchaseUnit').value);
+  document.getElementById('itSellUnit').innerHTML = unitOptionsHtml(document.getElementById('itSellUnit').value);
+  document.getElementById('itParent').innerHTML = parentItemOptionsHtml(document.getElementById('itParent').value, document.getElementById('itEditingId').value);
+}
+
+/** Renders whatever custom fields this facility's activity template defines for items
+ * (server-driven — see custom_field_defs/migration 035), with any already-saved values
+ * pre-filled when editing. Nothing shown at all for a template with none configured yet. */
+let cachedItemCustomFieldDefs = [];
+async function renderItemCustomFields(values) {
+  cachedItemCustomFieldDefs = await Api.get(`/custom-fields/item?bizType=${companyCache?.business_type || ''}`);
+  const wrap = document.getElementById('itCustomFieldsWrap');
+  if (cachedItemCustomFieldDefs.length === 0) { wrap.innerHTML = ''; return; }
+  const byKey = new Map((values || []).map((v) => [v.fieldKey, v.value]));
+  wrap.innerHTML = '<div class="field-row">' + cachedItemCustomFieldDefs.map((d) => {
+    const val = byKey.get(d.fieldKey);
+    const req = d.is_required ? ' required' : '';
+    let input;
+    if (d.field_type === 'select') {
+      const options = d.select_options ? JSON.parse(d.select_options) : [];
+      input = `<select class="it-cf-input" data-key="${d.field_key}"${req}><option value="">—</option>${options.map((o) => `<option value="${escapeHtml(o)}" ${o === val ? 'selected' : ''}>${escapeHtml(o)}</option>`).join('')}</select>`;
+    } else {
+      const type = d.field_type === 'number' ? 'number' : d.field_type === 'date' ? 'date' : 'text';
+      input = `<input class="it-cf-input" data-key="${d.field_key}" type="${type}" value="${val != null ? escapeHtml(String(val)) : ''}"${req}>`;
+    }
+    return `<div class="field"><label>${escapeHtml(d.label)}${d.is_required ? ' *' : ''}</label>${input}</div>`;
+  }).join('') + '</div>';
+}
+function collectCustomFieldValues() {
+  const out = {};
+  document.querySelectorAll('#itCustomFieldsWrap .it-cf-input').forEach((el) => { out[el.dataset.key] = el.value || null; });
+  return out;
+}
+
+function resetItemForm() {
+  document.getElementById('itEditingId').value = '';
+  document.getElementById('itName').value = ''; document.getElementById('itPrice').value = ''; document.getElementById('itCategory').value = '';
+  document.getElementById('itBarcode').value = ''; document.getElementById('itParent').value = ''; document.getElementById('itUsesBatches').checked = false;
+  document.getElementById('itStockUnit').value = ''; document.getElementById('itPurchaseUnit').value = ''; document.getElementById('itSellUnit').value = '';
+  document.getElementById('itBorrowable').checked = false; document.getElementById('itBorrowDeposit').value = '0';
+  document.getElementById('addItemBtn').textContent = 'إضافة صنف';
+  document.getElementById('cancelEditItemBtn').style.display = 'none';
+  renderItemCustomFields([]);
+}
+document.getElementById('cancelEditItemBtn').onclick = resetItemForm;
+
 document.getElementById('addItemBtn').onclick = async () => {
+  const editingId = document.getElementById('itEditingId').value;
   const name = document.getElementById('itName').value.trim();
   const nature = document.getElementById('itNature').value;
   const category = document.getElementById('itCategory').value.trim() || 'عام';
@@ -65,11 +126,22 @@ document.getElementById('addItemBtn').onclick = async () => {
   const isSellable = document.getElementById('itSellable').value === 'yes';
   const isBorrowable = document.getElementById('itBorrowable').checked;
   const borrowDepositAmount = parseFloat(document.getElementById('itBorrowDeposit').value) || 0;
+  const barcode = document.getElementById('itBarcode').value.trim() || null;
+  const parentItemId = document.getElementById('itParent').value || null;
+  const usesBatches = document.getElementById('itUsesBatches').checked;
+  const stockUnitId = document.getElementById('itStockUnit').value || null;
+  const purchaseUnitId = document.getElementById('itPurchaseUnit').value || null;
+  const sellUnitId = document.getElementById('itSellUnit').value || null;
+  const customFieldValues = collectCustomFieldValues();
   if (!name) { alert('يرجى إدخال اسم الصنف'); return; }
+  const body = {
+    name, nature, category, itemType, unit, price, taxable, isSellable, isStockTracked: nature !== 'service', isBorrowable, borrowDepositAmount,
+    barcode, parentItemId, usesBatches, stockUnitId, purchaseUnitId, sellUnitId, customFieldValues,
+  };
   try {
-    await Api.post('/inventory/items', { name, nature, category, itemType, unit, price, taxable, isSellable, isStockTracked: nature !== 'service', isBorrowable, borrowDepositAmount });
-    document.getElementById('itName').value = ''; document.getElementById('itPrice').value = ''; document.getElementById('itCategory').value = '';
-    document.getElementById('itBorrowable').checked = false; document.getElementById('itBorrowDeposit').value = '0';
+    if (editingId) await Api.put(`/inventory/items/${editingId}`, body);
+    else await Api.post('/inventory/items', body);
+    resetItemForm();
     renderInventoryItems();
   } catch (err) { alert(err.message); }
 };
@@ -77,6 +149,7 @@ async function renderInventoryItems() {
   const body = document.getElementById('itemsBody');
   body.innerHTML = '<tr><td colspan="10" class="empty-note">جارٍ التحميل...</td></tr>';
   await Promise.all([loadItemsForManagement(), loadItems(), loadWarehouses()]);
+  if (!document.getElementById('itEditingId').value) { refreshItemFormPickers(); renderItemCustomFields([]); }
   body.innerHTML = '';
   document.getElementById('itemsSelectAll').checked = false;
   if (cachedItemsManagement.length === 0) { body.innerHTML = '<tr><td colspan="10" class="empty-note">لا توجد أصناف بعد</td></tr>'; }
@@ -95,6 +168,7 @@ async function renderInventoryItems() {
       <td>${perWh}</td>
       <td>${it.is_active ? 'نشط' : 'موقوف'}</td>
       <td style="white-space:nowrap;">
+        <button class="btn btn-sm item-edit-btn" data-id="${it.id}">تعديل</button>
         <button class="btn btn-sm item-archive-btn" data-id="${it.id}" data-active="${it.is_active ? 1 : 0}">${it.is_active ? 'إيقاف' : 'إعادة تفعيل'}</button>
         <button class="btn btn-sm item-delete-btn" data-id="${it.id}" data-name="${escapeHtml(it.name)}" style="color:#B3261E;">حذف</button>
       </td>`;
@@ -110,9 +184,37 @@ document.getElementById('itemsSelectAll').addEventListener('change', (e) => {
   document.querySelectorAll('.item-row-check').forEach((c) => { c.checked = e.target.checked; });
 });
 document.getElementById('itemsBody').addEventListener('click', async (e) => {
+  const editBtn = e.target.closest('.item-edit-btn');
   const archiveBtn = e.target.closest('.item-archive-btn');
   const deleteBtn = e.target.closest('.item-delete-btn');
   const msg = document.getElementById('itemsListMsg');
+  if (editBtn) {
+    const it = await Api.get(`/inventory/items/${editBtn.dataset.id}`);
+    document.getElementById('itEditingId').value = it.id;
+    document.getElementById('itName').value = it.name;
+    document.getElementById('itNature').value = it.nature;
+    document.getElementById('itNature').dispatchEvent(new Event('change'));
+    document.getElementById('itCategory').value = it.category;
+    document.getElementById('itType').value = it.item_type;
+    document.getElementById('itUnit').value = it.unit;
+    document.getElementById('itPrice').value = it.price;
+    document.getElementById('itTaxable').value = it.taxable ? 'yes' : 'no';
+    document.getElementById('itSellable').value = it.is_sellable ? 'yes' : 'no';
+    document.getElementById('itBorrowable').checked = !!it.is_borrowable;
+    document.getElementById('itBorrowDeposit').value = it.borrow_deposit_amount || 0;
+    document.getElementById('itBarcode').value = it.barcode || '';
+    document.getElementById('itUsesBatches').checked = !!it.uses_batches;
+    await refreshItemFormPickers();
+    document.getElementById('itParent').value = it.parent_item_id || '';
+    document.getElementById('itStockUnit').value = it.stock_unit_id || '';
+    document.getElementById('itPurchaseUnit').value = it.purchase_unit_id || '';
+    document.getElementById('itSellUnit').value = it.sell_unit_id || '';
+    await renderItemCustomFields(it.customFieldValues);
+    document.getElementById('addItemBtn').textContent = 'حفظ التعديلات';
+    document.getElementById('cancelEditItemBtn').style.display = 'inline-block';
+    document.getElementById('itName').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return;
+  }
   if (archiveBtn) {
     const isActive = archiveBtn.dataset.active === '1';
     try {

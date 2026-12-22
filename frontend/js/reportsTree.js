@@ -913,9 +913,13 @@ function saveReportsTreeState(patch) {
 }
 
 function reportLeafAllowed(leaf) {
-  return !leaf.roles || leaf.roles.includes(currentUser?.role);
+  if (leaf.roles && !leaf.roles.includes(currentUser?.role)) return false;
+  if (companyCache?.business_type === 'custom') return true;
+  if (leaf.bizTypes && !leaf.bizTypes.includes(companyCache?.business_type)) return false;
+  return true;
 }
 function reportCategoryVisibleChildren(cat) {
+  if (companyCache?.business_type !== 'custom' && cat.bizTypes && !cat.bizTypes.includes(companyCache?.business_type)) return [];
   return cat.children.filter(reportLeafAllowed);
 }
 function findReportLeaf(leafId) {
