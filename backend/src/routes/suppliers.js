@@ -297,22 +297,31 @@ router.get('/attachments/expiring', requireRole('admin', 'accountant'), asyncHan
   res.json(rows);
 }));
 
-/** Minimal "سداد الموردين" — posts a payment journal entry directly (debit the supplier's
- * own AP balance, credit cash/bank) without a full purchase-invoice module, which does not
- * exist in this app yet (see PR description). Every payment becomes a real journal_lines
- * row against this entity, so it both shows up in the supplier's own balance/statement AND
- * counts as a "movement" that blocks future hard deletion — exactly as it should. */
+/** "سند صرف/سداد المورد" — posts a payment journal entry directly (debit the supplier's own
+ * AP balance, credit cash/bank). Every payment becomes a real journal_lines row against this
+ * entity, so it both shows up in the supplier's own balance/statement AND counts as a
+ * "movement" that blocks future hard deletion — exactly as it should.
+ *
+ * `allocations` (optional) is the invoice-level open-item matching the purchasing cycle
+ * (routes/purchaseInvoices.js) needs — which $ of this one payment settles which specific
+ * invoice(s), recorded in supplier_payment_allocations. No invoice-level allocation existed
+ * anywhere in this app before this; omitting `allocations` keeps every existing caller's
+ * exact old behavior (a plain balance-level payment, zero allocation rows) unchanged. */
 router.post('/:id/payments', requireRole('admin', 'accountant'), asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const { amount, paymentAccountCode, entryDate, description } = req.body;
+  const { amount, paymentAccountCode, entryDate, description, allocations } = req.body;
   const amt = Number(amount);
   if (!amt || amt <= 0) throw new ApiError(400, 'مبلغ السداد مطلوب ويجب أن يكون أكبر من صفر');
   // '1010' (البنك) only for now — '1000' (النقدية) has its own subledger per cashbox entity
   // (see disbursements.js), which doesn't fit a plain "ادفع لمورّد" action without asking
-  // which specific cashbox the cash came out of; out of scope for this first minimal
-  // payment feature (no full purchase-invoice/AP module exists yet — see PR description).
+  // which specific cashbox the cash came out of; out of scope for this minimal payment
+  // feature (cash disbursements already exist as their own cashier-scoped flow).
   if (paymentAccountCode !== '1010') throw new ApiError(400, 'سداد الموردين متاح حالياً عبر حساب البنك (1010) فقط');
   if (!entryDate) throw new ApiError(400, 'تاريخ السداد مطلوب');
+  if (Array.isArray(allocations) && allocations.length > 0) {
+    const allocTotal = allocations.reduce((s, a) => s + (Number(a.amount) || 0), 0);
+    if (Math.abs(allocTotal - amt) > 0.01) throw new ApiError(400, 'مجموع التخصيص على الفواتير يجب أن يساوي مبلغ السداد بالضبط');
+  }
 
   const result = await withTransaction(async (client) => {
     const apAccount = await getSupplierControlAccount(client);
@@ -331,10 +340,35 @@ router.post('/:id/payments', requireRole('admin', 'accountant'), asyncHandler(as
         { accountId: payAccount.id, debit: 0, credit: amt },
       ],
     });
+    if (Array.isArray(allocations)) {
+      for (const a of allocations) {
+        if (!a.invoiceId || !(Number(a.amount) > 0)) continue;
+        const { rows: invRows } = await client.query('SELECT id FROM purchase_invoices WHERE id = $1 AND supplier_entity_id = $2', [a.invoiceId, id]);
+        if (!invRows[0]) throw new ApiError(400, 'إحدى الفواتير المخصَّصة لا تخص هذا المورّد');
+        await client.query('INSERT INTO supplier_payment_allocations (journal_entry_id, invoice_id, allocated_amount) VALUES ($1,$2,$3)', [entry.id, a.invoiceId, a.amount]);
+      }
+    }
     await recovery.logSecurityEvent(client, { eventType: 'supplier_payment_recorded', userId: req.user.id, email: req.user.username, detail: `سداد ${amt} إلى المورّد "${supplierRows[0].name}" (قيد #${entry.id})` });
     return entry;
   });
   res.status(201).json(result);
+}));
+
+/** الفواتير المفتوحة (غير مُسدَّدة بالكامل) لهذا المورّد — for the payment voucher's own
+ * invoice picker. */
+router.get('/:id/open-invoices', requireRole('admin', 'accountant'), asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { rows } = await pool.query(
+    `SELECT pi.id, pi.number, pi.invoice_date, pi.total,
+       COALESCE((SELECT SUM(total) FROM purchase_returns WHERE source_invoice_id = pi.id AND status = 'posted'), 0) AS returned_total,
+       COALESCE((SELECT SUM(allocated_amount) FROM supplier_payment_allocations WHERE invoice_id = pi.id), 0) AS allocated_total
+     FROM purchase_invoices pi WHERE pi.supplier_entity_id = $1 AND pi.status = 'posted' ORDER BY pi.invoice_date`,
+    [id]
+  );
+  res.json(rows.map((r) => ({
+    id: r.id, number: r.number, invoiceDate: r.invoice_date, total: Number(r.total),
+    remaining: Number(r.total) - Number(r.returned_total) - Number(r.allocated_total),
+  })).filter((r) => r.remaining > 0.01));
 }));
 
 module.exports = router;
