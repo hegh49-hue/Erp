@@ -13,7 +13,7 @@ const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { requireRole } = require('../middleware/auth');
 const { postJournalEntry } = require('../services/accounting');
 const { getAccountByCode, receiveStock, issueStock } = require('../services/inventory');
-const { toStockQtyForLine } = require('../services/units');
+const { toStockQtyForLine, receiveBatch, deductFromBatch } = require('../services/units');
 const { nextDocNumber, computeLine, applyDocumentDiscount, dueDateFromTerms } = require('../services/docNumbering');
 const { round2 } = require('../services/money');
 const recovery = require('../services/recovery');
@@ -24,7 +24,7 @@ const staff = requireRole('admin', 'accountant');
 
 async function fetchInvoiceLines(client, invoiceId) {
   const { rows } = await client.query(
-    `SELECT l.*, i.name AS item_name, i.sku, i.unit, i.is_stock_tracked FROM purchase_invoice_lines l JOIN items i ON i.id = l.item_id WHERE l.invoice_id = $1 ORDER BY i.name`,
+    `SELECT l.*, i.name AS item_name, i.sku, i.unit, i.is_stock_tracked, i.uses_batches FROM purchase_invoice_lines l JOIN items i ON i.id = l.item_id WHERE l.invoice_id = $1 ORDER BY i.name`,
     [invoiceId]
   );
   return rows.map((r) => ({
@@ -49,9 +49,10 @@ async function replaceInvoiceLines(client, invoiceId, lines) {
     subtotal += lineSubtotal; taxTotal += lineTax;
     const stockQty = await toStockQtyForLine(client, l.itemId, l.qty, l.unitId);
     await client.query(
-      `INSERT INTO purchase_invoice_lines (invoice_id, item_id, qty, unit_cost, discount_percent, tax_status, line_subtotal, line_tax, line_total, source_order_line_id, unit_id, entered_qty)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-      [invoiceId, l.itemId, stockQty, l.unitCost || 0, l.discountPercent || 0, taxStatus, lineSubtotal, lineTax, lineTotal, l.sourceOrderLineId || null, l.unitId || null, l.qty]
+      `INSERT INTO purchase_invoice_lines (invoice_id, item_id, qty, unit_cost, discount_percent, tax_status, line_subtotal, line_tax, line_total, source_order_line_id, unit_id, entered_qty, batch_no, lot_number, expiry_date)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+      [invoiceId, l.itemId, stockQty, l.unitCost || 0, l.discountPercent || 0, taxStatus, lineSubtotal, lineTax, lineTotal, l.sourceOrderLineId || null, l.unitId || null, l.qty,
+        l.batchNo || null, l.lotNumber || null, l.expiryDate || null]
     );
   }
   return { subtotal: round2(subtotal), taxTotal: round2(taxTotal) };
@@ -229,10 +230,26 @@ router.post('/:id/post', staff, asyncHandler(async (req, res) => {
       const discountedLineSubtotal = round2(l.line_subtotal * discountFactor);
       if (l.is_stock_tracked) {
         invSubtotalRaw += l.line_subtotal;
-        await receiveStock(client, {
-          itemId: l.item_id, warehouseId: invoice.warehouse_id, qty: l.qty, unitCost: discountedLineSubtotal / l.qty,
-          moveDate: invoice.invoice_date, refType: 'purchase_invoice', refId: invoice.id, createdBy: req.user.id,
-        });
+        const unitCost = discountedLineSubtotal / l.qty;
+        // A line that named a roll/batch number (fabric rolls, paint drums, ...) receives
+        // into a brand-new item_batches row instead of a plain aggregate receipt — same
+        // services/units.js helper the standalone admin batch tool uses, so a roll bought on
+        // a real supplier invoice gets exactly the same roll-level remaining-length tracking,
+        // just folded into THIS invoice's own consolidated journal entry below instead of
+        // receiveBatch's normal (unused here) separate one.
+        if (l.uses_batches && l.batch_no) {
+          const batch = await receiveBatch(client, {
+            itemId: l.item_id, warehouseId: invoice.warehouse_id, batchNo: l.batch_no, lotNumber: l.lot_number,
+            expiryDate: l.expiry_date, originalQty: l.qty, unitId: l.unit_id, unitCost, moveDate: invoice.invoice_date,
+            note: `استلام دفعة/رول من فاتورة مشتريات ${invoice.number || ''}`, createdBy: req.user.id,
+          });
+          await client.query('UPDATE purchase_invoice_lines SET created_batch_id = $1 WHERE id = $2', [batch.id, l.id]);
+        } else {
+          await receiveStock(client, {
+            itemId: l.item_id, warehouseId: invoice.warehouse_id, qty: l.qty, unitCost,
+            moveDate: invoice.invoice_date, refType: 'purchase_invoice', refId: invoice.id, createdBy: req.user.id,
+          });
+        }
       } else {
         expSubtotalRaw += l.line_subtotal;
       }
@@ -298,7 +315,18 @@ router.post('/:id/cancel', staff, asyncHandler(async (req, res) => {
     const lines = await fetchInvoiceLines(client, id);
     for (const l of lines) {
       if (l.is_stock_tracked) {
-        await issueStock(client, { itemId: l.item_id, warehouseId: invoice.warehouse_id, qty: l.qty, moveDate: entryDate, refType: 'purchase_invoice_cancel', refId: invoice.id, createdBy: req.user.id });
+        // A line that created a batch/roll on posting is reversed through that exact batch
+        // (fully depleting/retiring it) rather than a generic aggregate issue, which would
+        // correctly reduce stock_balances but leave the batch row behind showing a roll that
+        // was never actually sold off as still "in_stock" with stale remaining_qty.
+        if (l.created_batch_id) {
+          await deductFromBatch(client, {
+            batchId: l.created_batch_id, qty: l.qty, moveDate: entryDate,
+            note: 'إلغاء فاتورة مشتريات', refType: 'purchase_invoice_cancel', refId: invoice.id, createdBy: req.user.id, allowExpired: true,
+          });
+        } else {
+          await issueStock(client, { itemId: l.item_id, warehouseId: invoice.warehouse_id, qty: l.qty, moveDate: entryDate, refType: 'purchase_invoice_cancel', refId: invoice.id, createdBy: req.user.id });
+        }
       }
     }
     await client.query(`UPDATE purchase_invoices SET status = 'cancelled', cancellation_entry_id = $1, updated_at = now() WHERE id = $2`, [reversal.id, id]);

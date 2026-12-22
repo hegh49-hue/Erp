@@ -533,13 +533,35 @@ async function openInvForm(id) {
       <button type="button" class="btn" id="invAddLineBtn">+ إضافة صنف</button>
       <div style="margin-top:12px; display:flex; gap:8px;"><button class="btn btn-blue" id="invSaveBtn">حفظ كمسودة</button><button class="btn" id="invCancelFormBtn">إغلاق</button></div>
       <div id="invFormMsg" class="msg" style="display:none; margin-top:8px;"></div>`;
-    const opts = { withPrice: true, withDiscount: true, withTax: true };
+    // Roll/batch-number receipt — only shown for a line whose item opted into the generic
+    // batch/roll/lot mechanism (item.uses_batches); any other line is completely unaffected.
+    // Reuses pcRenderLineEditor's own generic extraCol slot + its existing data-f/data-i
+    // binding loop (which already copies ANY data-f field into the line object, not just the
+    // ones opts.withPrice/withDiscount/withTax name) — no change needed to that shared
+    // component itself.
+    const invExtraCol = (line) => {
+      const item = items.find((i) => i.id === line.itemId);
+      if (!item || !item.uses_batches) return '';
+      const idx = invLines.indexOf(line);
+      return `<div style="display:flex; gap:4px;">
+        <input placeholder="رقم الرول/الدفعة" data-f="batchNo" data-i="${idx}" value="${line.batchNo ?? ''}" style="width:90px;">
+        <input placeholder="دفعة الصبغ" data-f="lotNumber" data-i="${idx}" value="${line.lotNumber ?? ''}" style="width:80px;">
+        <input type="date" data-f="expiryDate" data-i="${idx}" value="${line.expiryDate ?? ''}" style="width:120px;">
+      </div>`;
+    };
+    const opts = { withPrice: true, withDiscount: true, withTax: true, extraCol: invExtraCol };
     // line editor for invoices uses 'unitPrice' field name internally but backend expects 'unitCost' — map on save
-    pcRenderLineEditor('invLinesBody', invLines, items, opts);
-    document.getElementById('invAddLineBtn').onclick = () => { invLines.push({ itemId: '', qty: 1, unitPrice: 0, discountPercent: 0, taxStatus: 'subject' }); pcRenderLineEditor('invLinesBody', invLines, items, opts); };
+    // Re-render on itemId change so the batch-number fields above appear/disappear immediately
+    // once a batch-tracked item is picked, instead of only on the next add/remove.
+    const invOnChange = (lines, i, f) => { if (f === 'itemId') pcRenderLineEditor('invLinesBody', invLines, items, opts, invOnChange); };
+    pcRenderLineEditor('invLinesBody', invLines, items, opts, invOnChange);
+    document.getElementById('invAddLineBtn').onclick = () => { invLines.push({ itemId: '', qty: 1, unitPrice: 0, discountPercent: 0, taxStatus: 'subject' }); pcRenderLineEditor('invLinesBody', invLines, items, opts, invOnChange); };
     document.getElementById('invSaveBtn').onclick = async () => {
       const msg = document.getElementById('invFormMsg');
-      const validLines = invLines.filter((l) => l.itemId && Number(l.qty) > 0).map((l) => ({ itemId: l.itemId, qty: l.qty, unitCost: l.unitPrice || 0, discountPercent: l.discountPercent || 0, taxStatus: l.taxStatus }));
+      const validLines = invLines.filter((l) => l.itemId && Number(l.qty) > 0).map((l) => ({
+        itemId: l.itemId, qty: l.qty, unitCost: l.unitPrice || 0, discountPercent: l.discountPercent || 0, taxStatus: l.taxStatus,
+        batchNo: l.batchNo || undefined, lotNumber: l.lotNumber || undefined, expiryDate: l.expiryDate || undefined,
+      }));
       if (!document.getElementById('invSupplier').value) { pcMsg(msg, false, 'اختر المورّد'); return; }
       if (validLines.length === 0) { pcMsg(msg, false, 'أضف صنفاً واحداً على الأقل'); return; }
       try {
