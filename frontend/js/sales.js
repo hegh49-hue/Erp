@@ -208,6 +208,7 @@ async function openSoForm(id) {
       ${detail.status === 'draft' && currentUser?.role === 'admin' ? `<button class="btn" id="soApproveBtn">اعتماد</button>` : ''}
       ${['draft', 'approved'].includes(detail.status) ? `<button class="btn" id="soCancelDocBtn" style="color:#B3261E;">إلغاء الأمر</button>` : ''}
       ${['approved', 'partially_invoiced'].includes(detail.status) ? `<button class="btn btn-blue" id="soInvoiceBtn">إنشاء فاتورة مبيعات</button>` : ''}
+      ${['approved', 'partially_invoiced'].includes(detail.status) ? `<button class="btn" id="soCreateWoBtn">إنشاء أوامر عمل للبنود التي تحتاج إنتاجاً</button>` : ''}
       <button class="btn" id="soPrintBtn">🖨 طباعة</button>
       <button class="btn" id="soCloseFormBtn" style="margin-right:auto;">إغلاق</button>
     </div>
@@ -219,6 +220,12 @@ async function openSoForm(id) {
   if (document.getElementById('soApproveBtn')) document.getElementById('soApproveBtn').onclick = async () => { await Api.post(`/sales-orders/${id}/approve`); openSoForm(id); };
   if (document.getElementById('soCancelDocBtn')) document.getElementById('soCancelDocBtn').onclick = async () => { if (confirm('إلغاء هذا الأمر؟')) { try { await Api.post(`/sales-orders/${id}/cancel`); openSoForm(id); } catch (err) { alert(err.message); } } };
   if (document.getElementById('soInvoiceBtn')) document.getElementById('soInvoiceBtn').onclick = () => openInvoiceFromOrderForm(id);
+  if (document.getElementById('soCreateWoBtn')) document.getElementById('soCreateWoBtn').onclick = async () => {
+    try {
+      const created = await Api.post(`/sales-orders/${id}/create-work-orders`, {});
+      alert(`تم إنشاء ${created.length} أمر عمل — تجدها في: أوامر العمل > أوامر العمل`);
+    } catch (err) { alert(err.message); }
+  };
   pcRenderAttachmentsList('soAtt', '/sales-orders', id, detail.attachments, () => openSoForm(id));
 }
 async function openInvoiceFromOrderForm(orderId) {

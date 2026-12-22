@@ -468,6 +468,27 @@ document.getElementById('countModalCloseBtn').onclick = () => document.getElemen
 
 // ---------- BOM ----------
 let bomLines = [];
+let bomLaborLines = [];
+function bomNewLaborLine() { return { label: '', hours: 1, rate: 0 }; }
+function renderBomLaborLines() {
+  const container = document.getElementById('bomLaborLinesContainer');
+  container.innerHTML = '';
+  bomLaborLines.forEach((line, idx) => {
+    const row = document.createElement('div');
+    row.className = 'line-row';
+    row.innerHTML = `<input placeholder="وصف العمل (مثال: تجميع)" style="flex:2;" value="${escapeHtml(line.label)}">
+      <input class="amount-input" type="number" step="0.01" placeholder="الساعات" value="${line.hours}">
+      <input class="amount-input" type="number" step="0.01" placeholder="السعر بالساعة" value="${line.rate}">
+      <button class="remove-line">✕</button>`;
+    const inputs = row.querySelectorAll('input');
+    inputs[0].oninput = (e) => { bomLaborLines[idx].label = e.target.value; };
+    inputs[1].oninput = (e) => { bomLaborLines[idx].hours = e.target.value; };
+    inputs[2].oninput = (e) => { bomLaborLines[idx].rate = e.target.value; };
+    row.querySelector('.remove-line').onclick = () => { bomLaborLines.splice(idx, 1); renderBomLaborLines(); };
+    container.appendChild(row);
+  });
+}
+document.getElementById('bomAddLaborLineBtn').onclick = () => { bomLaborLines.push(bomNewLaborLine()); renderBomLaborLines(); };
 function bomNewLine() { return { componentItemId: '', qty: '' }; }
 function renderBomLines() {
   const container = document.getElementById('bomLinesContainer');
@@ -492,13 +513,16 @@ document.getElementById('bomSubmitBtn').onclick = async () => {
   const msg = document.getElementById('bomMsg');
   msg.style.display = 'none';
   const lines = bomLines.filter((l) => l.componentItemId && parseFloat(l.qty) > 0).map((l) => ({ componentItemId: l.componentItemId, qty: parseFloat(l.qty) }));
+  const laborLines = bomLaborLines.filter((l) => l.label && parseFloat(l.rate) >= 0).map((l) => ({ label: l.label, hours: parseFloat(l.hours) || 1, rate: parseFloat(l.rate) || 0 }));
+  const estimatedWastePercent = parseFloat(document.getElementById('bomWastePercent').value) || 0;
   if (!outputItemId) { alert('يرجى اختيار الصنف الناتج'); return; }
   if (lines.length === 0) { alert('أضف مكوّناً واحداً على الأقل'); return; }
   try {
-    await Api.post('/inventory/boms', { outputItemId, name, outputQty, lines });
+    await Api.post('/inventory/boms', { outputItemId, name, outputQty, lines, laborLines, estimatedWastePercent });
     msg.className = 'msg ok'; msg.textContent = '✓ تم حفظ الوصفة'; msg.style.display = 'block';
     bomLines = [bomNewLine()]; renderBomLines();
-    document.getElementById('bomName').value = '';
+    bomLaborLines = []; renderBomLaborLines();
+    document.getElementById('bomName').value = ''; document.getElementById('bomWastePercent').value = '0';
     renderBoms();
   } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block'; }
 };
@@ -506,6 +530,7 @@ async function renderBoms() {
   await loadItems();
   document.getElementById('bomOutputItem').innerHTML = itemOptionsHtml(document.getElementById('bomOutputItem').value, true);
   if (bomLines.length === 0) { bomLines = [bomNewLine()]; renderBomLines(); }
+  renderBomLaborLines();
 
   const list = document.getElementById('bomsList');
   list.innerHTML = '<div class="empty-note">جارٍ التحميل...</div>';
@@ -513,14 +538,17 @@ async function renderBoms() {
   if (boms.length === 0) { list.innerHTML = '<div class="empty-note">لا توجد وصفات معرّفة بعد</div>'; return; }
   list.innerHTML = '';
   boms.forEach((b) => {
-    const componentsHtml = b.lines.map((l) => `${escapeHtml(l.component_name)} × ${Number(l.qty)} ${escapeHtml(l.component_unit)}`).join('، ');
+    const componentsHtml = b.lines.map((l) => `${escapeHtml(l.component_name)} × ${Number(l.qty)} ${escapeHtml(l.unit_code || l.component_unit)}`).join('، ');
+    const laborHtml = (b.laborLines || []).map((l) => `${escapeHtml(l.label)} (${Number(l.hours)}س × ${money(l.rate)})`).join('، ');
     const card = document.createElement('div');
     card.className = 'entry-card';
     card.innerHTML = `<div class="entry-head" style="cursor:default;">
       <div class="eh-left"><span class="eh-desc">${escapeHtml(b.output_item_name)} — ${escapeHtml(b.name)}</span>
-        <span class="badge">ينتج ${Number(b.output_qty)} ${escapeHtml(b.output_unit)}</span></div>
+        <span class="badge">ينتج ${Number(b.output_qty)} ${escapeHtml(b.output_unit)}</span>
+        ${Number(b.estimated_waste_percent) > 0 ? `<span class="badge">هالك مقدَّر ${Number(b.estimated_waste_percent)}%</span>` : ''}</div>
       <button class="del-entry" data-id="${b.id}">حذف</button></div>
-      <div style="padding:0 16px 12px 16px; font-size:12.5px; color:var(--muted);">المكوّنات: ${escapeHtml(componentsHtml)}</div>`;
+      <div style="padding:0 16px 12px 16px; font-size:12.5px; color:var(--muted);">المكوّنات: ${escapeHtml(componentsHtml)}
+        ${laborHtml ? `<br>العمالة: ${escapeHtml(laborHtml)}` : ''}</div>`;
     card.querySelector('.del-entry').onclick = async () => {
       if (!confirm('حذف هذه الوصفة؟')) return;
       try { await Api.del('/inventory/boms/' + b.id); renderBoms(); } catch (err) { alert(err.message); }
