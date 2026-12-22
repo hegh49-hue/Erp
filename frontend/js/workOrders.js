@@ -88,13 +88,115 @@ async function openWoNewForm() {
   };
 }
 
+/** Two different print layouts from the same تفصيل order's data, exactly as the mandate asks
+ * for — a customer receipt (prices, totals) and a workshop job card (stages/materials, no
+ * prices, for the person actually cutting/sewing) — reusing pos.js's buildPrintDocument/
+ * openPrintWindow (the same 80mm-roll-or-A4 print pipeline every other receipt in the app
+ * already goes through), not a new print mechanism. */
+function woPrintCustomerReceipt(wo) {
+  const materialsHtml = (wo.components || []).map((c) => `<div class="r-row"><span>${escapeHtml(c.item_name)} × ${Number(c.qty)} ${escapeHtml(c.unit || '')}</span><span>${money(c.qty * c.unit_cost)}</span></div>`).join('');
+  const body = `
+    <h3>${escapeHtml(companyCache?.name || 'منشأتي')}</h3>
+    <div class="r-sub">إيصال أمر تفصيل</div>
+    <div class="r-line"></div>
+    <div class="r-row"><span>رقم الأمر</span><span>${escapeHtml(wo.doc_no)}</span></div>
+    <div class="r-row"><span>العميل</span><span>${escapeHtml(wo.customer_name || '')}</span></div>
+    <div class="r-row"><span>الصنف/الخدمة</span><span>${escapeHtml(wo.output_item_name || '')}</span></div>
+    ${wo.due_date ? `<div class="r-row"><span>موعد التسليم</span><span>${escapeHtml(wo.due_date)}</span></div>` : ''}
+    <div class="r-line"></div>
+    ${materialsHtml}
+    <div class="r-line"></div>
+    <div class="r-row" style="font-weight:700;"><span>تكلفة المواد</span><span>${money(wo.actual_material_cost)}</span></div>
+    <div class="r-footer">شكراً لثقتكم</div>`;
+  openPrintWindow(body);
+}
+function woPrintJobCard(wo) {
+  const materialsHtml = (wo.components || []).map((c) => `<div class="r-row"><span>${escapeHtml(c.item_name)}</span><span>${Number(c.qty)} ${escapeHtml(c.unit || '')}</span></div>`).join('');
+  const body = `
+    <h3>بطاقة عمل — ورشة التفصيل</h3>
+    <div class="r-sub">${escapeHtml(wo.doc_no)}</div>
+    <div class="r-line"></div>
+    <div class="r-row"><span>العميل</span><span>${escapeHtml(wo.customer_name || '')}</span></div>
+    <div class="r-row"><span>الصنف/الخدمة</span><span>${escapeHtml(wo.output_item_name || '')}</span></div>
+    <div class="r-row"><span>المرحلة الحالية</span><span>${escapeHtml(wo.stage_label || '')}</span></div>
+    ${wo.due_date ? `<div class="r-row"><span>موعد التسليم</span><span>${escapeHtml(wo.due_date)}</span></div>` : ''}
+    ${wo.note ? `<div class="r-row"><span>ملاحظة</span><span>${escapeHtml(wo.note)}</span></div>` : ''}
+    <div class="r-line"></div>
+    <div class="r-row"><span>المواد المصروفة</span></div>
+    ${materialsHtml || '<div style="color:#555; font-size:12px;">لا شيء بعد</div>'}
+    <div class="r-footer">بدون أسعار — لاستخدام الورشة فقط</div>`;
+  openPrintWindow(body, undefined, 'kitchen');
+}
+
+/** Direct customer invoice for a completed work order with no backing sales order (e.g. a
+ * walk-in تفصيل order) — calls the new POST /work-orders/:id/invoice, which reuses
+ * performCheckout and auto-settles any open deposit the same way salesInvoices.js's
+ * from-order endpoint does. Mirrors sales.js's openInvoiceFromOrderForm exactly. */
+async function renderWoInvoiceForm(wrap, id, wo) {
+  const cashiers = await Api.get('/sales-invoices/cashiers');
+  wrap.innerHTML = `
+    <div class="form-card" style="margin-top:0;">
+      <h4 style="margin-top:0;">إنشاء فاتورة مباشرة لهذا الأمر</h4>
+      <div class="field-row">
+        <div class="field"><label>الصندوق/الكاشير المسؤول محاسبياً</label><select id="woInvCashier">${cashiers.map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('')}</select></div>
+        <div class="field"><label>طريقة الدفع</label><select id="woInvPayMethod"><option value="credit_customer">آجل على العميل</option><option value="cash">نقدي</option></select></div>
+        <div class="field"><label>الكمية</label><input type="number" step="0.001" id="woInvQty" value="${Number(wo.produced_qty) || 1}"></div>
+        <div class="field"><label>سعر الوحدة (شامل أجرة التفصيل)</label><input type="number" step="0.01" id="woInvUnitPrice" placeholder="السعر"></div>
+      </div>
+      <button class="btn btn-blue" id="woInvSubmitBtn">إنشاء الفاتورة</button>
+      <div id="woInvMsg" class="msg" style="display:none; margin-top:8px;"></div>
+    </div>`;
+  document.getElementById('woInvSubmitBtn').onclick = async () => {
+    const msg = document.getElementById('woInvMsg');
+    const cashierId = document.getElementById('woInvCashier').value;
+    const unitPrice = parseFloat(document.getElementById('woInvUnitPrice').value);
+    if (!cashierId) { pcMsg(msg, false, 'اختر الصندوق/الكاشير'); return; }
+    if (!(unitPrice >= 0)) { pcMsg(msg, false, 'أدخل سعر وحدة صحيحاً'); return; }
+    const payMethod = document.getElementById('woInvPayMethod').value;
+    try {
+      const result = await Api.post(`/work-orders/${id}/invoice`, {
+        cashierId, payMethod, payMethodLabel: payMethod === 'cash' ? 'نقدي' : 'آجل',
+        qty: parseFloat(document.getElementById('woInvQty').value) || 1, unitPrice,
+      });
+      pcMsg(msg, true, `تم إنشاء الفاتورة رقم ${result.number} بإجمالي ${money(result.total)}${result.depositSettled > 0 ? ` — تمت تسوية دفعة مقدمة بمبلغ ${money(result.depositSettled)}` : ''}`);
+      setTimeout(() => openWoDetail(id), 800);
+    } catch (err) { pcMsg(msg, false, err.message); }
+  };
+}
+
+/** Overdue/ready work-order alert badge — mirrors settingsTree.js's own
+ * refreshPendingResetRequestsBadge pattern exactly (refreshed at the same lifecycle points:
+ * login success, settings-tree-open, after a settings change — never on a polling interval). */
+let woAlertsCount = 0;
+async function refreshWoAlertsBadge() {
+  try {
+    const { overdue, ready } = await Api.get('/work-orders/alerts-count');
+    woAlertsCount = (overdue || 0) + (ready || 0);
+  } catch { woAlertsCount = 0; }
+  const navBtn = document.querySelector('#appNav button[data-app="settings"]');
+  if (navBtn) {
+    navBtn.querySelector('.wo-nav-badge')?.remove();
+    if (woAlertsCount > 0) {
+      const b = document.createElement('span');
+      b.className = 'badge warn wo-nav-badge';
+      b.style.marginRight = '6px';
+      b.textContent = woAlertsCount;
+      navBtn.appendChild(b);
+    }
+  }
+  if (document.getElementById('view-settings')?.classList.contains('active')) {
+    renderSettingsTreeSidebar(document.getElementById('settingsTreeSearch').value);
+  }
+}
+
 async function openWoDetail(id) {
   const card = document.getElementById('woFormCard');
   card.style.display = 'block';
-  const [wo, stages, employees, items] = await Promise.all([
-    Api.get(`/work-orders/${id}`), Api.get('/work-orders/stages'), woLoadEmployees(), pcLoadItems(),
+  const [wo, stages, employees, items, attachments] = await Promise.all([
+    Api.get(`/work-orders/${id}`), Api.get('/work-orders/stages'), woLoadEmployees(), pcLoadItems(), Api.get(`/work-orders/${id}/attachments`),
   ]);
   const canAct = ['approved', 'in_progress'].includes(wo.status);
+  const canInvoice = wo.status === 'completed' && wo.customer_entity_id && wo.output_item_id;
   card.innerHTML = `
     <div class="panel-header" style="padding:0 0 10px;"><h3 style="margin:0;">${escapeHtml(wo.doc_no)} — ${pcDash(wo.output_item_name)} ${pcBadge(wo.status)}</h3></div>
     <p style="color:var(--muted); font-size:12.5px;">المرحلة الحالية: <strong>${pcDash(wo.stage_label)}</strong> — المخطط: ${Number(wo.planned_qty)} — المنتَج فعلياً: ${Number(wo.produced_qty)} — الهالك: ${Number(wo.waste_qty)}</p>
@@ -102,6 +204,8 @@ async function openWoDetail(id) {
     <div style="display:flex; gap:8px; flex-wrap:wrap; margin:10px 0;">
       ${wo.status === 'draft' ? `<button class="btn btn-blue" id="woApproveBtn">اعتماد</button>` : ''}
       ${canAct ? `<button class="btn" id="woCancelBtn" style="color:#B3261E;">إلغاء الأمر</button>` : ''}
+      <button class="btn" id="woPrintReceiptBtn">طباعة إيصال العميل</button>
+      <button class="btn" id="woPrintJobCardBtn">طباعة بطاقة عمل الورشة</button>
     </div>
     ${canAct ? `
     <div class="form-card" style="margin-top:0;">
@@ -146,11 +250,20 @@ async function openWoDetail(id) {
     <table><thead><tr><th>العامل</th><th>الوصف</th><th>الساعات</th><th>المبلغ</th></tr></thead><tbody>
       ${wo.labor.map((l) => `<tr><td>${escapeHtml(l.employee_name)}</td><td>${pcDash(l.label)}</td><td>${Number(l.hours)}</td><td>${money(l.amount)}</td></tr>`).join('') || '<tr><td colspan="4" style="text-align:center; color:var(--muted);">لا شيء بعد</td></tr>'}
     </tbody></table>
+    <div id="woMeasurementsWrap"></div>
     <div id="woDepositsWrap"></div>
+    ${canInvoice ? `<div id="woInvoiceWrap"></div>` : ''}
+    <h4>المرفقات</h4>
+    ${pcAttachmentsHtml('woAtt')}
     <div id="woDetailMsg" class="msg" style="display:none; margin-top:8px;"></div>
     <button class="btn" id="woCloseDetailBtn" style="margin-top:10px;">إغلاق</button>`;
   document.getElementById('woCloseDetailBtn').onclick = () => { card.style.display = 'none'; card.innerHTML = ''; };
+  document.getElementById('woPrintReceiptBtn').onclick = () => woPrintCustomerReceipt(wo);
+  document.getElementById('woPrintJobCardBtn').onclick = () => woPrintJobCard(wo);
   if (wo.customer_entity_id) renderDepositsForRef(document.getElementById('woDepositsWrap'), 'work_order', id, wo.customer_entity_id);
+  if (wo.customer_entity_id && typeof renderMeasurementProfilesEmbedded === 'function') renderMeasurementProfilesEmbedded(document.getElementById('woMeasurementsWrap'), wo.customer_entity_id);
+  pcRenderAttachmentsList('woAtt', '/work-orders', id, attachments, () => openWoDetail(id));
+  if (canInvoice) renderWoInvoiceForm(document.getElementById('woInvoiceWrap'), id, wo);
   const msg = () => document.getElementById('woDetailMsg');
   if (document.getElementById('woApproveBtn')) document.getElementById('woApproveBtn').onclick = async () => {
     try { await Api.post(`/work-orders/${id}/approve`); pcMsg(msg(), true, 'تم الاعتماد'); await loadWoList(); setTimeout(() => openWoDetail(id), 600); } catch (err) { pcMsg(msg(), false, err.message); }

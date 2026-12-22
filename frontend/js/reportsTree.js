@@ -19,6 +19,13 @@ async function fetchCashierOptions() {
   return data.entities;
 }
 async function fetchWarehouseOptions() { return Api.get('/inventory/warehouses'); }
+/** Shared "نوع الأمر" select filter for the work-order reports category — lets a tailoring/bulk
+ * operation scope any of the generic work-order reports without a separate copy per kind. */
+function woKindFilter() {
+  return { type: 'select', key: 'kind', label: 'نوع الأمر', options: [
+    { value: '', label: 'الكل' }, { value: 'تفصيل', label: 'تفصيل' }, { value: 'bulk_tailoring', label: 'تفصيل تجميع (مدارس/مصانع)' },
+  ] };
+}
 async function fetchItemOptions() { return (await Api.get('/inventory/items')).map((i) => ({ id: i.id, name: i.name, code: i.sku })); }
 
 /** Shared loader for the four "صافي المشتريات بحسب ..." leaves — same backend endpoint
@@ -217,6 +224,24 @@ const REPORTS_TREE = [
             return {
               columns: [{ key: 'number', label: 'رقم الأمر' }, { key: 'order_date', label: 'تاريخ الأمر' }, { key: 'expected_delivery_date', label: 'موعد التسليم' }, { key: 'customer_name', label: 'العميل' }, { key: 'status', label: 'الحالة' }, { key: 'total', label: 'الإجمالي', type: 'money' }, { key: 'overdueLabel', label: 'متأخر؟' }],
               rows: rows.map((r) => ({ ...r, overdueLabel: r.isOverdue ? 'نعم' : 'لا' })),
+            };
+          },
+        }),
+      },
+      {
+        id: 'cust-measurements', label: 'مقاسات العملاء', bizTypes: ['fabric_tailoring'], render: () => renderGenericReport('rp-generic', {
+          title: 'مقاسات العملاء', description: 'كل ملف مقاسات مسجَّل لعميل (نوع الملبس وقيم المقاسات)، قابل للتصفية حسب العميل.',
+          filters: [{ type: 'entityPicker', key: 'customerId', label: 'العميل', fetchOptions: fetchCustomerOptions }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.customerId) params.set('customerId', v.customerId);
+            const rows = await Api.get(`/reports/customers/measurements?${params}`);
+            return {
+              columns: [
+                { key: 'customer_name', label: 'العميل' }, { key: 'garment_type', label: 'نوع الملبس' }, { key: 'label', label: 'الوصف' },
+                { key: 'chest', label: 'الصدر' }, { key: 'waist', label: 'الخصر' }, { key: 'shoulder', label: 'الكتف' },
+                { key: 'sleeve', label: 'الكم' }, { key: 'length', label: 'الطول' }, { key: 'neck', label: 'الرقبة' }, { key: 'updated_at', label: 'آخر تحديث' },
+              ],
+              rows: rows.map((r) => ({ ...r, ...r.measurements })),
             };
           },
         }),
@@ -935,19 +960,32 @@ const REPORTS_TREE = [
       {
         id: 'wo-by-stage', label: 'أوامر العمل بحسب المرحلة', render: () => renderGenericReport('rp-generic', {
           title: 'أوامر العمل بحسب المرحلة والحالة', description: 'عدد الأوامر في كل مرحلة، لأي قطاع (إنتاج، تفصيل، صيانة...).',
-          filters: [],
-          load: async () => {
-            const rows = await Api.get('/reports/work-orders/by-stage');
+          filters: [woKindFilter()],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.kind) params.set('kind', v.kind);
+            const rows = await Api.get(`/reports/work-orders/by-stage?${params}`);
             return { columns: [{ key: 'stage_label', label: 'المرحلة' }, { key: 'status', label: 'الحالة' }, { key: 'order_count', label: 'عدد الأوامر' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'wo-by-customer', label: 'أوامر العمل بحسب العميل', render: () => renderGenericReport('rp-generic', {
+          title: 'أوامر العمل بحسب العميل', description: 'عدد الأوامر وإجمالي التكلفة الفعلية لكل عميل.',
+          filters: [woKindFilter()],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.kind) params.set('kind', v.kind);
+            const rows = await Api.get(`/reports/work-orders/by-customer?${params}`);
+            return { columns: [{ key: 'customer_name', label: 'العميل' }, { key: 'order_count', label: 'عدد الأوامر' }, { key: 'total_cost', label: 'إجمالي التكلفة', type: 'money' }], rows };
           },
         }),
       },
       {
         id: 'wo-overdue', label: 'الأوامر المتأخرة', render: () => renderGenericReport('rp-generic', {
           title: 'أوامر العمل المتأخرة', description: 'أوامر تجاوزت موعد الاستحقاق ولم تُنجَز أو تُلغَ.',
-          filters: [],
-          load: async () => {
-            const rows = await Api.get('/reports/work-orders/overdue');
+          filters: [woKindFilter()],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.kind) params.set('kind', v.kind);
+            const rows = await Api.get(`/reports/work-orders/overdue?${params}`);
             return { columns: [{ key: 'doc_no', label: 'الرقم' }, { key: 'kind', label: 'النوع' }, { key: 'output_item_name', label: 'الصنف/الخدمة' }, { key: 'customer_name', label: 'العميل' }, { key: 'stage_label', label: 'المرحلة' }, { key: 'due_date', label: 'موعد الاستحقاق' }], rows };
           },
         }),
@@ -955,9 +993,10 @@ const REPORTS_TREE = [
       {
         id: 'wo-cost-variance', label: 'التكلفة الفعلية مقابل المخططة', render: () => renderGenericReport('rp-generic', {
           title: 'التكلفة الفعلية مقابل المخططة', description: 'مقارنة تكلفة المواد والعمالة المخططة بما استُهلك فعلياً لكل أمر عمل قيد التنفيذ أو مكتمل.',
-          filters: [],
-          load: async () => {
-            const rows = await Api.get('/reports/work-orders/cost-variance');
+          filters: [woKindFilter()],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.kind) params.set('kind', v.kind);
+            const rows = await Api.get(`/reports/work-orders/cost-variance?${params}`);
             return {
               columns: [
                 { key: 'doc_no', label: 'الرقم' }, { key: 'output_item_name', label: 'الصنف/الخدمة' }, { key: 'status', label: 'الحالة' },
@@ -970,10 +1009,10 @@ const REPORTS_TREE = [
       },
       {
         id: 'wo-material-consumption', label: 'استهلاك المواد', render: () => renderGenericReport('rp-generic', {
-          title: 'استهلاك المواد في أوامر العمل', description: 'إجمالي الكمية والتكلفة المستهلكة لكل صنف خلال الفترة.',
-          filters: [{ type: 'date', key: 'from', label: 'من' }, { type: 'date', key: 'to', label: 'إلى' }],
+          title: 'استهلاك المواد في أوامر العمل', description: 'إجمالي الكمية والتكلفة المستهلكة لكل صنف خلال الفترة (مقارنة الفعلي بالمخطط عبر تقرير "التكلفة الفعلية مقابل المخططة").',
+          filters: [{ type: 'date', key: 'from', label: 'من' }, { type: 'date', key: 'to', label: 'إلى' }, woKindFilter()],
           load: async (v) => {
-            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
+            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); if (v.kind) params.set('kind', v.kind);
             const rows = await Api.get(`/reports/work-orders/material-consumption?${params}`);
             return { columns: [{ key: 'item_name', label: 'الصنف' }, { key: 'sku', label: 'الرمز' }, { key: 'consume_events', label: 'عدد عمليات الصرف' }, { key: 'total_qty', label: 'إجمالي الكمية' }, { key: 'total_cost', label: 'إجمالي التكلفة', type: 'money' }], rows };
           },
@@ -982,9 +1021,9 @@ const REPORTS_TREE = [
       {
         id: 'wo-by-employee', label: 'أجور العاملين بحسب الموظف', render: () => renderGenericReport('rp-generic', {
           title: 'أجور العاملين على أوامر العمل', description: 'إجمالي الساعات والأجور المسجَّلة لكل عامل/موظف خلال الفترة.',
-          filters: [{ type: 'date', key: 'from', label: 'من' }, { type: 'date', key: 'to', label: 'إلى' }],
+          filters: [{ type: 'date', key: 'from', label: 'من' }, { type: 'date', key: 'to', label: 'إلى' }, woKindFilter()],
           load: async (v) => {
-            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
+            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); if (v.kind) params.set('kind', v.kind);
             const rows = await Api.get(`/reports/work-orders/by-employee?${params}`);
             return { columns: [{ key: 'employee_name', label: 'العامل/الموظف' }, { key: 'employee_code', label: 'الكود' }, { key: 'entries', label: 'عدد الإدخالات' }, { key: 'total_hours', label: 'إجمالي الساعات' }, { key: 'total_amount', label: 'إجمالي الأجر', type: 'money' }], rows };
           },
@@ -992,11 +1031,22 @@ const REPORTS_TREE = [
       },
       {
         id: 'wo-profitability', label: 'ربحية أوامر العمل', render: () => renderGenericReport('rp-generic', {
-          title: 'ربحية أوامر العمل', description: 'الإيراد (من فواتير المبيعات المرتبطة) مقابل التكلفة الفعلية لكل أمر عمل مكتمل.',
+          title: 'ربحية أوامر العمل', description: 'الإيراد (من فواتير المبيعات المرتبطة، سواء عبر أمر بيع أو فاتورة مباشرة) مقابل التكلفة الفعلية لكل أمر عمل مكتمل.',
+          filters: [woKindFilter()],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.kind) params.set('kind', v.kind);
+            const rows = await Api.get(`/reports/work-orders/profitability?${params}`);
+            return { columns: [{ key: 'doc_no', label: 'الرقم' }, { key: 'output_item_name', label: 'الصنف/الخدمة' }, { key: 'customer_name', label: 'العميل' }, { key: 'revenue', label: 'الإيراد', type: 'money' }, { key: 'total_cost', label: 'التكلفة', type: 'money' }, { key: 'profit', label: 'الربح', type: 'money' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'wo-bulk-orders', label: 'أوامر التجميع (مدارس/مصانع) ونسبة الإنجاز', bizTypes: ['fabric_tailoring'], render: () => renderGenericReport('rp-generic', {
+          title: 'أوامر التجميع ونسبة الإنجاز', description: 'كل أمر تجميع (لجهة واحدة متعددة البنود) مع إجمالي الكمية والمسلَّم والمفوتَر ونسبة الإنجاز.',
           filters: [],
           load: async () => {
-            const rows = await Api.get('/reports/work-orders/profitability');
-            return { columns: [{ key: 'doc_no', label: 'الرقم' }, { key: 'output_item_name', label: 'الصنف/الخدمة' }, { key: 'customer_name', label: 'العميل' }, { key: 'revenue', label: 'الإيراد', type: 'money' }, { key: 'total_cost', label: 'التكلفة', type: 'money' }, { key: 'profit', label: 'الربح', type: 'money' }], rows };
+            const rows = await Api.get('/reports/work-orders/bulk-orders');
+            return { columns: [{ key: 'doc_no', label: 'الرقم' }, { key: 'customer_name', label: 'الجهة' }, { key: 'status', label: 'الحالة' }, { key: 'total_qty', label: 'إجمالي الكمية' }, { key: 'delivered_qty', label: 'المسلَّم' }, { key: 'invoiced_qty', label: 'المفوتَر' }, { key: 'completionPct', label: 'نسبة الإنجاز %' }], rows };
           },
         }),
       },
@@ -1007,9 +1057,10 @@ const REPORTS_TREE = [
       {
         id: 'dep-unsettled-advances', label: 'الدفعات المقدمة غير المسوّاة', render: () => renderGenericReport('rp-generic', {
           title: 'الدفعات المقدمة غير المسوّاة', description: 'كل دفعة مقدمة محصّلة ولم تُسوَّ بالكامل مقابل فاتورة نهائية بعد، لأي مستند (حجز، أمر بيع، أمر عمل).',
-          filters: [],
-          load: async () => {
-            const rows = await Api.get('/reports/deposits/unsettled-advances');
+          filters: [{ type: 'select', key: 'refType', label: 'نوع المستند', options: [{ value: '', label: 'الكل' }, { value: 'work_order', label: 'أمر عمل (تفصيل)' }, { value: 'sales_order', label: 'أمر بيع' }, { value: 'reservation', label: 'حجز' }] }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.refType) params.set('refType', v.refType);
+            const rows = await Api.get(`/reports/deposits/unsettled-advances?${params}`);
             return { columns: [{ key: 'customer_name', label: 'العميل' }, { key: 'ref_type', label: 'نوع المستند' }, { key: 'collected', label: 'المحصّل', type: 'money' }, { key: 'settled', label: 'المسوّى', type: 'money' }, { key: 'remaining', label: 'المتبقي', type: 'money' }], rows };
           },
         }),
@@ -1037,9 +1088,10 @@ const REPORTS_TREE = [
       {
         id: 'dep-aging', label: 'أعمار الدفعات والتأمينات', render: () => renderGenericReport('rp-generic', {
           title: 'أعمار الدفعات والتأمينات', description: 'عدد الأيام منذ تحصيل كل دفعة مقدمة أو تأمين مسترد لا يزال مفتوحاً.',
-          filters: [],
-          load: async () => {
-            const rows = await Api.get('/reports/deposits/aging');
+          filters: [{ type: 'select', key: 'refType', label: 'نوع المستند', options: [{ value: '', label: 'الكل' }, { value: 'work_order', label: 'أمر عمل (تفصيل)' }, { value: 'sales_order', label: 'أمر بيع' }, { value: 'reservation', label: 'حجز' }] }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.refType) params.set('refType', v.refType);
+            const rows = await Api.get(`/reports/deposits/aging?${params}`);
             return { columns: [{ key: 'customer_name', label: 'العميل' }, { key: 'kind', label: 'النوع' }, { key: 'ref_type', label: 'نوع المستند' }, { key: 'days_outstanding', label: 'عدد الأيام' }, { key: 'amount', label: 'المبلغ', type: 'money' }], rows };
           },
         }),

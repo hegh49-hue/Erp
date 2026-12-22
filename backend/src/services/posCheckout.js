@@ -38,7 +38,7 @@ async function performCheckout(client, user, body) {
   const {
     cashierId, warehouseId, orderType, orderSource, payMethod, payEntityId, payMethodLabel, items,
     customerId, loyaltyPointsToRedeem, customerName, customerPhone, customerArea, orderNote, isFullTaxInvoice,
-    sourceOrderId, overrideReservation,
+    sourceOrderId, sourceWorkOrderId, overrideReservation,
   } = body;
   // Both the expired-batch block and the reserved-stock block can only be bypassed by an
   // admin who explicitly asked to (never silently, and never for a cashier — same
@@ -308,13 +308,13 @@ async function performCheckout(client, user, body) {
     `INSERT INTO pos_invoices (number, issued_at, business_date, warehouse_id, cashier_id, order_type, order_source, pay_method_label,
        pay_account_id, pay_entity_id, subtotal, vat, total, cogs_total, qr_base64, journal_entry_id, cogs_entry_id, created_by,
        customer_id, loyalty_points_earned, loyalty_points_redeemed, loyalty_discount,
-       customer_name, customer_phone, customer_area, order_note, is_full_tax_invoice, source_order_id, due_date)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29) RETURNING *`,
+       customer_name, customer_phone, customer_area, order_note, is_full_tax_invoice, source_order_id, due_date, source_work_order_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30) RETURNING *`,
     [number, isoTs, businessDate, effectiveWarehouseId, cashierId, orderType || 'محلي', orderSource || 'محلي', payMethodLabel || payMethod,
       payAccount.id, payEntity, finalSubtotal, finalVat, total, cogsTotal, qrBase64, revenueEntry.id, cogsEntry?.id || null, user.id,
       customerId || null, pointsEarned, pointsRedeemed, loyaltyDiscount,
       (customerName || '').trim() || null, (customerPhone || '').trim() || null, (customerArea || '').trim() || null, (orderNote || '').trim() || null,
-      fullTaxInvoice, sourceOrderId || null, dueDate]
+      fullTaxInvoice, sourceOrderId || null, dueDate, sourceWorkOrderId || null]
   );
   const invoice = invRows[0];
   for (const d of lineDetails) {

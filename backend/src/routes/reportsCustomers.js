@@ -139,4 +139,34 @@ router.get('/open-orders', asyncHandler(async (req, res) => {
   res.json(rows.map((r) => ({ ...r, total: Number(r.total), isOverdue: !!(r.expected_delivery_date && r.expected_delivery_date < today) })));
 }));
 
+// مقاسات العملاء (متجر الأقمشة والتفصيل) — lists every measurement profile with its
+// generic custom-field values (chest/waist/shoulder/sleeve/length/neck), filterable by customer.
+router.get('/measurements', asyncHandler(async (req, res) => {
+  const { customerId } = req.query;
+  const params = [];
+  let where = 'TRUE';
+  if (customerId) { params.push(customerId); where += ` AND p.customer_entity_id = $${params.length}`; }
+  const { rows: profiles } = await pool.query(
+    `SELECT p.id, p.customer_entity_id, c.name AS customer_name, p.garment_type, p.label, p.notes, p.updated_at
+     FROM customer_measurement_profiles p JOIN subledger_entities c ON c.id = p.customer_entity_id
+     WHERE ${where} ORDER BY c.name, p.updated_at DESC`,
+    params
+  );
+  if (profiles.length === 0) return res.json([]);
+  const ids = profiles.map((p) => p.id);
+  const placeholders = ids.map((_, i) => `$${i + 1}`).join(',');
+  const { rows: values } = await pool.query(
+    `SELECT v.entity_id, d.field_key, d.label, v.value_text, v.value_number, v.value_date
+     FROM custom_field_values v JOIN custom_field_defs d ON d.id = v.field_def_id
+     WHERE d.entity_type = 'measurement_profile' AND v.entity_id IN (${placeholders})`,
+    ids
+  );
+  const byProfile = {};
+  for (const v of values) {
+    if (!byProfile[v.entity_id]) byProfile[v.entity_id] = {};
+    byProfile[v.entity_id][v.field_key] = v.value_number != null ? Number(v.value_number) : (v.value_text ?? v.value_date);
+  }
+  res.json(profiles.map((p) => ({ ...p, measurements: byProfile[p.id] || {} })));
+}));
+
 module.exports = router;

@@ -99,6 +99,7 @@ async function renderResetRequestsPanel() {
     body.appendChild(tr);
   });
   refreshPendingResetRequestsBadge();
+  if (typeof refreshWoAlertsBadge === 'function') refreshWoAlertsBadge();
 }
 
 // ---------- Loyalty program settings ----------
