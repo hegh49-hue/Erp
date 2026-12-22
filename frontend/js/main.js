@@ -401,7 +401,9 @@ document.querySelectorAll('#view-statements .subtab-btn').forEach((b) => {
  * visible to the end user without opening any menu. */
 if (window.electronApp?.getVersion) {
   window.electronApp.getVersion().then((v) => {
-    document.getElementById('loginVersionLine').textContent = `الإصدار ${v}`;
+    const line = VendorInfo.versionLine(v);
+    document.getElementById('loginVersionLine').textContent = line;
+    document.getElementById('appFooterVendorInfo').textContent = line;
   }).catch(() => {});
 }
 
