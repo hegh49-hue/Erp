@@ -11,6 +11,7 @@ const { requireRole } = require('../middleware/auth');
 const { nextDocNumber, computeLine } = require('../services/docNumbering');
 const { toStockQtyForLine } = require('../services/units');
 const { createReservation, releaseReservationsBySource } = require('../services/stockReservations');
+const { createWorkOrder } = require('../services/workOrders');
 const recovery = require('../services/recovery');
 const { getAttachments, mountAttachmentRoutes } = require('../services/salesAttachments');
 
@@ -154,6 +155,48 @@ router.post('/:id/cancel', staff, asyncHandler(async (req, res) => {
     return rows[0];
   });
   res.json(result);
+}));
+
+/** Chaining (common-foundations Phase 3): for whichever order lines need production/assembly/
+ * service rather than being fulfilled straight from stock (i.e. have an active BOM), create a
+ * work order per such line, referencing this order (ref_type='sales_order'). Completing those
+ * work orders puts the produced qty into the order's own warehouse, after which invoicing the
+ * order (salesInvoices.js's existing from-order flow) works exactly as it already does — no
+ * change needed there. Lines whose item has no BOM (sold straight from stock) are skipped. */
+router.post('/:id/create-work-orders', staff, asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { lineIds, dueDate } = req.body;
+  const result = await withTransaction(async (client) => {
+    const { rows: orderRows } = await client.query('SELECT * FROM sales_orders WHERE id = $1', [id]);
+    const order = orderRows[0];
+    if (!order) throw new ApiError(404, 'أمر البيع غير موجود');
+    if (!order.warehouse_id) throw new ApiError(400, 'أمر البيع بلا مستودع محدَّد — لا يمكن إنشاء أوامر عمل منه');
+    const { rows: lines } = await client.query(
+      `SELECT l.* FROM sales_order_lines l WHERE l.order_id = $1 ${Array.isArray(lineIds) && lineIds.length ? 'AND l.id = ANY($2::uuid[])' : ''}`,
+      Array.isArray(lineIds) && lineIds.length ? [id, lineIds] : [id]
+    );
+    const created = [];
+    for (const line of lines) {
+      const remaining = Number(line.qty) - Number(line.invoiced_qty);
+      if (remaining <= 0) continue;
+      const { rows: bomRows } = await client.query(
+        `SELECT id FROM boms WHERE output_item_id = $1 AND is_active ORDER BY created_at DESC LIMIT 1`, [line.item_id]
+      );
+      const bom = bomRows[0];
+      if (!bom) continue; // sold straight from stock — nothing to produce
+      const workOrder = await createWorkOrder(client, {
+        kind: 'sales_order_production', refType: 'sales_order', refId: order.id, customerEntityId: order.customer_entity_id,
+        bomId: bom.id, outputItemId: line.item_id, plannedQty: remaining,
+        sourceWarehouseId: order.warehouse_id, targetWarehouseId: order.warehouse_id,
+        dueDate: dueDate || order.expected_delivery_date, note: `من أمر البيع ${order.number}`, createdBy: req.user.id,
+      });
+      created.push(workOrder);
+    }
+    if (created.length === 0) throw new ApiError(400, 'لا توجد بنود تحتاج إنتاجاً (كلها تُباع مباشرة من المخزون أو لا يوجد متبقٍّ لفوترته)');
+    return created;
+  });
+  await recovery.logSecurityEvent(pool, { eventType: 'work_orders_created_from_sales_order', userId: req.user.id, email: req.user.username, detail: `إنشاء ${result.length} أمر عمل من أمر بيع` });
+  res.status(201).json(result);
 }));
 
 mountAttachmentRoutes(router, '', 'sales_order', staff);

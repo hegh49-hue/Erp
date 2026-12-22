@@ -24,6 +24,7 @@ const customFieldsRoutes = require('./routes/customFields');
 const serialsRoutes = require('./routes/serials');
 const stockReservationsRoutes = require('./routes/stockReservations');
 const wasteRoutes = require('./routes/waste');
+const workOrdersRoutes = require('./routes/workOrders');
 const posRoutes = require('./routes/pos');
 const usersRoutes = require('./routes/users');
 const customersRoutes = require('./routes/customers');
@@ -94,6 +95,7 @@ app.use('/api/custom-fields', requireAuth, blockWritesIfReadOnly, customFieldsRo
 app.use('/api/serials', requireAuth, blockWritesIfReadOnly, serialsRoutes);
 app.use('/api/stock-reservations', requireAuth, blockWritesIfReadOnly, stockReservationsRoutes);
 app.use('/api/waste', requireAuth, blockWritesIfReadOnly, wasteRoutes);
+app.use('/api/work-orders', requireAuth, blockWritesIfReadOnly, workOrdersRoutes);
 app.use('/api/pos', requireAuth, blockWritesIfReadOnly, posRoutes);
 app.use('/api/users', requireAuth, requireRole('admin'), usersRoutes);
 app.use('/api/customers', requireAuth, blockWritesIfReadOnly, customersRoutes);
