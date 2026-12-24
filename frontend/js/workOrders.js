@@ -50,7 +50,7 @@ async function openWoNewForm() {
   card.innerHTML = `
     <h3>أمر عمل جديد</h3>
     <div class="field-row">
-      <div class="field"><label>النوع (تسمية حرة)</label><input id="woKind" value="production" placeholder="production / tailoring_order / service_ticket..."></div>
+      <div class="field"><label>النوع (تسمية حرة)</label><input id="woKind" value="production" placeholder="production / تفصيل / service_ticket..."></div>
       <div class="field"><label>العميل (اختياري)</label><select id="woCustomer">${scCustomerOptionsHtml(customers)}</select></div>
       <div class="field"><label>موعد الاستحقاق</label><input type="date" id="woDueDate"></div>
     </div>
@@ -64,11 +64,38 @@ async function openWoNewForm() {
       <div class="field"><label>مستودع الهدف (المنتج التام)</label><select id="woTargetWarehouse">${pcWarehouseOptionsHtml(warehouses)}</select></div>
     </div>
     <div class="field"><label>ملاحظات</label><input id="woNote"></div>
+    <!-- مشغل نسائي (طلب H): حقول خاصة بأوامر التفصيل، تظهر فقط عند النوع "تفصيل" -->
+    <div id="woWorkshopFields" style="display:none; border-top:1px dashed var(--line); margin-top:10px; padding-top:10px;">
+      <div class="field-row">
+        <div class="field"><label>تاريخ المناسبة (اختياري)</label><input type="date" id="woOccasionDate"></div>
+        <div class="field"><label>درجة الاستعجال</label><select id="woUrgency"><option value="normal">عادي</option><option value="urgent">مستعجل</option><option value="rush">فوري (rush)</option></select></div>
+        <div class="field"><label>موديل مرجعي (اختياري)</label><input id="woReferenceModel"></div>
+      </div>
+      <div class="field-row">
+        <div class="field" style="flex:0 0 auto; align-self:center;"><label><input type="checkbox" id="woIsCustomerFabric"> قماش من العميلة (أمانة، بلا دخول للمخزون)</label></div>
+        <div class="field" style="flex:0 0 auto; align-self:center;"><label><input type="checkbox" id="woIsAlteration"> تعديل ثوب جاهز فقط (بلا قماش، رسم ثابت)</label></div>
+      </div>
+      <div id="woCustomerFabricFields" style="display:none;" class="field-row">
+        <div class="field" style="flex:2;"><label>وصف القماش</label><input id="woFabricDesc" placeholder="مثال: قماش حرير أحمر"></div>
+        <div class="field"><label>الكمية</label><input type="number" step="0.01" id="woFabricQty" value="1"></div>
+        <div class="field"><label>الوحدة</label><input id="woFabricUnit" value="متر"></div>
+      </div>
+    </div>
     <div style="margin-top:12px; display:flex; gap:8px;"><button class="btn btn-blue" id="woSaveBtn">حفظ</button><button class="btn" id="woCancelFormBtn">إغلاق</button></div>
     <div id="woFormMsg" class="msg" style="display:none; margin-top:8px;"></div>`;
+  const toggleWorkshopFields = () => {
+    const isTailoring = document.getElementById('woKind').value.trim() === 'تفصيل';
+    document.getElementById('woWorkshopFields').style.display = isTailoring ? 'block' : 'none';
+  };
+  document.getElementById('woKind').addEventListener('input', toggleWorkshopFields);
+  toggleWorkshopFields();
+  document.getElementById('woIsCustomerFabric').addEventListener('change', (e) => {
+    document.getElementById('woCustomerFabricFields').style.display = e.target.checked ? 'flex' : 'none';
+  });
   document.getElementById('woCancelFormBtn').onclick = () => { card.style.display = 'none'; card.innerHTML = ''; };
   document.getElementById('woSaveBtn').onclick = async () => {
     const msg = document.getElementById('woFormMsg');
+    const isCustomerFabric = document.getElementById('woIsCustomerFabric').checked;
     try {
       const created = await Api.post('/work-orders', {
         kind: document.getElementById('woKind').value.trim() || 'work_order',
@@ -80,6 +107,16 @@ async function openWoNewForm() {
         targetWarehouseId: document.getElementById('woTargetWarehouse').value || undefined,
         dueDate: document.getElementById('woDueDate').value || undefined,
         note: document.getElementById('woNote').value.trim() || undefined,
+        occasionDate: document.getElementById('woOccasionDate').value || undefined,
+        urgency: document.getElementById('woUrgency').value || undefined,
+        referenceModel: document.getElementById('woReferenceModel').value.trim() || undefined,
+        isCustomerFabric,
+        orderSubtype: document.getElementById('woIsAlteration').checked ? 'alteration' : undefined,
+        customerFabric: isCustomerFabric ? [{
+          description: document.getElementById('woFabricDesc').value.trim(),
+          qty: parseFloat(document.getElementById('woFabricQty').value) || 0,
+          unit: document.getElementById('woFabricUnit').value.trim() || undefined,
+        }] : undefined,
       });
       pcMsg(msg, true, `تم إنشاء أمر العمل ${created.doc_no}`);
       await loadWoList();
@@ -193,14 +230,26 @@ async function openWoDetail(id) {
   const card = document.getElementById('woFormCard');
   card.style.display = 'block';
   const [wo, stages, employees, items, attachments] = await Promise.all([
-    Api.get(`/work-orders/${id}`), Api.get('/work-orders/stages'), woLoadEmployees(), pcLoadItems(), Api.get(`/work-orders/${id}/attachments`),
+    Api.get(`/work-orders/${id}`), Api.get('/work-orders/stages'), woLoadEmployees(), pcLoadItems(),
+    // قد تُحجَب مرفقات أمر تفصيل (صور مرجعية) عن مستخدم بلا صلاحية "عرض مقاسات العملاء" — 403
+    // هنا لا يجب أن يمنع عرض بقية بيانات الأمر (الحالة/التواريخ/السعر) إطلاقاً.
+    Api.get(`/work-orders/${id}/attachments`).catch(() => null),
   ]);
+  const attachmentsBlocked = attachments === null;
   const canAct = ['approved', 'in_progress'].includes(wo.status);
   const canInvoice = wo.status === 'completed' && wo.customer_entity_id && wo.output_item_id;
   card.innerHTML = `
     <div class="panel-header" style="padding:0 0 10px;"><h3 style="margin:0;">${escapeHtml(wo.doc_no)} — ${pcDash(wo.output_item_name)} ${pcBadge(wo.status)}</h3></div>
     <p style="color:var(--muted); font-size:12.5px;">المرحلة الحالية: <strong>${pcDash(wo.stage_label)}</strong> — المخطط: ${Number(wo.planned_qty)} — المنتَج فعلياً: ${Number(wo.produced_qty)} — الهالك: ${Number(wo.waste_qty)}</p>
     <p style="color:var(--muted); font-size:12.5px;">التكلفة الفعلية حتى الآن: مواد ${money(wo.actual_material_cost)} + عمالة ${money(wo.actual_labor_cost)} ${Number(wo.actual_waste_cost) > 0 ? '+ هالك مُقفل ' + money(wo.actual_waste_cost) : ''}</p>
+    ${wo.occasion_date || wo.urgency !== 'normal' || wo.reference_model || wo.is_customer_fabric || wo.order_subtype ? `
+    <p style="color:var(--muted); font-size:12.5px;">
+      ${wo.occasion_date ? `تاريخ المناسبة: <strong>${escapeHtml(wo.occasion_date)}</strong> — ` : ''}
+      الاستعجال: <strong>${{ normal: 'عادي', urgent: 'مستعجل', rush: 'فوري' }[wo.urgency] || wo.urgency}</strong>
+      ${wo.reference_model ? ` — موديل مرجعي: ${escapeHtml(wo.reference_model)}` : ''}
+      ${wo.order_subtype === 'alteration' ? ' — <span class="badge">تعديل ثوب جاهز</span>' : ''}
+      ${wo.is_customer_fabric ? ' — <span class="badge warn">قماش من العميلة</span>' : ''}
+    </p>` : ''}
     <div style="display:flex; gap:8px; flex-wrap:wrap; margin:10px 0;">
       ${wo.status === 'draft' ? `<button class="btn btn-blue" id="woApproveBtn">اعتماد</button>` : ''}
       ${canAct ? `<button class="btn" id="woCancelBtn" style="color:#B3261E;">إلغاء الأمر</button>` : ''}
