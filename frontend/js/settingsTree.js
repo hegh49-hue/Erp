@@ -115,6 +115,8 @@ const SETTINGS_TREE = [
     id: 'fabric-tailoring-cat', label: 'متجر الأقمشة والتفصيل', bizTypes: ['fabric_tailoring'], children: [
       { id: 'measurement-profiles', label: 'ملفات مقاسات العملاء', roles: ['admin', 'accountant', 'cashier'], render: renderMeasurementProfilesPanel },
       { id: 'bulk-orders', label: 'أوامر التجميع (مدارس/مصانع)', roles: ['admin', 'accountant'], render: renderBulkOrdersPanel },
+      { id: 'appointments', label: 'المواعيد (قياس/تجربة/تسليم)', roles: ['admin', 'accountant', 'cashier'], render: renderAppointmentsPanel },
+      { id: 'tailoring-settings', label: 'إعدادات المشغل', roles: ['admin'], render: renderTailoringSettings },
     ],
   },
   {

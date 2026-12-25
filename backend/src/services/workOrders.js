@@ -48,7 +48,7 @@ async function computePlannedCost(client, { bomId, plannedQty, warehouseId }) {
 
 async function createWorkOrder(client, {
   kind, refType, refId, customerEntityId, bomId, outputItemId, plannedQty, sourceWarehouseId, targetWarehouseId,
-  dueDate, note, createdBy, lines,
+  dueDate, note, createdBy, lines, occasionDate, urgency, isCustomerFabric, orderSubtype, referenceModel,
 }) {
   if (!(Number(plannedQty) > 0)) throw new ApiError(400, 'الكمية المخططة يجب أن تكون أكبر من صفر');
   const date = new Date().toISOString().slice(0, 10);
@@ -59,11 +59,13 @@ async function createWorkOrder(client, {
   const firstStage = stageRows[0] || null;
   const { rows } = await client.query(
     `INSERT INTO work_orders (doc_no, kind, ref_type, ref_id, customer_entity_id, bom_id, output_item_id, planned_qty,
-       source_warehouse_id, target_warehouse_id, current_stage_id, due_date, note, planned_material_cost, planned_labor_cost, created_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING *`,
+       source_warehouse_id, target_warehouse_id, current_stage_id, due_date, note, planned_material_cost, planned_labor_cost, created_by,
+       occasion_date, urgency, is_customer_fabric, order_subtype, reference_model)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING *`,
     [docNo, kind || 'work_order', refType || null, refId || null, customerEntityId || null, bomId || null, outputItemId || null, plannedQty,
       sourceWarehouseId || null, targetWarehouseId || null, firstStage?.id || null, dueDate || null, note || null,
-      planned.materialCost, planned.laborCost, createdBy || null]
+      planned.materialCost, planned.laborCost, createdBy || null,
+      occasionDate || null, urgency || 'normal', !!isCustomerFabric, orderSubtype || null, referenceModel || null]
   );
   const workOrder = rows[0];
   const outputLines = Array.isArray(lines) && lines.length > 0 ? lines : (outputItemId ? [{ itemId: outputItemId, qty: plannedQty }] : []);
@@ -99,6 +101,25 @@ async function advanceStage(client, id, stageId, userId) {
     [stageId, newStatus, id]
   );
   await client.query('INSERT INTO work_order_stage_log (work_order_id, stage_id, entered_by) VALUES ($1,$2,$3)', [id, stageId, userId || null]);
+
+  // صلاحية-تفصيل المشغل النسائي: إن وُجد عامل+أجر بالقطعة مُعَيَّن لهذه المرحلة تحديداً على هذا
+  // الأمر، يُستحَق أجره الآن (عند الوصول الفعلي للمرحلة)، لا فقط عند إنهاء الأمر بالكامل — عبر
+  // recordLabor نفسه الموجود أصلاً، لا آلية أجور جديدة. لا أثر على أي أمر عمل آخر لا يملك صفاً
+  // في work_order_stage_assignments (كل أوامر القطاعات الأخرى، وأغلب أوامر هذا القطاع نفسه).
+  const { rows: assignmentRows } = await client.query(
+    `SELECT * FROM work_order_stage_assignments WHERE work_order_id = $1 AND stage_id = $2 AND wage_accrued = false`,
+    [id, stageId]
+  );
+  if (assignmentRows[0] && Number(assignmentRows[0].piece_rate) > 0) {
+    const assignment = assignmentRows[0];
+    const stageLabel = stageRows[0].label;
+    await recordLabor(client, {
+      workOrderId: id, employeeEntityId: assignment.employee_entity_id, stageId, label: stageLabel,
+      amount: assignment.piece_rate, createdBy: userId,
+    });
+    await client.query('UPDATE work_order_stage_assignments SET wage_accrued = true WHERE id = $1', [assignment.id]);
+  }
+
   return rows[0];
 }
 

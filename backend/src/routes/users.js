@@ -172,4 +172,32 @@ router.post('/reset-requests/:id/reject', requireRole('admin'), asyncHandler(asy
   res.json({ ok: true });
 }));
 
+// صلاحيات دقيقة مستقلة عن الدور (طلب H) — هذا الراوتر بالكامل admin-only أصلاً عند التركيب
+// في server.js، فمنح/سحب صلاحية يبقى بيد المدير فقط دون أي حارس إضافي هنا.
+const { PERMISSION_DEFS } = require('../config/permissions');
+
+router.get('/permissions/registry', (req, res) => res.json(PERMISSION_DEFS));
+
+router.get('/:id/permissions', asyncHandler(async (req, res) => {
+  const { rows } = await pool.query('SELECT permission_key FROM user_permissions WHERE user_id = $1', [req.params.id]);
+  res.json(rows.map((r) => r.permission_key));
+}));
+
+router.put('/:id/permissions', asyncHandler(async (req, res) => {
+  const { permissionKeys } = req.body;
+  if (!Array.isArray(permissionKeys)) throw new ApiError(400, 'قائمة الصلاحيات مطلوبة');
+  const valid = permissionKeys.filter((k) => PERMISSION_DEFS.some((p) => p.key === k));
+  await withTransaction(async (client) => {
+    await client.query('DELETE FROM user_permissions WHERE user_id = $1', [req.params.id]);
+    for (const key of valid) {
+      await client.query(
+        'INSERT INTO user_permissions (user_id, permission_key, granted_by) VALUES ($1,$2,$3)',
+        [req.params.id, key, req.user.id]
+      );
+    }
+  });
+  await recovery.logSecurityEvent(pool, { eventType: 'user_permissions_updated', userId: req.user.id, email: req.user.username, detail: `تعديل صلاحيات المستخدم ${req.params.id}: ${valid.join(', ') || 'لا شيء'}` });
+  res.json(valid);
+}));
+
 module.exports = router;

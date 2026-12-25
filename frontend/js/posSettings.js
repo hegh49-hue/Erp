@@ -25,6 +25,7 @@ document.getElementById('usrCreateBtn').onclick = async () => {
   } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block'; }
 };
 const USER_ROLE_LABELS = { admin: 'مدير نظام', accountant: 'محاسب', cashier: 'كاشير' };
+let posSettingsPermRegistryCache = null;
 async function renderUsersPanel() {
   if (currentUser.role !== 'admin') {
     document.getElementById('sp-users-list').innerHTML = '<div class="empty-note">هذه الشاشة متاحة لمدير النظام فقط</div>';
@@ -39,13 +40,49 @@ async function renderUsersPanel() {
     const tr = document.createElement('tr');
     tr.innerHTML = `<td>${escapeHtml(u.full_name)}</td><td class="mono">${escapeHtml(u.username)}</td><td><span class="badge">${USER_ROLE_LABELS[u.role]}</span></td>
       <td>${escapeHtml(u.cashier_name || '-')}</td><td>${u.is_active ? '✓' : '✕'}</td>
-      <td><button class="btn btn-outline btn-sm toggle-active-btn">${u.is_active ? 'تعطيل' : 'تفعيل'}</button></td>`;
+      <td><button class="btn btn-outline btn-sm toggle-active-btn">${u.is_active ? 'تعطيل' : 'تفعيل'}</button></td>
+      <td>${u.role === 'admin' ? '' : '<button class="btn btn-outline btn-sm perms-btn">صلاحيات دقيقة</button>'}</td>`;
     tr.querySelector('.toggle-active-btn').onclick = async () => {
       await Api.put(`/users/${u.id}`, { isActive: !u.is_active });
       renderUsersPanel();
     };
+    const permsBtn = tr.querySelector('.perms-btn');
+    if (permsBtn) permsBtn.onclick = () => togglePermsRow(tr, u);
     body.appendChild(tr);
   });
+}
+
+/** صلاحيات دقيقة مستقلة عن الدور (طلب H) — أول استخدام: "عرض مقاسات العملاء". صف قابل للطي
+ * تحت صف المستخدم مباشرة بدل نافذة منفصلة، يحمّل السجل العام (registry) مرة واحدة فقط. */
+async function togglePermsRow(userTr, user) {
+  const existing = userTr.nextElementSibling;
+  if (existing && existing.classList.contains('perms-row')) { existing.remove(); return; }
+  if (!posSettingsPermRegistryCache) posSettingsPermRegistryCache = await Api.get('/users/permissions/registry');
+  const granted = await Api.get(`/users/${user.id}/permissions`);
+  const row = document.createElement('tr');
+  row.className = 'perms-row';
+  const td = document.createElement('td');
+  td.colSpan = 7;
+  td.style.background = 'var(--bg)';
+  td.innerHTML = `
+    <div style="padding:8px 12px; display:flex; flex-wrap:wrap; gap:14px; align-items:center;">
+      ${posSettingsPermRegistryCache.map((p) => `
+        <label style="display:flex; align-items:center; gap:6px; font-size:13px;">
+          <input type="checkbox" class="perm-check" value="${p.key}" ${granted.includes(p.key) ? 'checked' : ''}> ${escapeHtml(p.label)}
+        </label>`).join('')}
+      <button class="btn btn-blue btn-sm perms-save-btn">حفظ</button>
+      <span class="msg" style="display:none;"></span>
+    </div>`;
+  row.appendChild(td);
+  userTr.after(row);
+  row.querySelector('.perms-save-btn').onclick = async () => {
+    const permissionKeys = [...row.querySelectorAll('.perm-check:checked')].map((c) => c.value);
+    const msg = row.querySelector('.msg');
+    try {
+      await Api.put(`/users/${user.id}/permissions`, { permissionKeys });
+      msg.className = 'msg ok'; msg.textContent = '✓ تم الحفظ'; msg.style.display = 'inline';
+    } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'inline'; }
+  };
 }
 
 // ---------- Password-reset requests ("نسيت كلمة المرور؟" من مستخدم عادي) ----------

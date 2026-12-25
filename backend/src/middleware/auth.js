@@ -1,4 +1,6 @@
 const jwt = require('jsonwebtoken');
+const { pool } = require('../db/pool');
+const { PERMISSION_KEYS } = require('../config/permissions');
 
 function requireAuth(req, res, next) {
   const header = req.headers.authorization || '';
@@ -25,4 +27,37 @@ function requireRole(...roles) {
   };
 }
 
-module.exports = { requireAuth, requireRole };
+/**
+ * Granular, role-independent permission gate — the first of its kind in the app (see
+ * config/permissions.js's own header comment). admin always passes (same "admin=everything"
+ * convention requireRole already uses); every other role needs an explicit grant row in
+ * user_permissions. Checked fresh on every request rather than cached in the JWT so a revoked
+ * grant takes effect immediately, not only at the user's next login.
+ */
+function requirePermission(key) {
+  if (!PERMISSION_KEYS.includes(key)) throw new Error(`صلاحية غير مسجَّلة: ${key}`);
+  return async (req, res, next) => {
+    if (req.user.role === 'admin') return next();
+    try {
+      const { rows } = await pool.query(
+        'SELECT 1 FROM user_permissions WHERE user_id = $1 AND permission_key = $2',
+        [req.user.id, key]
+      );
+      if (!rows[0]) return res.status(403).json({ error: 'لا تملك صلاحية الوصول لهذه البيانات' });
+      next();
+    } catch (err) { next(err); }
+  };
+}
+
+/** Same check, usable inline inside a handler (e.g. to strip sensitive fields from a mixed
+ * response instead of blocking the whole endpoint) rather than as route middleware. */
+async function hasPermission(client, user, key) {
+  if (user.role === 'admin') return true;
+  const { rows } = await client.query(
+    'SELECT 1 FROM user_permissions WHERE user_id = $1 AND permission_key = $2',
+    [user.id, key]
+  );
+  return !!rows[0];
+}
+
+module.exports = { requireAuth, requireRole, requirePermission, hasPermission };

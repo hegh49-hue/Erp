@@ -1050,6 +1050,58 @@ const REPORTS_TREE = [
           },
         }),
       },
+      {
+        id: 'wo-by-urgency', label: 'أوامر التفصيل حسب درجة الاستعجال', bizTypes: ['fabric_tailoring'], render: () => renderGenericReport('rp-generic', {
+          title: 'أوامر التفصيل حسب درجة الاستعجال', description: 'كل أمر تفصيل مجمَّع حسب درجة الاستعجال (فوري/مستعجل/عادي)، الأحدث استعجالاً أولاً.',
+          filters: [woKindFilter()],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.kind) params.set('kind', v.kind);
+            const rows = await Api.get(`/reports/work-orders/by-urgency?${params}`);
+            return { columns: [{ key: 'urgency', label: 'الاستعجال' }, { key: 'order_count', label: 'عدد الأوامر' }], rows: rows.map((r) => ({ ...r, urgency: { normal: 'عادي', urgent: 'مستعجل', rush: 'فوري' }[r.urgency] || r.urgency })) };
+          },
+        }),
+      },
+      {
+        id: 'wo-wages-by-stage', label: 'أجور العاملات حسب المرحلة', bizTypes: ['fabric_tailoring'], render: () => renderGenericReport('rp-generic', {
+          title: 'أجور العاملات حسب المرحلة والفترة', description: 'الأجور المسجَّلة تلقائياً عند اكتمال كل مرحلة (قص/خياطة/تطريز/تشطيب...)، لكل عاملة.',
+          filters: [{ type: 'date', key: 'from', label: 'من' }, { type: 'date', key: 'to', label: 'إلى' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
+            const rows = await Api.get(`/reports/work-orders/wages-by-stage?${params}`);
+            return { columns: [{ key: 'employee_name', label: 'العاملة' }, { key: 'stage_label', label: 'المرحلة' }, { key: 'entries', label: 'عدد المرات' }, { key: 'total_amount', label: 'إجمالي الأجر', type: 'money' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'wo-alterations', label: 'طلبات تعديل الثوب الجاهز', bizTypes: ['fabric_tailoring'], render: () => renderGenericReport('rp-generic', {
+          title: 'طلبات تعديل الثوب الجاهز', description: 'كل أمر من نوع "تعديل ثوب جاهز فقط" (بلا قماش، رسم ثابت).',
+          filters: [],
+          load: async () => {
+            const rows = await Api.get('/reports/work-orders/alterations');
+            return { columns: [{ key: 'doc_no', label: 'الرقم' }, { key: 'output_item_name', label: 'الصنف/الخدمة' }, { key: 'customer_name', label: 'العميلة' }, { key: 'status', label: 'الحالة' }, { key: 'due_date', label: 'الاستحقاق' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'wo-fabric-bailments', label: 'أمانات أقمشة العميلات (غير مُرجَعة)', bizTypes: ['fabric_tailoring'], render: () => renderGenericReport('rp-generic', {
+          title: 'أمانات أقمشة العميلات غير المُرجَعة', description: 'القماش الذي أحضرته العميلة ولم يُرجَع كاملاً بعد — سجل أمانة بلا أي علاقة بالمخزون أو التكلفة.',
+          filters: [],
+          load: async () => {
+            const rows = await Api.get('/reports/work-orders/fabric-bailments');
+            return { columns: [{ key: 'doc_no', label: 'رقم الأمر' }, { key: 'customer_name', label: 'العميلة' }, { key: 'description', label: 'الوصف' }, { key: 'qty', label: 'المستلم' }, { key: 'returned_qty', label: 'المرتجَع' }, { key: 'remaining', label: 'المتبقي' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'wo-revenue-by-service', label: 'إيراد المشغل حسب نوع الخدمة', bizTypes: ['fabric_tailoring'], render: () => renderGenericReport('rp-generic', {
+          title: 'إيراد المشغل حسب نوع الخدمة', description: 'إجمالي الإيراد من فواتير أوامر العمل المباشرة، مجمَّع حسب الصنف/الخدمة (تفصيل، تطريز، إكسسوارات...).',
+          filters: [],
+          load: async () => {
+            const rows = await Api.get('/reports/work-orders/revenue-by-service');
+            return { columns: [{ key: 'item_name', label: 'الصنف/الخدمة' }, { key: 'line_count', label: 'عدد البنود' }, { key: 'total_revenue', label: 'الإيراد', type: 'money' }], rows };
+          },
+        }),
+      },
     ],
   },
   {

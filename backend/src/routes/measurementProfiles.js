@@ -7,13 +7,15 @@
 const express = require('express');
 const { pool, withTransaction } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
-const { requireRole } = require('../middleware/auth');
+const { requireRole, requirePermission } = require('../middleware/auth');
 const customFields = require('../services/customFields');
 const { getAttachments, mountAttachmentRoutes } = require('../services/tailoringAttachments');
 const recovery = require('../services/recovery');
 
 const router = express.Router();
-const staff = requireRole('admin', 'accountant', 'cashier');
+// صلاحية دقيقة إضافية فوق الدور العادي (طلب H) — عميل مقاساته/صوره المرجعية لا يجب أن تظهر
+// إلا لمن يملك "عرض مقاسات العملاء" صراحةً، حتى لو كان دوره كاشير/محاسب عادي.
+const staff = [requireRole('admin', 'accountant', 'cashier'), requirePermission('view_customer_measurements')];
 
 router.get('/', staff, asyncHandler(async (req, res) => {
   const { customerId } = req.query;
