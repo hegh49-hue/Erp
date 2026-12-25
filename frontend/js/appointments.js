@@ -1,0 +1,110 @@
+// مواعيد عامة (قياس/تجربة/تسليم...) — طلب H (مشغل نسائي)، لكن مبنية بشكل عام (resourceType/
+// resourceId بدل tailorId) لتُعاد الاستخدام لاحقاً من صالون/فندق/مركز طبي بنفس الشكل: مورد/شخص
+// × نطاق زمني + فحص تعارض. تعيد استخدام scCustomerOptionsHtml/woLoadEmployees/pcMsg/pcDash
+// الموجودة أصلاً بدل تكرارها.
+const APPT_TYPE_LABELS = { measurement: 'أخذ مقاس', fitting: 'بروفة/تجربة', delivery: 'تسليم', other: 'أخرى' };
+function apptTypeLabel(t) { return APPT_TYPE_LABELS[t] || t || '—'; }
+function apptStatusLabel(s) { return ({ scheduled: 'مجدول', completed: 'مُنجَز', cancelled: 'ملغى', no_show: 'لم يحضر' })[s] || s; }
+
+function apptToLocalInputValue(d) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+async function renderAppointmentsPanel() {
+  const panel = document.getElementById('sp-appointments');
+  const today = new Date();
+  const weekFrom = new Date(today); weekFrom.setHours(0, 0, 0, 0);
+  const weekTo = new Date(weekFrom); weekTo.setDate(weekTo.getDate() + 7);
+  panel.innerHTML = `
+    <div class="panel-header"><h2>المواعيد (قياس/تجربة/تسليم)</h2></div>
+    <div class="form-card">
+      <div class="field-row">
+        <div class="field"><label>من</label><input type="date" id="apptFrom" value="${weekFrom.toISOString().slice(0, 10)}"></div>
+        <div class="field"><label>إلى</label><input type="date" id="apptTo" value="${weekTo.toISOString().slice(0, 10)}"></div>
+        <div class="field"><label>المورد (اختياري)</label><select id="apptResourceFilter"><option value="">الكل</option></select></div>
+        <button class="btn" id="apptApplyBtn" style="align-self:flex-end;">عرض</button>
+        <button class="btn btn-blue" id="apptNewBtn" style="align-self:flex-end; margin-right:auto;">+ موعد جديد</button>
+      </div>
+      <div id="apptListMsg" class="msg" style="display:none;"></div>
+      <table><thead><tr><th>النوع</th><th>المورد</th><th>العميلة</th><th>من</th><th>إلى</th><th>الحالة</th><th></th></tr></thead><tbody id="apptTableBody"></tbody></table>
+    </div>
+    <div id="apptFormCard" class="form-card" style="display:none;"></div>`;
+  const employees = await woLoadEmployees();
+  document.getElementById('apptResourceFilter').innerHTML += employees.map((e) => `<option value="${e.id}">${escapeHtml(e.name)}</option>`).join('');
+  document.getElementById('apptApplyBtn').onclick = loadApptList;
+  document.getElementById('apptNewBtn').onclick = () => openApptNewForm(employees);
+  await loadApptList();
+}
+
+async function loadApptList() {
+  const from = document.getElementById('apptFrom').value;
+  const to = document.getElementById('apptTo').value;
+  const resourceId = document.getElementById('apptResourceFilter').value;
+  if (!from || !to) return;
+  const params = new URLSearchParams({ from: `${from}T00:00:00`, to: `${to}T23:59:59` });
+  if (resourceId) { params.set('resourceType', 'employee'); params.set('resourceId', resourceId); }
+  try {
+    const rows = await Api.get(`/appointments?${params}`);
+    document.getElementById('apptTableBody').innerHTML = rows.map((r) => `
+      <tr><td>${escapeHtml(apptTypeLabel(r.appointment_type))}</td><td>${pcDash(r.resource_name)}</td><td>${pcDash(r.customer_name)}</td>
+      <td>${new Date(r.starts_at).toLocaleString('ar-SA')}</td><td>${new Date(r.ends_at).toLocaleString('ar-SA')}</td><td>${pcBadge(r.status)}</td>
+      <td>${r.status === 'scheduled' ? `<button class="btn" data-appt-cancel="${r.id}" style="color:#B3261E;">إلغاء</button>` : ''}</td></tr>`
+    ).join('') || '<tr><td colspan="7" style="text-align:center; color:var(--muted);">لا توجد مواعيد في هذا النطاق</td></tr>';
+    document.querySelectorAll('[data-appt-cancel]').forEach((btn) => {
+      btn.onclick = async () => {
+        if (!confirm('إلغاء هذا الموعد؟')) return;
+        try { await Api.del(`/appointments/${btn.dataset.apptCancel}`); await loadApptList(); } catch (err) { pcMsg(document.getElementById('apptListMsg'), false, err.message); }
+      };
+    });
+  } catch (err) { pcMsg(document.getElementById('apptListMsg'), false, err.message); }
+}
+
+async function openApptNewForm(employees) {
+  const card = document.getElementById('apptFormCard');
+  card.style.display = 'block';
+  const customers = await scLoadCustomers();
+  const now = new Date(); now.setMinutes(Math.ceil(now.getMinutes() / 15) * 15, 0, 0);
+  const inOneHour = new Date(now.getTime() + 60 * 60000);
+  card.innerHTML = `
+    <h3>موعد جديد</h3>
+    <div class="field-row">
+      <div class="field"><label>نوع الموعد</label><select id="apptType"><option value="measurement">أخذ مقاس</option><option value="fitting">بروفة/تجربة</option><option value="delivery">تسليم</option><option value="other">أخرى</option></select></div>
+      <div class="field"><label>المورد (العاملة المسؤولة)</label><select id="apptResource">${woEmployeeOptionsHtml(employees)}</select></div>
+      <div class="field"><label>العميلة (اختياري)</label><select id="apptCustomer">${scCustomerOptionsHtml(customers)}</select></div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>من</label><input type="datetime-local" id="apptStartsAt" value="${apptToLocalInputValue(now)}"></div>
+      <div class="field"><label>إلى</label><input type="datetime-local" id="apptEndsAt" value="${apptToLocalInputValue(inOneHour)}"></div>
+    </div>
+    <div class="field"><label>ملاحظة</label><input id="apptNote"></div>
+    <div style="margin-top:12px; display:flex; gap:8px;"><button class="btn btn-blue" id="apptSaveBtn">حفظ</button><button class="btn" id="apptCancelFormBtn">إغلاق</button></div>
+    <div id="apptFormMsg" class="msg" style="display:none; margin-top:8px;"></div>`;
+  document.getElementById('apptCancelFormBtn').onclick = () => { card.style.display = 'none'; card.innerHTML = ''; };
+  const submit = async (allowConflict) => {
+    const msg = document.getElementById('apptFormMsg');
+    const resourceId = document.getElementById('apptResource').value;
+    if (!resourceId) { pcMsg(msg, false, 'اختر العاملة المسؤولة عن الموعد'); return; }
+    try {
+      await Api.post('/appointments', {
+        resourceType: 'employee', resourceId,
+        appointmentType: document.getElementById('apptType').value,
+        customerEntityId: document.getElementById('apptCustomer').value || undefined,
+        startsAt: new Date(document.getElementById('apptStartsAt').value).toISOString(),
+        endsAt: new Date(document.getElementById('apptEndsAt').value).toISOString(),
+        note: document.getElementById('apptNote').value.trim() || undefined,
+        allowConflict,
+      });
+      pcMsg(msg, true, 'تم حفظ الموعد');
+      await loadApptList();
+      setTimeout(() => { card.style.display = 'none'; card.innerHTML = ''; }, 800);
+    } catch (err) {
+      if (!allowConflict && err.message.includes('تعارض')) {
+        msg.className = 'msg err'; msg.style.display = 'block';
+        msg.innerHTML = `${escapeHtml(err.message)} — <button class="btn" id="apptForceSaveBtn" style="margin-right:6px;">حفظ رغم التعارض</button>`;
+        document.getElementById('apptForceSaveBtn').onclick = () => submit(true);
+      } else { pcMsg(msg, false, err.message); }
+    }
+  };
+  document.getElementById('apptSaveBtn').onclick = () => submit(false);
+}

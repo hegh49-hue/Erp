@@ -170,7 +170,21 @@ function woPrintJobCard(wo) {
  * performCheckout and auto-settles any open deposit the same way salesInvoices.js's
  * from-order endpoint does. Mirrors sales.js's openInvoiceFromOrderForm exactly. */
 async function renderWoInvoiceForm(wrap, id, wo) {
-  const cashiers = await Api.get('/sales-invoices/cashiers');
+  const [cashiers, items] = await Promise.all([Api.get('/sales-invoices/cashiers'), pcLoadItems()]);
+  let extraLines = [];
+  const renderExtraLines = () => {
+    document.getElementById('woInvExtraLinesWrap').innerHTML = extraLines.map((l, i) => `
+      <div class="field-row" data-extra-line="${i}">
+        <div class="field" style="flex:2;"><select data-extra-item="${i}">${pcItemOptionsHtml(items, l.itemId)}</select></div>
+        <div class="field"><input type="number" step="0.001" data-extra-qty="${i}" value="${l.qty}" placeholder="الكمية"></div>
+        <div class="field"><input type="number" step="0.01" data-extra-price="${i}" value="${l.unitPrice}" placeholder="السعر"></div>
+        <button class="btn" data-extra-remove="${i}" style="align-self:flex-end; color:#B3261E;">حذف</button>
+      </div>`).join('') || '<div style="color:var(--muted); font-size:12.5px;">لا بنود إضافية (تطريز/تكسير/إكسسوارات...)</div>';
+    document.querySelectorAll('[data-extra-item]').forEach((el) => { el.onchange = () => { extraLines[Number(el.dataset.extraItem)].itemId = el.value; }; });
+    document.querySelectorAll('[data-extra-qty]').forEach((el) => { el.oninput = () => { extraLines[Number(el.dataset.extraQty)].qty = parseFloat(el.value) || 0; }; });
+    document.querySelectorAll('[data-extra-price]').forEach((el) => { el.oninput = () => { extraLines[Number(el.dataset.extraPrice)].unitPrice = parseFloat(el.value) || 0; }; });
+    document.querySelectorAll('[data-extra-remove]').forEach((el) => { el.onclick = () => { extraLines.splice(Number(el.dataset.extraRemove), 1); renderExtraLines(); }; });
+  };
   wrap.innerHTML = `
     <div class="form-card" style="margin-top:0;">
       <h4 style="margin-top:0;">إنشاء فاتورة مباشرة لهذا الأمر</h4>
@@ -180,20 +194,28 @@ async function renderWoInvoiceForm(wrap, id, wo) {
         <div class="field"><label>الكمية</label><input type="number" step="0.001" id="woInvQty" value="${Number(wo.produced_qty) || 1}"></div>
         <div class="field"><label>سعر الوحدة (شامل أجرة التفصيل)</label><input type="number" step="0.01" id="woInvUnitPrice" placeholder="السعر"></div>
       </div>
-      <button class="btn btn-blue" id="woInvSubmitBtn">إنشاء الفاتورة</button>
+      <h5 style="margin:10px 0 4px;">بنود إضافية (تطريز، تكسير، إكسسوارات...) — اختياري</h5>
+      <div id="woInvExtraLinesWrap"></div>
+      <button class="btn" id="woInvAddExtraLineBtn" style="margin-top:6px;">+ إضافة بند</button>
+      <button class="btn btn-blue" id="woInvSubmitBtn" style="margin-top:12px;">إنشاء الفاتورة</button>
       <div id="woInvMsg" class="msg" style="display:none; margin-top:8px;"></div>
     </div>`;
+  renderExtraLines();
+  document.getElementById('woInvAddExtraLineBtn').onclick = () => { extraLines.push({ itemId: '', qty: 1, unitPrice: 0 }); renderExtraLines(); };
   document.getElementById('woInvSubmitBtn').onclick = async () => {
     const msg = document.getElementById('woInvMsg');
     const cashierId = document.getElementById('woInvCashier').value;
     const unitPrice = parseFloat(document.getElementById('woInvUnitPrice').value);
     if (!cashierId) { pcMsg(msg, false, 'اختر الصندوق/الكاشير'); return; }
     if (!(unitPrice >= 0)) { pcMsg(msg, false, 'أدخل سعر وحدة صحيحاً'); return; }
+    const badExtra = extraLines.find((l) => !l.itemId || !(l.qty > 0) || !(l.unitPrice >= 0));
+    if (badExtra) { pcMsg(msg, false, 'أكمل بيانات كل بند إضافي (الصنف/الكمية/السعر) أو احذفه'); return; }
     const payMethod = document.getElementById('woInvPayMethod').value;
     try {
       const result = await Api.post(`/work-orders/${id}/invoice`, {
         cashierId, payMethod, payMethodLabel: payMethod === 'cash' ? 'نقدي' : 'آجل',
         qty: parseFloat(document.getElementById('woInvQty').value) || 1, unitPrice,
+        extraItems: extraLines.length ? extraLines.map((l) => ({ itemId: l.itemId, qty: l.qty, unitPrice: l.unitPrice })) : undefined,
       });
       pcMsg(msg, true, `تم إنشاء الفاتورة رقم ${result.number} بإجمالي ${money(result.total)}${result.depositSettled > 0 ? ` — تمت تسوية دفعة مقدمة بمبلغ ${money(result.depositSettled)}` : ''}`);
       setTimeout(() => openWoDetail(id), 800);
@@ -299,11 +321,35 @@ async function openWoDetail(id) {
     <table><thead><tr><th>العامل</th><th>الوصف</th><th>الساعات</th><th>المبلغ</th></tr></thead><tbody>
       ${wo.labor.map((l) => `<tr><td>${escapeHtml(l.employee_name)}</td><td>${pcDash(l.label)}</td><td>${Number(l.hours)}</td><td>${money(l.amount)}</td></tr>`).join('') || '<tr><td colspan="4" style="text-align:center; color:var(--muted);">لا شيء بعد</td></tr>'}
     </tbody></table>
+    ${(wo.is_customer_fabric || (wo.fabricBailments || []).length) ? `
+    <h4>قماش من العميلة (أمانة — بلا دخول للمخزون)</h4>
+    <table><thead><tr><th>الوصف</th><th>المستلم</th><th>المرتجَع</th><th>المتبقي</th><th></th></tr></thead><tbody>
+      ${(wo.fabricBailments || []).map((b) => {
+        const remaining = Number(b.qty) - Number(b.returned_qty || 0);
+        return `<tr><td>${escapeHtml(b.description || '')}</td><td>${Number(b.qty)} ${escapeHtml(b.unit || '')}</td><td>${Number(b.returned_qty || 0)}</td><td>${remaining.toFixed(2)}</td>
+          <td>${canAct && remaining > 0 ? `<button class="btn" data-bailment-return="${b.id}" data-remaining="${remaining}">إرجاع للعميلة</button>` : ''}</td></tr>`;
+      }).join('') || '<tr><td colspan="5" style="text-align:center; color:var(--muted);">لا شيء بعد</td></tr>'}
+    </tbody></table>` : ''}
+    ${wo.kind === 'تفصيل' ? `
+    <h4>تعيين عاملة وأجر القطعة لكل مرحلة</h4>
+    <p style="color:var(--muted); font-size:12px; margin-top:-4px;">يُستحَق الأجر تلقائياً للعاملة عند وصول الأمر فعلياً لتلك المرحلة.</p>
+    <table><thead><tr><th>المرحلة</th><th>العاملة المسؤولة</th><th>أجر القطعة</th></tr></thead><tbody>
+      ${stages.map((s) => {
+        const existing = (wo.stageAssignments || []).find((a) => a.stage_id === s.id);
+        if (!canAct) return existing ? `<tr><td>${escapeHtml(s.label)}</td><td>${pcDash(existing.employee_name)}</td><td>${money(existing.piece_rate)}</td></tr>` : '';
+        return `<tr><td>${escapeHtml(s.label)}</td>
+          <td><select data-stage-emp="${s.id}">${woEmployeeOptionsHtml(employees, existing?.employee_entity_id)}</select></td>
+          <td><input type="number" step="0.01" data-stage-rate="${s.id}" value="${existing ? Number(existing.piece_rate) : ''}" placeholder="0.00" style="width:90px;"></td></tr>`;
+      }).join('') || '<tr><td colspan="3" style="text-align:center; color:var(--muted);">لا مراحل بعد</td></tr>'}
+    </tbody></table>
+    ${canAct ? `<button class="btn" id="woSaveStageAssignmentsBtn" style="margin-top:6px;">حفظ التعيينات</button>` : ''}` : ''}
     <div id="woMeasurementsWrap"></div>
+    ${wo.customer_entity_id && wo.kind === 'تفصيل' && Number(companyCache?.tailoring_default_deposit_percent) > 0 ? `
+    <p style="color:var(--muted); font-size:12px;">النسبة الافتراضية المقترحة للعربون: <strong>${Number(companyCache.tailoring_default_deposit_percent)}%</strong> من المبلغ المتفَق عليه مع العميلة (تُحسَب يدوياً عند التسجيل).</p>` : ''}
     <div id="woDepositsWrap"></div>
     ${canInvoice ? `<div id="woInvoiceWrap"></div>` : ''}
     <h4>المرفقات</h4>
-    ${pcAttachmentsHtml('woAtt')}
+    ${attachmentsBlocked ? '<p style="color:var(--muted); font-size:12.5px;">مرفقات هذا الأمر (صور/مقاسات مرجعية) محجوبة عنك — تتطلب صلاحية "عرض مقاسات العملاء".</p>' : pcAttachmentsHtml('woAtt')}
     <div id="woDetailMsg" class="msg" style="display:none; margin-top:8px;"></div>
     <button class="btn" id="woCloseDetailBtn" style="margin-top:10px;">إغلاق</button>`;
   document.getElementById('woCloseDetailBtn').onclick = () => { card.style.display = 'none'; card.innerHTML = ''; };
@@ -311,9 +357,31 @@ async function openWoDetail(id) {
   document.getElementById('woPrintJobCardBtn').onclick = () => woPrintJobCard(wo);
   if (wo.customer_entity_id) renderDepositsForRef(document.getElementById('woDepositsWrap'), 'work_order', id, wo.customer_entity_id);
   if (wo.customer_entity_id && typeof renderMeasurementProfilesEmbedded === 'function') renderMeasurementProfilesEmbedded(document.getElementById('woMeasurementsWrap'), wo.customer_entity_id);
-  pcRenderAttachmentsList('woAtt', '/work-orders', id, attachments, () => openWoDetail(id));
+  if (!attachmentsBlocked) pcRenderAttachmentsList('woAtt', '/work-orders', id, attachments, () => openWoDetail(id));
   if (canInvoice) renderWoInvoiceForm(document.getElementById('woInvoiceWrap'), id, wo);
   const msg = () => document.getElementById('woDetailMsg');
+  card.querySelectorAll('[data-bailment-return]').forEach((btn) => {
+    btn.onclick = async () => {
+      const max = parseFloat(btn.dataset.remaining);
+      const input = prompt(`الكمية المرتجَعة للعميلة (الحد الأقصى ${max}):`, String(max));
+      if (input === null) return;
+      const returnedQty = parseFloat(input);
+      if (!(returnedQty > 0) || returnedQty > max) { pcMsg(msg(), false, 'كمية غير صحيحة'); return; }
+      try {
+        await Api.post(`/work-orders/fabric-bailments/${btn.dataset.bailmentReturn}/return`, { returnedQty });
+        pcMsg(msg(), true, 'تم تسجيل إرجاع القماش'); setTimeout(() => openWoDetail(id), 600);
+      } catch (err) { pcMsg(msg(), false, err.message); }
+    };
+  });
+  if (document.getElementById('woSaveStageAssignmentsBtn')) document.getElementById('woSaveStageAssignmentsBtn').onclick = async () => {
+    const toSave = stages
+      .map((s) => ({ stageId: s.id, employeeEntityId: card.querySelector(`[data-stage-emp="${s.id}"]`)?.value, pieceRate: parseFloat(card.querySelector(`[data-stage-rate="${s.id}"]`)?.value) || 0 }))
+      .filter((a) => a.employeeEntityId);
+    try {
+      await Promise.all(toSave.map((a) => Api.put(`/work-orders/${id}/stage-assignments`, a)));
+      pcMsg(msg(), true, 'تم حفظ تعيينات المراحل'); setTimeout(() => openWoDetail(id), 600);
+    } catch (err) { pcMsg(msg(), false, err.message); }
+  };
   if (document.getElementById('woApproveBtn')) document.getElementById('woApproveBtn').onclick = async () => {
     try { await Api.post(`/work-orders/${id}/approve`); pcMsg(msg(), true, 'تم الاعتماد'); await loadWoList(); setTimeout(() => openWoDetail(id), 600); } catch (err) { pcMsg(msg(), false, err.message); }
   };
@@ -345,6 +413,32 @@ async function openWoDetail(id) {
     const producedQty = parseFloat(document.getElementById('woCompleteProduced').value) || 0;
     const wasteQty = parseFloat(document.getElementById('woCompleteWaste').value) || 0;
     try { await Api.post(`/work-orders/${id}/complete`, { producedQty, wasteQty }); pcMsg(msg(), true, 'تم إنهاء أمر العمل'); await loadWoList(); setTimeout(() => openWoDetail(id), 600); } catch (err) { pcMsg(msg(), false, err.message); }
+  };
+}
+
+// ---------- إعدادات المشغل (طلب H): أيام التنبيه بقرب المناسبة + نسبة العربون الافتراضية ----------
+async function renderTailoringSettings() {
+  const panel = document.getElementById('sp-tailoring-settings');
+  const company = await Api.get('/settings/company');
+  panel.innerHTML = `
+    <div class="panel-header"><h2>إعدادات المشغل (التفصيل)</h2></div>
+    <div class="form-card" style="max-width:520px;">
+      <div class="field-row">
+        <div class="field"><label>التنبيه بقرب المناسبة (عدد الأيام)</label><input type="number" step="1" id="twOccasionAlertDays" value="${company.tailoring_occasion_alert_days ?? 3}"></div>
+        <div class="field"><label>نسبة العربون الافتراضية %</label><input type="number" step="0.01" id="twDefaultDepositPercent" value="${company.tailoring_default_deposit_percent ?? 50}"></div>
+      </div>
+      <button class="btn btn-blue" id="twSaveBtn">حفظ</button>
+      <div id="twMsg" class="msg" style="display:none; margin-top:8px;"></div>
+    </div>`;
+  document.getElementById('twSaveBtn').onclick = async () => {
+    const msg = document.getElementById('twMsg');
+    try {
+      companyCache = await Api.put('/settings/tailoring', {
+        occasionAlertDays: parseFloat(document.getElementById('twOccasionAlertDays').value),
+        defaultDepositPercent: parseFloat(document.getElementById('twDefaultDepositPercent').value),
+      });
+      pcMsg(msg, true, 'تم حفظ الإعدادات');
+    } catch (err) { pcMsg(msg, false, err.message); }
   };
 }
 
