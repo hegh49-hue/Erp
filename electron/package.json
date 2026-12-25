@@ -10,7 +10,8 @@
     "release": "electron-builder --win --publish always"
   },
   "dependencies": {
-    "electron-updater": "^6.3.9"
+    "electron-updater": "^6.3.9",
+    "serialport": "^12.0.0"
   },
   "devDependencies": {
     "electron": "^45.6.1",

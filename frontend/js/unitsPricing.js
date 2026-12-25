@@ -90,21 +90,59 @@ document.getElementById('addPriceListItemBtn').onclick = async () => {
     renderPriceListItemsTable();
   } catch (err) { alert(err.message); }
 };
-document.getElementById('bulkUpdatePricesBtn').onclick = async () => {
-  const idsStr = prompt('أدخل أسماء الأصناف المطلوب تحديثها مفصولة بفاصلة (أو اتركه فارغاً لتحديث كل الأصناف):', '');
-  if (idsStr === null) return;
-  const mode = prompt('طريقة التحديث: set (قيمة مطلقة) / increase_pct (زيادة %) / increase_amount (زيادة مبلغ ثابت)', 'increase_pct');
-  if (!mode) return;
-  const value = parseFloat(prompt('القيمة:', '0'));
-  if (Number.isNaN(value)) return;
-  const names = idsStr.split(',').map((s) => s.trim()).filter(Boolean);
-  const itemIds = names.length ? cachedItems.filter((i) => names.includes(i.name)).map((i) => i.id) : cachedItems.map((i) => i.id);
-  if (itemIds.length === 0) { alert('لم يتم العثور على أصناف مطابقة'); return; }
+// تحديث سريع جماعي للأسعار مع معاينة الهامش حياً — طلب D (خضار وفواكه)، لكن مفيد لأي قطاع.
+// يستبدل الأسلوب القديم القائم على prompt() بجدول حقيقي؛ يعيد استخدام نفس نقطة النهاية
+// POST /price-lists/bulk-update (وبالتالي نفس سجل تغيّر السعر وتحذير البيع تحت التكلفة
+// الموجودين أصلاً في services/priceLists.js) دون أي منطق تسعير جديد.
+function qpuItemCost(item) {
+  const stock = item.stock || [];
+  const totalQty = stock.reduce((s, b) => s + Number(b.qty), 0);
+  if (totalQty <= 0) return 0;
+  return stock.reduce((s, b) => s + Number(b.qty) * Number(b.avg_cost), 0) / totalQty;
+}
+function qpuComputeNewPrice(currentPrice) {
+  const mode = document.getElementById('qpuMode').value;
+  const value = parseFloat(document.getElementById('qpuValue').value) || 0;
+  if (mode === 'set') return value;
+  if (mode === 'increase_pct') return currentPrice * (1 + value / 100);
+  return currentPrice + value;
+}
+function renderQpuTable() {
+  const term = document.getElementById('qpuSearch').value.trim();
+  const list = cachedItems.filter((i) => !term || i.name.includes(term));
+  document.getElementById('qpuBody').innerHTML = list.map((i) => {
+    const cost = qpuItemCost(i);
+    const newPrice = qpuComputeNewPrice(Number(i.price));
+    const margin = newPrice > 0 ? ((newPrice - cost) / newPrice) * 100 : 0;
+    return `<tr><td><input type="checkbox" class="qpu-check" data-id="${i.id}"></td><td>${escapeHtml(i.name)}</td>
+      <td class="mono">${money(cost)}</td><td class="mono">${money(i.price)}</td>
+      <td class="mono">${money(newPrice)}</td><td class="mono" style="color:${margin < 0 ? '#B3261E' : 'inherit'};">${margin.toFixed(1)}%</td></tr>`;
+  }).join('') || '<tr><td colspan="6" class="empty-note">لا أصناف مطابقة</td></tr>';
+}
+document.getElementById('bulkUpdatePricesBtn').onclick = () => {
+  const panel = document.getElementById('qpuPanel');
+  panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
+  if (panel.style.display === 'block') renderQpuTable();
+};
+document.getElementById('qpuSearch').addEventListener('input', renderQpuTable);
+document.getElementById('qpuMode').addEventListener('change', renderQpuTable);
+document.getElementById('qpuValue').addEventListener('input', renderQpuTable);
+document.getElementById('qpuSelectAll').addEventListener('change', (e) => {
+  document.querySelectorAll('.qpu-check').forEach((c) => { c.checked = e.target.checked; });
+});
+document.getElementById('qpuApplyBtn').onclick = async () => {
+  const msg = document.getElementById('qpuMsg');
+  const itemIds = Array.from(document.querySelectorAll('.qpu-check:checked')).map((c) => c.dataset.id);
+  if (itemIds.length === 0) { msg.className = 'msg err'; msg.textContent = 'حدد صنفاً واحداً على الأقل'; msg.style.display = 'block'; return; }
+  const mode = document.getElementById('qpuMode').value;
+  const value = parseFloat(document.getElementById('qpuValue').value) || 0;
   try {
     const res = await Api.post('/price-lists/bulk-update', { priceListId: currentPriceListId, itemIds, mode, value });
-    alert(`تم تحديث ${res.updated.length} صنفاً`);
+    msg.className = 'msg ok'; msg.textContent = `✓ تم تحديث ${res.updated.length} صنفاً`; msg.style.display = 'block';
+    await loadItems();
+    renderQpuTable();
     renderPriceListItemsTable();
-  } catch (err) { alert(err.message); }
+  } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block'; }
 };
 
 // ---------- Custom field definitions ----------

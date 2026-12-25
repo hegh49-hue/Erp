@@ -316,6 +316,45 @@ ipcMain.handle('print:html', async (event, { html, deviceName, copies, paperWidt
   }
 });
 
+// ---------- الميزان الإلكتروني (اختياري بالكامل، طلب D — خضار وفواكه): يتطلب حزمة
+// serialport الأصلية (native addon) التي لا يمكن اختبار بنائها الفعلي لنسخة Electron هذه
+// إلا على بيئة ويندوز حقيقية — انظر ملاحظة التقرير النهائي. كل مسار هنا معزول تماماً خلف
+// require داخلي محاط بـ try/catch: غياب الحزمة، أو فشل تحميلها، أو عدم استجابة الميزان، كلها
+// ترجع {ok:false, error} بدل رمي استثناء يوقف الطلب — الكاشير يعمل بشكل طبيعي تماماً دون أي
+// ميزان مُعَدّ إطلاقاً، ولا شيء آخر في التطبيق يعتمد على هذه الحزمة.
+const SCALE_READ_TIMEOUT_MS = 2500;
+function loadSerialPort() {
+  try { return require('serialport').SerialPort; } catch { return null; }
+}
+ipcMain.handle('scale:listPorts', async () => {
+  const SerialPort = loadSerialPort();
+  if (!SerialPort) return [];
+  try { return (await SerialPort.list()).map((p) => p.path); } catch { return []; }
+});
+ipcMain.handle('scale:readWeight', async (event, { port, baudRate, format } = {}) => {
+  const SerialPort = loadSerialPort();
+  if (!SerialPort) return { ok: false, error: 'حزمة تشغيل الميزان غير متاحة في هذا التثبيت' };
+  if (!port) return { ok: false, error: 'لم يُحدَّد منفذ الميزان في الإعدادات' };
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => { if (!settled) { settled = true; try { sp.close(); } catch {} resolve(result); } };
+    const timer = setTimeout(() => finish({ ok: false, error: 'انتهت مهلة القراءة من الميزان' }), SCALE_READ_TIMEOUT_MS);
+    let sp;
+    try {
+      sp = new SerialPort({ path: port, baudRate: Number(baudRate) || 9600 });
+    } catch (err) { clearTimeout(timer); finish({ ok: false, error: err.message }); return; }
+    sp.on('error', (err) => { clearTimeout(timer); finish({ ok: false, error: err.message }); });
+    sp.on('data', (chunk) => {
+      // نمط "simple" (الافتراضي والوحيد المدعوم حالياً): أول رقم عشري في النص الوارد —
+      // يغطي غالبية الموازين التي تبث القراءة كنص متكرر؛ ميزان بتنسيق مختلف (format آخر)
+      // يحتاج دعماً مخصصاً لاحقاً حين يتوفر جهاز حقيقي لاختباره.
+      const text = chunk.toString('utf8');
+      const match = text.match(/-?\d+(\.\d+)?/);
+      if (match) { clearTimeout(timer); finish({ ok: true, weight: parseFloat(match[0]) }); }
+    });
+  });
+});
+
 // ---------- Low-spec mode / logs tools (points 7 & 8), exposed to the renderer via preload
 ipcMain.handle('app:getPrefs', () => ({ lowSpecMode: !!readPrefs().lowSpecMode }));
 ipcMain.handle('app:setLowSpecMode', (event, enabled) => {

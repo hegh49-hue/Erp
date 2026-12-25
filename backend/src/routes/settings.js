@@ -112,6 +112,35 @@ router.put('/tailoring', requireRole('admin'), asyncHandler(async (req, res) => 
   res.json(sanitizeCompany(rows[0]));
 }));
 
+// إعدادات الميزان الإلكتروني (اختياري بالكامل) + تنسيق باركود الوزن/السعر — طلب D (خضار
+// وفواكه وبهارات). منفصل عن /company لنفس سبب /production و/reservations و/tailoring أعلاه.
+router.put('/produce', requireRole('admin'), asyncHandler(async (req, res) => {
+  const {
+    scalePort, scaleBaudRate, scaleReadingFormat,
+    weightBarcodeEnabled, weightBarcodePrefix, weightBarcodeCodeDigits, weightBarcodeValueDigits, weightBarcodeValueType,
+  } = req.body;
+  const { rows: existing } = await pool.query('SELECT * FROM companies ORDER BY created_at LIMIT 1');
+  if (!existing[0]) return res.status(400).json({ error: 'بيانات المنشأة غير مهيأة بعد' });
+  if (weightBarcodeValueType && !['weight_grams', 'price_cents'].includes(weightBarcodeValueType)) {
+    return res.status(400).json({ error: 'نوع قيمة الباركود غير صالح' });
+  }
+  const { rows } = await pool.query(
+    `UPDATE companies SET scale_port=$1, scale_baud_rate=$2, scale_reading_format=$3,
+       weight_barcode_enabled=$4, weight_barcode_prefix=$5, weight_barcode_code_digits=$6, weight_barcode_value_digits=$7, weight_barcode_value_type=$8,
+       updated_at=now() WHERE id=$9 RETURNING *`,
+    [scalePort !== undefined ? (scalePort || null) : existing[0].scale_port,
+      scaleBaudRate !== undefined ? Number(scaleBaudRate) || 9600 : existing[0].scale_baud_rate,
+      scaleReadingFormat || existing[0].scale_reading_format,
+      weightBarcodeEnabled !== undefined ? !!weightBarcodeEnabled : existing[0].weight_barcode_enabled,
+      weightBarcodePrefix || existing[0].weight_barcode_prefix,
+      weightBarcodeCodeDigits !== undefined ? Number(weightBarcodeCodeDigits) || 5 : existing[0].weight_barcode_code_digits,
+      weightBarcodeValueDigits !== undefined ? Number(weightBarcodeValueDigits) || 5 : existing[0].weight_barcode_value_digits,
+      weightBarcodeValueType || existing[0].weight_barcode_value_type,
+      existing[0].id]
+  );
+  res.json(sanitizeCompany(rows[0]));
+}));
+
 // Backup/restore config: the auto-backup folder (chosen via POST /api/backup/choose-folder,
 // then saved here), the daily time (empty = the "on close / first open of the day" default),
 // and how many auto-backups to keep (src/services/backup.js, backupScheduler.js).

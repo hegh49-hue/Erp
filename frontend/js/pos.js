@@ -49,6 +49,7 @@ function populatePosPayMethod() {
 }
 
 let posActiveCat = 'الكل';
+let posItemSearchTerm = '';
 function renderPosCategories() {
   const sellable = cachedItems.filter((i) => i.is_sellable);
   const cats = ['الكل', ...new Set(sellable.map((i) => i.category || 'عام'))];
@@ -63,37 +64,128 @@ function renderPosCategories() {
     wrap.appendChild(b);
   });
 }
+document.getElementById('posItemSearch').addEventListener('input', (e) => {
+  posItemSearchTerm = e.target.value.trim();
+  renderPosItemsGrid();
+});
+// وزن/خضار وفواكه (طلب D): أي صنف وحدة بيعه كجم/جم يُعتبر "يُباع بالوزن" — لا حاجة لعلم صريح
+// جديد، فوحدات القياس المولَّدة أصلاً (common-foundations) تكفي لتمييزه.
+function posItemIsWeightBased(item) {
+  const code = item.sell_unit_code || item.stock_unit_code;
+  return code === 'kg' || code === 'g';
+}
 function renderPosItemsGrid() {
   const grid = document.getElementById('posItemsGrid');
   grid.innerHTML = '';
-  const list = cachedItems.filter((i) => i.is_sellable && (posActiveCat === 'الكل' || (i.category || 'عام') === posActiveCat));
-  if (list.length === 0) { grid.innerHTML = '<div class="empty-note" style="grid-column:1/-1;">لا توجد أصناف قابلة للبيع في هذا التصنيف</div>'; return; }
+  let list = cachedItems.filter((i) => i.is_sellable && (posActiveCat === 'الكل' || (i.category || 'عام') === posActiveCat));
+  if (posItemSearchTerm) list = list.filter((i) => i.name.includes(posItemSearchTerm));
+  if (list.length === 0) { grid.innerHTML = '<div class="empty-note" style="grid-column:1/-1;">لا توجد أصناف مطابقة</div>'; return; }
   list.forEach((item) => {
     const isBomItem = posBomOutputItemIds.has(item.id);
     const card = document.createElement('div');
     card.className = 'pos-item-card';
     const availLine = isBomItem ? '<div class="pc">وصفة تصنيع</div>' : (item.is_stock_tracked ? `<div class="pc">متوفر ${item.totalQty}</div>` : '<div class="pc">خدمي</div>');
-    card.innerHTML = `<div class="pn">${escapeHtml(item.name)}</div>${availLine}<div class="pp">${money(item.price)}</div>`;
+    const imgHtml = item.image ? `<img src="${item.image}" style="width:100%; height:64px; object-fit:cover; border-radius:6px; margin-bottom:4px;">` : '';
+    card.innerHTML = `${imgHtml}<div class="pn">${escapeHtml(item.name)}</div>${availLine}<div class="pp">${money(item.price)}</div>`;
     card.onclick = () => {
       if (!isBomItem && item.is_stock_tracked && item.totalQty <= 0) { alert('الكمية غير متوفرة بالمخزون'); return; }
-      addToPosCart(item);
+      if (posItemIsWeightBased(item)) openPosWeightModal(item); else addToPosCart(item, 1);
     };
     grid.appendChild(card);
   });
 }
-function addToPosCart(item) {
+function addToPosCart(item, qty) {
   const isBomItem = posBomOutputItemIds.has(item.id);
   const line = posCart.find((c) => c.id === item.id);
   const inCartQty = line ? line.qty : 0;
-  if (!isBomItem && item.is_stock_tracked && inCartQty + 1 > item.totalQty) { alert('الكمية المتاحة في المخزون غير كافية'); return; }
-  if (line) line.qty += 1; else posCart.push({
-    id: item.id, name: item.name, price: Number(item.price), taxable: item.taxable, qty: 1,
+  const addQty = Number(qty) || 1;
+  if (!isBomItem && item.is_stock_tracked && inCartQty + addQty > item.totalQty) { alert('الكمية المتاحة في المخزون غير كافية'); return; }
+  if (line) line.qty += addQty; else posCart.push({
+    id: item.id, name: item.name, price: Number(item.price), taxable: item.taxable, qty: addQty,
     tracked: item.is_stock_tracked && !isBomItem, isBom: isBomItem, avail: item.totalQty,
     unitId: item.sell_unit_id || null, unitLabel: item.sell_unit_name || item.unit,
     usesBatches: !!item.uses_batches, batchId: null,
   });
   renderPosCart();
 }
+
+/** وزن يدوي أو عبر ميزان إلكتروني (اختياري تماماً) + خصم وزن العبوة الافتراضي للصنف — طلب D.
+ * الزر "قراءة من الميزان" لا يظهر إطلاقاً إن لم يُفعَّل ميزان في الإعدادات (window.electronScale
+ * غير موجود، أو الإعداد معطَّل) — الكاشير يعمل بشكل طبيعي تماماً بإدخال الوزن يدوياً دوماً. */
+let posWeightCurrentItem = null;
+function openPosWeightModal(item) {
+  posWeightCurrentItem = item;
+  document.getElementById('posWeightItemName').textContent = `${item.name} — الوزن بـ${item.sell_unit_name || item.unit}`;
+  document.getElementById('posWeightGross').value = '';
+  document.getElementById('posWeightTare').value = Number(item.default_tare_weight) || 0;
+  document.getElementById('posWeightNet').value = '';
+  document.getElementById('posWeightScaleMsg').style.display = 'none';
+  const scaleBtn = document.getElementById('posWeightReadScaleBtn');
+  scaleBtn.style.display = (window.electronScale && companyCache?.scale_port) ? 'inline-block' : 'none';
+  document.getElementById('posWeightOverlay').style.display = 'flex';
+  document.getElementById('posWeightGross').focus();
+}
+function posRecomputeWeightNet() {
+  const gross = parseFloat(document.getElementById('posWeightGross').value) || 0;
+  const tare = parseFloat(document.getElementById('posWeightTare').value) || 0;
+  document.getElementById('posWeightNet').value = Math.max(0, gross - tare).toFixed(3);
+}
+document.getElementById('posWeightGross').addEventListener('input', posRecomputeWeightNet);
+document.getElementById('posWeightTare').addEventListener('input', posRecomputeWeightNet);
+document.getElementById('posWeightCloseBtn').onclick = () => { document.getElementById('posWeightOverlay').style.display = 'none'; posWeightCurrentItem = null; };
+document.getElementById('posWeightReadScaleBtn').onclick = async () => {
+  const msg = document.getElementById('posWeightScaleMsg');
+  msg.className = 'msg'; msg.textContent = 'جارٍ القراءة من الميزان...'; msg.style.display = 'block';
+  try {
+    const result = await window.electronScale.readWeight({ port: companyCache?.scale_port, baudRate: companyCache?.scale_baud_rate, format: companyCache?.scale_reading_format });
+    if (result.ok) {
+      document.getElementById('posWeightGross').value = result.weight;
+      posRecomputeWeightNet();
+      msg.style.display = 'none';
+    } else {
+      msg.className = 'msg err'; msg.textContent = `تعذّرت القراءة من الميزان (${result.error}) — يرجى إدخال الوزن يدوياً`; msg.style.display = 'block';
+    }
+  } catch (err) { msg.className = 'msg err'; msg.textContent = 'تعذّرت القراءة من الميزان — يرجى إدخال الوزن يدوياً'; msg.style.display = 'block'; }
+};
+document.getElementById('posWeightConfirmBtn').onclick = () => {
+  const net = parseFloat(document.getElementById('posWeightNet').value);
+  if (!(net > 0)) { alert('الوزن الصافي يجب أن يكون أكبر من صفر'); return; }
+  if (posWeightCurrentItem) addToPosCart(posWeightCurrentItem, net);
+  document.getElementById('posWeightOverlay').style.display = 'none';
+  posWeightCurrentItem = null;
+};
+
+/** فك ترميز باركود الوزن/السعر (اصطلاح EAN-13 شائع قابل للتهيئة من الإعدادات) — بالكامل من
+ * جهة العميل مقابل cachedItems المُحمَّلة أصلاً، بلا أي نداء خادم إضافي. غير مفعَّل افتراضياً
+ * (weight_barcode_enabled=false) فلا يؤثر إطلاقاً على أي باركود اعتيادي ما لم يُفعَّل. */
+function posDecodeWeightBarcode(code) {
+  if (!companyCache?.weight_barcode_enabled) return null;
+  const prefix = companyCache.weight_barcode_prefix || '20';
+  if (!code.startsWith(prefix) || code.length !== 13) return null;
+  const codeDigits = Number(companyCache.weight_barcode_code_digits) || 5;
+  const valueDigits = Number(companyCache.weight_barcode_value_digits) || 5;
+  const itemCode = code.slice(prefix.length, prefix.length + codeDigits);
+  const valueRaw = Number(code.slice(prefix.length + codeDigits, prefix.length + codeDigits + valueDigits));
+  const item = cachedItems.find((i) => i.sku === itemCode);
+  if (!item) return null;
+  if (companyCache.weight_barcode_value_type === 'price_cents') {
+    const price = valueRaw / 100;
+    const qty = Number(item.price) > 0 ? price / Number(item.price) : 0;
+    return { item, qty };
+  }
+  return { item, qty: valueRaw / 1000 }; // weight_grams -> kg
+}
+document.getElementById('posBarcodeInput').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  const code = e.target.value.trim();
+  e.target.value = '';
+  if (!code) return;
+  const decoded = posDecodeWeightBarcode(code);
+  if (decoded && decoded.qty > 0) { addToPosCart(decoded.item, decoded.qty); return; }
+  const item = cachedItems.find((i) => i.barcode === code);
+  if (item) { addToPosCart(item, 1); return; }
+  alert('لم يُعثر على صنف بهذا الباركود');
+});
 function changePosCartQty(id, delta) {
   const line = posCart.find((c) => c.id === id);
   if (!line) return;
