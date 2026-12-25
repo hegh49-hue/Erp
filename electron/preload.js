@@ -10,6 +10,14 @@ contextBridge.exposeInMainWorld('electronPrint', {
   printHtml: (options) => ipcRenderer.invoke('print:html', options),
 });
 
+// الميزان الإلكتروني (طلب D، خضار وفواكه) — اختياري تماماً: لا يُستدعى من الواجهة إلا عند
+// إعداد منفذ ميزان فعلي من الإعدادات؛ main.js يتعامل مع أي فشل (لا منفذ، حزمة serialport غير
+// متاحة، الميزان لا يستجيب) بإرجاع {ok:false, error} بدل رمي استثناء، فلا يتأثر الكاشير إطلاقاً.
+contextBridge.exposeInMainWorld('electronScale', {
+  readWeight: (options) => ipcRenderer.invoke('scale:readWeight', options),
+  listPorts: () => ipcRenderer.invoke('scale:listPorts'),
+});
+
 contextBridge.exposeInMainWorld('electronApp', {
   getPrefs: () => ipcRenderer.invoke('app:getPrefs'),
   setLowSpecMode: (enabled) => ipcRenderer.invoke('app:setLowSpecMode', enabled),

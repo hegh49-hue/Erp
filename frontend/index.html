@@ -534,6 +534,19 @@
           <div class="field"><label>وحدة الشراء (اختياري)</label><select id="itPurchaseUnit"><option value="">— نفس وحدة التخزين —</option></select></div>
           <div class="field"><label>وحدة البيع (اختياري)</label><select id="itSellUnit"><option value="">— نفس وحدة التخزين —</option></select></div>
         </div>
+        <!-- خضار وفواكه وبهارات (طلب D): صورة الصنف + شبكة البيع السريعة + وزن التعبئة + نسبة الفاقد عند الشراء -->
+        <div class="field-row" style="align-items:center;">
+          <div class="field"><label>صورة الصنف (اختياري — لشبكة البيع السريعة)</label><input type="file" id="itImageInput" accept="image/*"></div>
+          <img id="itImagePreview" style="display:none; width:48px; height:48px; object-fit:cover; border-radius:8px; border:1px solid var(--line);">
+          <div class="field" style="flex:0 0 auto; display:flex; align-items:center; gap:8px; margin-bottom:0;">
+            <input type="checkbox" id="itShowInQuickSell" style="width:auto;">
+            <label style="margin-bottom:0;">إظهار في شبكة البيع السريعة بنقطة البيع</label>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field"><label>وزن التعبئة/الوعاء الافتراضي (يُخصم من الوزن الإجمالي عند الوزن اليدوي)</label><input type="number" step="0.001" id="itDefaultTareWeight" value="0"></div>
+          <div class="field"><label>نسبة الفاقد التقديري عند الشراء % (فرز/ذبول)</label><input type="number" step="0.01" min="0" max="99" id="itPurchaseLossPercent" value="0"></div>
+        </div>
         <div id="itCustomFieldsWrap"></div>
         <input type="hidden" id="itEditingId">
         <button class="btn btn-blue" id="addItemBtn">إضافة صنف</button>
@@ -757,8 +770,25 @@
         </div>
       </div>
       <div style="flex:1; overflow-y:auto; padding:16px;">
+        <div style="display:flex; gap:8px; margin-bottom:10px;">
+          <input id="posItemSearch" placeholder="بحث سريع بالاسم..." style="flex:1;">
+          <input id="posBarcodeInput" placeholder="امسح الباركود هنا..." style="flex:1;" autocomplete="off">
+        </div>
         <div id="posCatTabs" style="padding:0 0 14px 0; display:flex; gap:8px; flex-wrap:wrap;"></div>
         <div id="posItemsGrid" style="display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:12px;"></div>
+      </div>
+    </div>
+    <!-- وزن يدوي/بميزان إلكتروني لصنف يُباع بالوزن (طلب D) -->
+    <div class="modal-overlay" id="posWeightOverlay" style="display:none;">
+      <div class="modal-box">
+        <div class="modal-close-bar"><button id="posWeightCloseBtn">✕</button></div>
+        <h3 id="posWeightItemName" style="margin-top:0;"></h3>
+        <div class="field"><label>الوزن الإجمالي</label><input type="number" step="0.001" id="posWeightGross" autofocus></div>
+        <div class="field"><label>وزن العبوة/الوعاء (يُخصم تلقائياً)</label><input type="number" step="0.001" id="posWeightTare"></div>
+        <div class="field"><label>الوزن الصافي</label><input type="number" step="0.001" id="posWeightNet" readonly style="background:var(--panel);"></div>
+        <button class="btn" id="posWeightReadScaleBtn" style="display:none;">قراءة من الميزان</button>
+        <div id="posWeightScaleMsg" class="msg" style="display:none; margin-top:6px;"></div>
+        <button class="btn btn-blue" id="posWeightConfirmBtn" style="width:100%; margin-top:10px;">إضافة للسلة</button>
       </div>
     </div>
     <div class="possub" id="pos-invoices" style="display:none; padding:22px 26px;">
@@ -1158,6 +1188,10 @@
           <!-- المشغل النسائي (طلب H): مواعيد، إعدادات التنبيه/العربون الافتراضي -->
           <div class="settings-panel" id="sp-appointments"></div>
           <div class="settings-panel" id="sp-tailoring-settings"></div>
+
+          <!-- خضار وفواكه وبهارات (طلب D) -->
+          <div class="settings-panel" id="sp-quick-cash-purchase"></div>
+          <div class="settings-panel" id="sp-produce-settings"></div>
 
           <!-- الموظفون > قائمة الموظفين وبطاقة موظف -->
           <div class="settings-panel" id="sp-employees-list">
@@ -1689,7 +1723,17 @@
               </div>
               <button class="btn btn-blue" id="addPriceListItemBtn">حفظ السعر</button>
               <table style="margin-top:12px;"><thead><tr><th>الصنف</th><th>الوحدة</th><th>الحد الأدنى</th><th>السعر</th><th></th></tr></thead><tbody id="plItemsBody"></tbody></table>
-              <button class="btn" id="bulkUpdatePricesBtn" style="margin-top:12px;">تحديث جماعي للأسعار</button>
+              <button class="btn" id="bulkUpdatePricesBtn" style="margin-top:12px;">تحديث سريع جماعي للأسعار (مع الهامش)</button>
+              <div id="qpuPanel" style="display:none; margin-top:14px; border-top:1px dashed var(--line); padding-top:12px;">
+                <div class="field-row">
+                  <div class="field"><label>بحث بالاسم</label><input id="qpuSearch" placeholder="اكتب للتصفية..."></div>
+                  <div class="field"><label>طريقة التحديث</label><select id="qpuMode"><option value="set">قيمة مطلقة جديدة</option><option value="increase_pct">زيادة %</option><option value="increase_amount">زيادة مبلغ ثابت</option></select></div>
+                  <div class="field"><label>القيمة</label><input id="qpuValue" type="number" step="0.01" value="0"></div>
+                  <button class="btn btn-blue" id="qpuApplyBtn" style="align-self:flex-end;">تطبيق على المحدَّد</button>
+                </div>
+                <table><thead><tr><th><input type="checkbox" id="qpuSelectAll"></th><th>الصنف</th><th>التكلفة الحالية</th><th>السعر الحالي</th><th>السعر بعد التحديث</th><th>الهامش بعد التحديث %</th></tr></thead><tbody id="qpuBody"></tbody></table>
+                <div id="qpuMsg" class="msg" style="display:none; margin-top:8px;"></div>
+              </div>
             </div>
           </div>
 
@@ -1816,6 +1860,7 @@
 <script src="js/measurementProfiles.js"></script>
 <script src="js/bulkOrders.js"></script>
 <script src="js/appointments.js"></script>
+<script src="js/produce.js"></script>
 <script src="js/pos.js"></script>
 <script src="js/settings.js"></script>
 <script src="js/disbursements.js"></script>

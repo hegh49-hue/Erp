@@ -24,7 +24,7 @@ const staff = requireRole('admin', 'accountant');
 
 async function fetchInvoiceLines(client, invoiceId) {
   const { rows } = await client.query(
-    `SELECT l.*, i.name AS item_name, i.sku, i.unit, i.is_stock_tracked, i.uses_batches FROM purchase_invoice_lines l JOIN items i ON i.id = l.item_id WHERE l.invoice_id = $1 ORDER BY i.name`,
+    `SELECT l.*, i.name AS item_name, i.sku, i.unit, i.is_stock_tracked, i.uses_batches, i.purchase_loss_percent FROM purchase_invoice_lines l JOIN items i ON i.id = l.item_id WHERE l.invoice_id = $1 ORDER BY i.name`,
     [invoiceId]
   );
   return rows.map((r) => ({
@@ -107,7 +107,7 @@ router.get('/:id', staff, asyncHandler(async (req, res) => {
 }));
 
 router.post('/', staff, asyncHandler(async (req, res) => {
-  const { supplierEntityId, invoiceDate, supplierInvoiceNumber, supplierInvoiceDate, warehouseId, discountPercent, note, lines, sourceOrderId } = req.body;
+  const { supplierEntityId, invoiceDate, supplierInvoiceNumber, supplierInvoiceDate, warehouseId, discountPercent, note, lines, sourceOrderId, isCashMarketPurchase } = req.body;
   if (!supplierEntityId) throw new ApiError(400, 'المورّد مطلوب');
   if (!invoiceDate) throw new ApiError(400, 'تاريخ الفاتورة مطلوب');
   if (!Array.isArray(lines) || lines.length === 0) throw new ApiError(400, 'يجب إضافة صنف واحد على الأقل');
@@ -116,9 +116,9 @@ router.post('/', staff, asyncHandler(async (req, res) => {
     if (!supRows[0]) throw new ApiError(404, 'المورّد غير موجود');
     const dueDate = dueDateFromTerms(invoiceDate, supRows[0].extra?.paymentTerms || 'cash');
     const { rows } = await client.query(
-      `INSERT INTO purchase_invoices (supplier_entity_id, invoice_date, due_date, supplier_invoice_number, supplier_invoice_date, warehouse_id, discount_percent, note, source_order_id, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
-      [supplierEntityId, invoiceDate, dueDate, supplierInvoiceNumber || null, supplierInvoiceDate || null, warehouseId || null, discountPercent || 0, note || null, sourceOrderId || null, req.user.id]
+      `INSERT INTO purchase_invoices (supplier_entity_id, invoice_date, due_date, supplier_invoice_number, supplier_invoice_date, warehouse_id, discount_percent, note, source_order_id, created_by, is_cash_market_purchase)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+      [supplierEntityId, invoiceDate, dueDate, supplierInvoiceNumber || null, supplierInvoiceDate || null, warehouseId || null, discountPercent || 0, note || null, sourceOrderId || null, req.user.id, !!isCashMarketPurchase]
     );
     const invoice = rows[0];
     await replaceInvoiceLines(client, invoice.id, lines);
@@ -231,6 +231,14 @@ router.post('/:id/post', staff, asyncHandler(async (req, res) => {
       if (l.is_stock_tracked) {
         invSubtotalRaw += l.line_subtotal;
         const unitCost = discountedLineSubtotal / l.qty;
+        // نسبة الفاقد التقديري عند الشراء (فرز/ذبول — طلب D، produce/grocery): الكمية
+        // الداخلة فعلياً للمخزون أقل من المفوترة، لكن المبلغ المدفوع (الإجمالي) ثابت كما هو
+        // — فتكلفة الوحدة الفعلية ترتفع تلقائياً بالضبط بنفس النسبة. الفاتورة/الذمم الدائنة
+        // والقيد المحاسبي كلها تبقى على الكمية والسعر المفوتَرين دون أي تغيير؛ فقط كمية
+        // وتكلفة وحدة الاستلام الفعليتين في receiveStock/receiveBatch تتأثران.
+        const lossPct = Number(l.purchase_loss_percent) || 0;
+        const receivedQty = lossPct > 0 ? l.qty * (1 - lossPct / 100) : l.qty;
+        const receivedUnitCost = lossPct > 0 ? (l.qty * unitCost) / receivedQty : unitCost;
         // A line that named a roll/batch number (fabric rolls, paint drums, ...) receives
         // into a brand-new item_batches row instead of a plain aggregate receipt — same
         // services/units.js helper the standalone admin batch tool uses, so a roll bought on
@@ -240,13 +248,13 @@ router.post('/:id/post', staff, asyncHandler(async (req, res) => {
         if (l.uses_batches && l.batch_no) {
           const batch = await receiveBatch(client, {
             itemId: l.item_id, warehouseId: invoice.warehouse_id, batchNo: l.batch_no, lotNumber: l.lot_number,
-            expiryDate: l.expiry_date, originalQty: l.qty, unitId: l.unit_id, unitCost, moveDate: invoice.invoice_date,
+            expiryDate: l.expiry_date, originalQty: receivedQty, unitId: l.unit_id, unitCost: receivedUnitCost, moveDate: invoice.invoice_date,
             note: `استلام دفعة/رول من فاتورة مشتريات ${invoice.number || ''}`, createdBy: req.user.id,
           });
           await client.query('UPDATE purchase_invoice_lines SET created_batch_id = $1 WHERE id = $2', [batch.id, l.id]);
         } else {
           await receiveStock(client, {
-            itemId: l.item_id, warehouseId: invoice.warehouse_id, qty: l.qty, unitCost,
+            itemId: l.item_id, warehouseId: invoice.warehouse_id, qty: receivedQty, unitCost: receivedUnitCost,
             moveDate: invoice.invoice_date, refType: 'purchase_invoice', refId: invoice.id, createdBy: req.user.id,
           });
         }

@@ -464,6 +464,19 @@ const REPORTS_TREE = [
         }),
       },
       {
+        id: 'inv-price-history', label: 'سجل تغيّر الأسعار', render: () => renderGenericReport('rp-generic', {
+          title: 'سجل تغيّر الأسعار', description: 'كل تعديل سعر صنف، إما على السعر الأساسي (items.price) أو داخل قائمة أسعار محددة — بترتيب زمني عكسي.',
+          filters: [{ type: 'entityPicker', key: 'priceListId', label: 'قائمة الأسعار (اتركه فارغاً للسعر الأساسي)', fetchOptions: async () => (await Api.get('/price-lists')).map((p) => ({ id: p.id, name: p.name })) }],
+          load: async (v) => {
+            const rows = await Api.get(`/price-lists/${v.priceListId || 'base'}/history`);
+            return {
+              columns: [{ key: 'changed_at', label: 'التاريخ' }, { key: 'item_name', label: 'الصنف' }, { key: 'old_price', label: 'السعر السابق', type: 'money' }, { key: 'new_price', label: 'السعر الجديد', type: 'money' }, { key: 'changed_by_name', label: 'بواسطة' }],
+              rows: rows.map((r) => ({ ...r, changed_at: new Date(r.changed_at).toLocaleString('ar-SA') })),
+            };
+          },
+        }),
+      },
+      {
         id: 'inv-valuation', label: 'أرصدة المخزون وقيمته', render: () => renderGenericReport('rp-generic', {
           title: 'أرصدة المخزون وقيمته', description: 'الكمية والقيمة الحالية (بمتوسط التكلفة) لكل صنف مخزّن.',
           filters: [],
