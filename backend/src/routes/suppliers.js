@@ -309,14 +309,15 @@ router.get('/attachments/expiring', requireRole('admin', 'accountant'), asyncHan
  * exact old behavior (a plain balance-level payment, zero allocation rows) unchanged. */
 router.post('/:id/payments', requireRole('admin', 'accountant'), asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const { amount, paymentAccountCode, entryDate, description, allocations } = req.body;
+  const { amount, paymentAccountCode, entryDate, description, allocations, cashierId } = req.body;
   const amt = Number(amount);
   if (!amt || amt <= 0) throw new ApiError(400, 'مبلغ السداد مطلوب ويجب أن يكون أكبر من صفر');
-  // '1010' (البنك) only for now — '1000' (النقدية) has its own subledger per cashbox entity
-  // (see disbursements.js), which doesn't fit a plain "ادفع لمورّد" action without asking
-  // which specific cashbox the cash came out of; out of scope for this minimal payment
-  // feature (cash disbursements already exist as their own cashier-scoped flow).
-  if (paymentAccountCode !== '1010') throw new ApiError(400, 'سداد الموردين متاح حالياً عبر حساب البنك (1010) فقط');
+  // '1010' (البنك) أو '1000' (النقدية). النقدية لها سجل فرعي مستقل لكل صندوق/كاشير (انظر
+  // disbursements.js)، فسداد نقدي يتطلب تحديد الصندوق الذي خرج منه المبلغ (cashierId) — وهذا
+  // بالضبط ما تحتاجه "المشتريات النقدية السريعة من السوق" (طلب D) لتسوية فاتورة المورّد فوراً
+  // من نفس صندوق الكاشير الذي دفع، دون انتظار سداد بنكي لاحق.
+  if (!['1010', '1000'].includes(paymentAccountCode)) throw new ApiError(400, 'سداد الموردين متاح عبر حساب البنك (1010) أو النقدية (1000) فقط');
+  if (paymentAccountCode === '1000' && !cashierId) throw new ApiError(400, 'يرجى تحديد الصندوق/الكاشير الذي خرج منه السداد النقدي');
   if (!entryDate) throw new ApiError(400, 'تاريخ السداد مطلوب');
   if (Array.isArray(allocations) && allocations.length > 0) {
     const allocTotal = allocations.reduce((s, a) => s + (Number(a.amount) || 0), 0);
@@ -337,7 +338,7 @@ router.post('/:id/payments', requireRole('admin', 'accountant'), asyncHandler(as
       createdBy: req.user.id,
       lines: [
         { accountId: apAccount.id, debit: amt, credit: 0, entityId: id },
-        { accountId: payAccount.id, debit: 0, credit: amt },
+        { accountId: payAccount.id, debit: 0, credit: amt, entityId: paymentAccountCode === '1000' ? cashierId : null },
       ],
     });
     if (Array.isArray(allocations)) {

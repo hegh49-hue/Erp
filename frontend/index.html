@@ -534,6 +534,19 @@
           <div class="field"><label>وحدة الشراء (اختياري)</label><select id="itPurchaseUnit"><option value="">— نفس وحدة التخزين —</option></select></div>
           <div class="field"><label>وحدة البيع (اختياري)</label><select id="itSellUnit"><option value="">— نفس وحدة التخزين —</option></select></div>
         </div>
+        <!-- خضار وفواكه وبهارات (طلب D): صورة الصنف + شبكة البيع السريعة + وزن التعبئة + نسبة الفاقد عند الشراء -->
+        <div class="field-row" style="align-items:center;">
+          <div class="field"><label>صورة الصنف (اختياري — لشبكة البيع السريعة)</label><input type="file" id="itImageInput" accept="image/*"></div>
+          <img id="itImagePreview" style="display:none; width:48px; height:48px; object-fit:cover; border-radius:8px; border:1px solid var(--line);">
+          <div class="field" style="flex:0 0 auto; display:flex; align-items:center; gap:8px; margin-bottom:0;">
+            <input type="checkbox" id="itShowInQuickSell" style="width:auto;">
+            <label style="margin-bottom:0;">إظهار في شبكة البيع السريعة بنقطة البيع</label>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field"><label>وزن التعبئة/الوعاء الافتراضي (يُخصم من الوزن الإجمالي عند الوزن اليدوي)</label><input type="number" step="0.001" id="itDefaultTareWeight" value="0"></div>
+          <div class="field"><label>نسبة الفاقد التقديري عند الشراء % (فرز/ذبول)</label><input type="number" step="0.01" min="0" max="99" id="itPurchaseLossPercent" value="0"></div>
+        </div>
         <div id="itCustomFieldsWrap"></div>
         <input type="hidden" id="itEditingId">
         <button class="btn btn-blue" id="addItemBtn">إضافة صنف</button>

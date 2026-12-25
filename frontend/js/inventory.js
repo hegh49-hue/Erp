@@ -109,10 +109,24 @@ function resetItemForm() {
   document.getElementById('itTracksSerials').checked = false; document.getElementById('itExpiryAlertDays').value = '';
   document.getElementById('itStockUnit').value = ''; document.getElementById('itPurchaseUnit').value = ''; document.getElementById('itSellUnit').value = '';
   document.getElementById('itBorrowable').checked = false; document.getElementById('itBorrowDeposit').value = '0';
+  document.getElementById('itImageInput').value = ''; document.getElementById('itImagePreview').style.display = 'none'; document.getElementById('itImagePreview').src = '';
+  document.getElementById('itShowInQuickSell').checked = false; document.getElementById('itDefaultTareWeight').value = '0'; document.getElementById('itPurchaseLossPercent').value = '0';
+  pendingItemImage = null;
   document.getElementById('addItemBtn').textContent = 'إضافة صنف';
   document.getElementById('cancelEditItemBtn').style.display = 'none';
   renderItemCustomFields([]);
 }
+// خضار وفواكه وبهارات (طلب D): نفس اصطلاح companies.logo (settings.js's pendingLogo) تماماً —
+// يُهيَّأ دائماً بالقيمة الحالية (أو null) عند فتح نموذج جديد/تعديل، ويُرسَل دائماً كاملاً مع
+// كل حفظ، بدل اعتماد "undefined = لم يتغيّر" الذي يُسقِط الصورة الحالية بالخطأ عند أي تعديل.
+let pendingItemImage = null;
+document.getElementById('itImageInput').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  pendingItemImage = await fileToDataUrl(file);
+  document.getElementById('itImagePreview').src = pendingItemImage;
+  document.getElementById('itImagePreview').style.display = 'inline-block';
+});
 document.getElementById('cancelEditItemBtn').onclick = resetItemForm;
 
 document.getElementById('addItemBtn').onclick = async () => {
@@ -136,11 +150,15 @@ document.getElementById('addItemBtn').onclick = async () => {
   const stockUnitId = document.getElementById('itStockUnit').value || null;
   const purchaseUnitId = document.getElementById('itPurchaseUnit').value || null;
   const sellUnitId = document.getElementById('itSellUnit').value || null;
+  const showInQuickSell = document.getElementById('itShowInQuickSell').checked;
+  const defaultTareWeight = parseFloat(document.getElementById('itDefaultTareWeight').value) || 0;
+  const purchaseLossPercent = parseFloat(document.getElementById('itPurchaseLossPercent').value) || 0;
   const customFieldValues = collectCustomFieldValues();
   if (!name) { alert('يرجى إدخال اسم الصنف'); return; }
   const body = {
     name, nature, category, itemType, unit, price, taxable, isSellable, isStockTracked: nature !== 'service', isBorrowable, borrowDepositAmount,
     barcode, parentItemId, usesBatches, tracksSerials, expiryAlertDays, stockUnitId, purchaseUnitId, sellUnitId, customFieldValues,
+    showInQuickSell, defaultTareWeight, purchaseLossPercent, image: pendingItemImage,
   };
   try {
     if (editingId) await Api.put(`/inventory/items/${editingId}`, body);
@@ -210,6 +228,12 @@ document.getElementById('itemsBody').addEventListener('click', async (e) => {
     document.getElementById('itUsesBatches').checked = !!it.uses_batches;
     document.getElementById('itTracksSerials').checked = !!it.tracks_serials;
     document.getElementById('itExpiryAlertDays').value = it.expiry_alert_days ?? '';
+    document.getElementById('itShowInQuickSell').checked = !!it.show_in_quick_sell;
+    document.getElementById('itDefaultTareWeight').value = it.default_tare_weight ?? 0;
+    document.getElementById('itPurchaseLossPercent').value = it.purchase_loss_percent ?? 0;
+    pendingItemImage = it.image || null;
+    document.getElementById('itImagePreview').src = pendingItemImage || '';
+    document.getElementById('itImagePreview').style.display = pendingItemImage ? 'inline-block' : 'none';
     await refreshItemFormPickers();
     document.getElementById('itParent').value = it.parent_item_id || '';
     document.getElementById('itStockUnit').value = it.stock_unit_id || '';
