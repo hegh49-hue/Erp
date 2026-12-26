@@ -10,6 +10,7 @@ const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { requireRole } = require('../middleware/auth');
 const { postJournalEntry } = require('../services/accounting');
 const { getAccountByCode, issueStock, receiveStock } = require('../services/inventory');
+const { deductFromBatch } = require('../services/units');
 const { nextDocNumber, computeLine } = require('../services/docNumbering');
 const { round2 } = require('../services/money');
 const recovery = require('../services/recovery');
@@ -21,7 +22,8 @@ const adminOnly = requireRole('admin');
 
 async function fetchReturnLines(client, returnId) {
   const { rows } = await client.query(
-    `SELECT l.*, i.name AS item_name, i.sku, i.unit, i.is_stock_tracked FROM purchase_return_lines l JOIN items i ON i.id = l.item_id WHERE l.return_id = $1 ORDER BY i.name`,
+    `SELECT l.*, i.name AS item_name, i.sku, i.unit, i.is_stock_tracked, b.batch_no FROM purchase_return_lines l
+     JOIN items i ON i.id = l.item_id LEFT JOIN item_batches b ON b.id = l.batch_id WHERE l.return_id = $1 ORDER BY i.name`,
     [returnId]
   );
   return rows.map((r) => ({ ...r, qty: Number(r.qty), unit_cost: Number(r.unit_cost), line_subtotal: Number(r.line_subtotal), line_tax: Number(r.line_tax), line_total: Number(r.line_total) }));
@@ -96,7 +98,7 @@ router.post('/', staff, asyncHandler(async (req, res) => {
       taxStatus = ['subject', 'zero_rated', 'exempt'].includes(taxStatus) ? taxStatus : 'subject';
       const { lineSubtotal, lineTax, lineTotal } = computeLine({ qty: l.qty, unitPrice: unitCost, discountPercent: 0, taxStatus });
       subtotal += lineSubtotal; taxTotal += lineTax;
-      preparedLines.push({ itemId: l.itemId, qty: l.qty, unitCost, taxStatus, lineSubtotal, lineTax, lineTotal, sourceInvoiceLineId: l.sourceInvoiceLineId || null });
+      preparedLines.push({ itemId: l.itemId, qty: l.qty, unitCost, taxStatus, lineSubtotal, lineTax, lineTotal, sourceInvoiceLineId: l.sourceInvoiceLineId || null, batchId: l.batchId || null });
     }
     if (preparedLines.length === 0) throw new ApiError(400, 'لا توجد أسطر صالحة');
     subtotal = round2(subtotal); taxTotal = round2(taxTotal);
@@ -109,9 +111,9 @@ router.post('/', staff, asyncHandler(async (req, res) => {
     const ret = rows[0];
     for (const l of preparedLines) {
       await client.query(
-        `INSERT INTO purchase_return_lines (return_id, item_id, qty, unit_cost, tax_status, line_subtotal, line_tax, line_total, source_invoice_line_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-        [ret.id, l.itemId, l.qty, l.unitCost, l.taxStatus, l.lineSubtotal, l.lineTax, l.lineTotal, l.sourceInvoiceLineId]
+        `INSERT INTO purchase_return_lines (return_id, item_id, qty, unit_cost, tax_status, line_subtotal, line_tax, line_total, source_invoice_line_id, batch_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [ret.id, l.itemId, l.qty, l.unitCost, l.taxStatus, l.lineSubtotal, l.lineTax, l.lineTotal, l.sourceInvoiceLineId, l.batchId]
       );
     }
     await recovery.logSecurityEvent(client, { eventType: 'purchase_return_created', userId: req.user.id, email: req.user.username, detail: `إنشاء مردود مشتريات (مسودة)` });
@@ -154,7 +156,14 @@ router.post('/:id/post', staff, asyncHandler(async (req, res) => {
     for (const l of lines) {
       if (l.is_stock_tracked) {
         invCredit = round2(invCredit + l.line_subtotal);
-        await issueStock(client, { itemId: l.item_id, warehouseId: ret.warehouse_id, qty: l.qty, moveDate: ret.return_date, refType: 'purchase_return', refId: ret.id, createdBy: req.user.id });
+        // إرجاع من دفعة بعينها (تالفة/منتهية الصلاحية) إن حُدِّدت — نفس آلية الصرف من دفعة
+        // محددة المستخدمة أصلاً في مستندات الهالك (routes/waste.js)، بدل الإرجاع من الرصيد
+        // العام للصنف فقط كما كان الحال قبل هذه الإضافة.
+        if (l.batch_id) {
+          await deductFromBatch(client, { batchId: l.batch_id, qty: l.qty, moveDate: ret.return_date, note: `مردود مشتريات ${ret.number || ''}`, refType: 'purchase_return', refId: ret.id, createdBy: req.user.id, allowExpired: true });
+        } else {
+          await issueStock(client, { itemId: l.item_id, warehouseId: ret.warehouse_id, qty: l.qty, moveDate: ret.return_date, refType: 'purchase_return', refId: ret.id, createdBy: req.user.id });
+        }
       } else {
         expCredit = round2(expCredit + l.line_subtotal);
       }
@@ -197,7 +206,12 @@ router.post('/:id/cancel', staff, asyncHandler(async (req, res) => {
     });
     const lines = await fetchReturnLines(client, id);
     for (const l of lines) {
-      if (l.is_stock_tracked) await receiveStock(client, { itemId: l.item_id, warehouseId: ret.warehouse_id, qty: l.qty, unitCost: l.unit_cost, moveDate: entryDate, refType: 'purchase_return_cancel', refId: ret.id, createdBy: req.user.id });
+      if (l.is_stock_tracked) {
+        await receiveStock(client, { itemId: l.item_id, warehouseId: ret.warehouse_id, qty: l.qty, unitCost: l.unit_cost, moveDate: entryDate, refType: 'purchase_return_cancel', refId: ret.id, createdBy: req.user.id });
+        // عكس خصم الدفعة المحدَّدة بالضبط (إن وُجدت) — إعادة الكمية إلى رصيدها المتبقي وإلغاء
+        // علامة "منتهية" إن كانت الدفعة استُنفِدت تماماً بهذا المردود.
+        if (l.batch_id) await client.query(`UPDATE item_batches SET remaining_qty = remaining_qty + $1, status = 'in_stock' WHERE id = $2`, [l.qty, l.batch_id]);
+      }
       if (l.source_invoice_line_id) await client.query('UPDATE purchase_invoice_lines SET returned_qty = returned_qty - $1 WHERE id = $2', [l.qty, l.source_invoice_line_id]);
     }
     await client.query(`UPDATE purchase_returns SET status = 'cancelled', cancellation_entry_id = $1 WHERE id = $2`, [reversal.id, id]);

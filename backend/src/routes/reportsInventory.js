@@ -80,6 +80,38 @@ router.get('/waste-by-reason', asyncHandler(async (req, res) => {
   res.json(rows.map((x) => ({ ...x, qty: Number(x.qty), value: Number(x.value), doc_count: Number(x.doc_count) })));
 }));
 
+// ---------- الهالك كنسبة من المشتريات — طلب D (خضار وفواكه). قيمة التالف لكل صنف مقابل
+// قيمة ما اشتُري من نفس الصنف في نفس الفترة، بنفس نطاق التاريخ وعلى posted فقط لكلا الطرفين. ----------
+router.get('/waste-vs-purchases', asyncHandler(async (req, res) => {
+  const { from, to } = req.query;
+  const params = [];
+  let wasteWhere = "d.status = 'posted'";
+  let purchWhere = "pi.status = 'posted'";
+  if (from) { params.push(from); wasteWhere += ` AND d.doc_date >= $${params.length}`; purchWhere += ` AND pi.invoice_date >= $${params.length}`; }
+  if (to) { params.push(to); wasteWhere += ` AND d.doc_date <= $${params.length}`; purchWhere += ` AND pi.invoice_date <= $${params.length}`; }
+  const { rows } = await pool.query(
+    `WITH waste AS (
+       SELECT l.item_id, SUM(l.qty) AS waste_qty, SUM(l.line_value) AS waste_value
+       FROM waste_document_lines l JOIN waste_documents d ON d.id = l.doc_id
+       WHERE ${wasteWhere} GROUP BY l.item_id
+     ), purchases AS (
+       SELECT l.item_id, SUM(l.qty) AS purchase_qty, SUM(l.line_subtotal) AS purchase_value
+       FROM purchase_invoice_lines l JOIN purchase_invoices pi ON pi.id = l.invoice_id
+       WHERE ${purchWhere} GROUP BY l.item_id
+     )
+     SELECT i.id AS item_id, i.name AS item_name, i.sku,
+       COALESCE(w.waste_qty, 0) AS waste_qty, COALESCE(w.waste_value, 0) AS waste_value,
+       COALESCE(p.purchase_qty, 0) AS purchase_qty, COALESCE(p.purchase_value, 0) AS purchase_value
+     FROM items i JOIN waste w ON w.item_id = i.id LEFT JOIN purchases p ON p.item_id = i.id
+     ORDER BY waste_value DESC`,
+    params
+  );
+  res.json(rows.map((r) => {
+    const wasteValue = Number(r.waste_value), purchaseValue = Number(r.purchase_value);
+    return { ...r, waste_qty: Number(r.waste_qty), waste_value: round2(wasteValue), purchase_qty: Number(r.purchase_qty), purchase_value: round2(purchaseValue), waste_percent_of_purchases: purchaseValue > 0 ? round2((wasteValue / purchaseValue) * 100) : null };
+  }));
+}));
+
 // ---------- بطاقة صنف ----------
 router.get('/item-card/:itemId', asyncHandler(async (req, res) => {
   const { itemId } = req.params;

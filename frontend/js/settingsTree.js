@@ -122,6 +122,7 @@ const SETTINGS_TREE = [
   {
     id: 'produce-cat', label: 'خضار وفواكه وبهارات', bizTypes: ['produce'], children: [
       { id: 'quick-cash-purchase', label: 'مشتريات نقدية سريعة من السوق', roles: ['admin', 'accountant'], render: renderQuickCashPurchasePanel },
+      { id: 'packing-orders', label: 'أوامر إعادة التعبئة/الوزن', roles: ['admin', 'accountant'], render: renderPackingOrdersPanel },
       { id: 'produce-settings', label: 'الميزان الإلكتروني وباركود الوزن', roles: ['admin'], render: renderProduceSettingsPanel },
     ],
   },

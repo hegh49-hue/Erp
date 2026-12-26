@@ -163,7 +163,7 @@ router.put('/backup', requireRole('admin'), asyncHandler(async (req, res) => {
 // receipt/kitchen-ticket rendering): which installed printer each document type goes to,
 // how many customer-copy prints, paper width, and digit style.
 router.put('/printers', requireRole('admin'), asyncHandler(async (req, res) => {
-  const { printerCustomerName, printerKitchenName, printerCustomerCopies, printerPaperWidthMm, printerUseArabicIndicDigits } = req.body;
+  const { printerCustomerName, printerKitchenName, printerLabelName, printerCustomerCopies, printerPaperWidthMm, printerUseArabicIndicDigits } = req.body;
   if (printerPaperWidthMm !== undefined && !['58', '80'].includes(String(printerPaperWidthMm))) {
     return res.status(400).json({ error: 'عرض ورق غير صالح' });
   }
@@ -171,12 +171,13 @@ router.put('/printers', requireRole('admin'), asyncHandler(async (req, res) => {
   if (!existing[0]) return res.status(400).json({ error: 'بيانات المنشأة غير مهيأة بعد' });
   const { rows } = await pool.query(
     `UPDATE companies SET printer_customer_name=$1, printer_kitchen_name=$2, printer_customer_copies=$3,
-       printer_paper_width_mm=$4, printer_use_arabic_indic_digits=$5, updated_at=now() WHERE id=$6 RETURNING *`,
+       printer_paper_width_mm=$4, printer_use_arabic_indic_digits=$5, printer_label_name=$6, updated_at=now() WHERE id=$7 RETURNING *`,
     [printerCustomerName !== undefined ? (printerCustomerName || null) : existing[0].printer_customer_name,
       printerKitchenName !== undefined ? (printerKitchenName || null) : existing[0].printer_kitchen_name,
       printerCustomerCopies !== undefined ? Math.max(1, Number(printerCustomerCopies) || 1) : existing[0].printer_customer_copies,
       printerPaperWidthMm !== undefined ? String(printerPaperWidthMm) : existing[0].printer_paper_width_mm,
       printerUseArabicIndicDigits !== undefined ? !!printerUseArabicIndicDigits : existing[0].printer_use_arabic_indic_digits,
+      printerLabelName !== undefined ? (printerLabelName || null) : existing[0].printer_label_name,
       existing[0].id]
   );
   res.json(sanitizeCompany(rows[0]));
