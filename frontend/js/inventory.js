@@ -87,7 +87,12 @@ async function renderItemCustomFields(values) {
     const req = d.is_required ? ' required' : '';
     let input;
     if (d.field_type === 'select') {
-      const options = d.select_options ? JSON.parse(d.select_options) : [];
+      // الخادم (SQLite) يُرجِع أعمدة نصية تشبه JSON مُحلَّلة بالفعل (db/pool.js's tryParseJson —
+      // نفس سلوك عميل pg لأعمدة jsonb)، فـ select_options يصل هنا مصفوفة جاهزة لا نصاً، إلا في
+      // حال لم يُحفَظ لهذا الحقل أي خيارات بعد (تصل عندها null). التعامل مع الحالتين معاً بدل
+      // افتراض نص JSON دائماً — أول استخدام فعلي لنوع الحقل "select" (طلب E) كشف هذا الافتراض
+      // الخاطئ القديم في هذه الدالة (لم يكن له أثر قبل اليوم لأن لا حقل "select" استُخدم فعلياً).
+      const options = Array.isArray(d.select_options) ? d.select_options : (d.select_options ? JSON.parse(d.select_options) : []);
       input = `<select class="it-cf-input" data-key="${d.field_key}"${req}><option value="">—</option>${options.map((o) => `<option value="${escapeHtml(o)}" ${o === val ? 'selected' : ''}>${escapeHtml(o)}</option>`).join('')}</select>`;
     } else {
       const type = d.field_type === 'number' ? 'number' : d.field_type === 'date' ? 'date' : 'text';

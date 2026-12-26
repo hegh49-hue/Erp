@@ -175,8 +175,11 @@ async function renderCustomFieldsTable() {
   const types = ['item', 'customer', 'supplier'];
   const all = (await Promise.all(types.map((t) => Api.get(`/custom-fields/${t}?bizType=custom`)))).flat();
   const body = document.getElementById('customFieldsBody');
+  // applicable_biz_types يصل من الخادم مصفوفة جاهزة بالفعل (db/pool.js's tryParseJson يحلّل كل
+  // عمود نصي يشبه JSON تلقائياً، تماماً كأعمدة jsonb في pg) — لا حاجة لـ JSON.parse هنا، وكان
+  // استخدامه سابقاً يطرح استثناءً لكل حقل له applicable_biz_types (أي كل حقل خاص بقطاع معيّن).
   body.innerHTML = all.map((d) => `<tr>
       <td>${CF_ENTITY_LABELS[d.entity_type] || d.entity_type}</td><td>${escapeHtml(d.label)}</td><td>${d.field_type}</td>
-      <td>${d.applicable_biz_types ? JSON.parse(d.applicable_biz_types).join('، ') : 'الكل'}</td><td>${d.is_active ? 'نشط' : 'موقوف'}</td>
+      <td>${Array.isArray(d.applicable_biz_types) ? d.applicable_biz_types.join('، ') : 'الكل'}</td><td>${d.is_active ? 'نشط' : 'موقوف'}</td>
     </tr>`).join('') || '<tr><td colspan="5" class="empty-note">لا توجد حقول مخصصة بعد</td></tr>';
 }
