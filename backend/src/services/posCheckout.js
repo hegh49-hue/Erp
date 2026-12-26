@@ -557,4 +557,32 @@ async function performReturn(client, user, originalInvoiceId, lines, reason, opt
   return { ...creditNote, original_invoice_number: original.number, voucher: voucher ? { code: voucher.voucher_code, amount: total, expiresAt: voucher.expires_at } : null };
 }
 
-module.exports = { performCheckout, performReturn, remainingReturnableByItem, buildZatcaQR };
+/**
+ * تبادل سريع لمقاس/لون آخر بفارق سعر (طلب E، مرحلة 2) — إرجاع الصنف القديم + بيع الصنف
+ * الجديد في معاملة واحدة، بلا أي محاسبة جديدة: كلاهما مستند مستقل متوازن تماماً كالمعتاد
+ * (performReturn يُرجع المبلغ لنفس حساب الدفع الأصلي، performCheckout يُحصِّل سعر الصنف
+ * الجديد بالكامل)، والفرق الفعلي الذي يدفعه/يسترده العميل هو ببساطة صافي أثرهما على نفس
+ * حساب النقد/الآجل — لا حاجة لأي قيد "فارق" منفصل. يُعاد الفرق (موجب = على العميل دفعه،
+ * سالب = له) للواجهة لعرضه فقط. مشترك بين routes/pos.js (كاشير) وroutes/salesReturns.js
+ * (محاسب/مدير) بدل تكرار المنطق في الراوترين.
+ */
+async function performExchange(client, user, body) {
+  const { originalInvoiceId, returnLines, newLines, reason, cashierId, warehouseId, payMethod, payMethodLabel, payEntityId, isFullTaxInvoice, loyaltyPointsToRedeem } = body;
+  if (!originalInvoiceId) throw new ApiError(400, 'يرجى تحديد الفاتورة الأصلية');
+  if (!Array.isArray(returnLines) || returnLines.length === 0) throw new ApiError(400, 'اختر صنفاً واحداً على الأقل لإرجاعه');
+  const creditNote = await performReturn(client, user, originalInvoiceId, returnLines, reason || 'تبادل');
+  let newInvoice = null;
+  if (Array.isArray(newLines) && newLines.length > 0) {
+    const { rows: origRows } = await client.query('SELECT * FROM pos_invoices WHERE id = $1', [originalInvoiceId]);
+    const original = origRows[0];
+    newInvoice = await performCheckout(client, user, {
+      cashierId: cashierId || original.cashier_id, warehouseId: warehouseId || original.warehouse_id,
+      payMethod: payMethod || original.pay_method_label, payEntityId, payMethodLabel,
+      customerId: original.customer_id, isFullTaxInvoice, loyaltyPointsToRedeem, items: newLines,
+    });
+  }
+  const priceDifference = (newInvoice?.total || 0) - creditNote.total;
+  return { creditNote, newInvoice, priceDifference };
+}
+
+module.exports = { performCheckout, performReturn, performExchange, remainingReturnableByItem, buildZatcaQR };

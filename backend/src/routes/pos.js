@@ -4,7 +4,7 @@ const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { getAccountByCode } = require('../services/inventory');
 const { computeBusinessDate } = require('../services/businessDay');
 const { requireRole } = require('../middleware/auth');
-const { performCheckout, performReturn, remainingReturnableByItem } = require('../services/posCheckout');
+const { performCheckout, performReturn, performExchange, remainingReturnableByItem } = require('../services/posCheckout');
 
 const router = express.Router();
 // Accountants have no business in POS at all (spec: cashier=POS only, accountant=accounting+reports only).
@@ -114,6 +114,13 @@ router.post('/invoices/:id/return', asyncHandler(async (req, res) => {
   const result = await withTransaction((client) => performReturn(client, req.user, id, lines, req.body.reason, {
     refundMode: req.body.refundMode, voucherExpiresDays: req.body.voucherExpiresDays,
   }));
+  res.status(201).json(result);
+}));
+
+// تبادل سريع لمقاس/لون آخر من شاشة الكاشير مباشرة (طلب E، مرحلة 2) — نفس
+// services/posCheckout.js's performExchange المشتركة مع routes/salesReturns.js.
+router.post('/invoices/:id/exchange', asyncHandler(async (req, res) => {
+  const result = await withTransaction((client) => performExchange(client, req.user, { ...req.body, originalInvoiceId: req.params.id }));
   res.status(201).json(result);
 }));
 

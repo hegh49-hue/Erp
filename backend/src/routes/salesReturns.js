@@ -6,7 +6,7 @@ const express = require('express');
 const { pool, withTransaction } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { requireRole } = require('../middleware/auth');
-const { performReturn, performCheckout, remainingReturnableByItem } = require('../services/posCheckout');
+const { performReturn, performExchange, remainingReturnableByItem } = require('../services/posCheckout');
 
 const router = express.Router();
 const staff = requireRole('admin', 'accountant');
@@ -69,30 +69,11 @@ router.post('/from-invoice/:invoiceId', staff, asyncHandler(async (req, res) => 
   res.status(201).json(result);
 }));
 
-// تبادل سريع لمقاس/لون آخر بفارق سعر (طلب E، مرحلة 2) — إرجاع الصنف القديم + بيع الصنف الجديد
-// في معاملة واحدة، بلا أي محاسبة جديدة: كلاهما مستند مستقل متوازن تماماً كالمعتاد (performReturn
-// يُرجع المبلغ لنفس حساب الدفع الأصلي، performCheckout يُحصِّل سعر الصنف الجديد بالكامل)، والفرق
-// الفعلي الذي يدفعه/يسترده العميل هو ببساطة صافي أثرهما على نفس حساب النقد/الآجل — لا حاجة لأي
-// قيد "فارق" منفصل. يُعاد الفرق (موجب = على العميل دفعه، سالب = له) للواجهة لعرضه فقط.
+// تبادل سريع لمقاس/لون آخر بفارق سعر (طلب E، مرحلة 2) — نفس services/posCheckout.js's
+// performExchange المُستخدَمة أيضاً من routes/pos.js (تمكّن الكاشير مباشرة من التبادل)؛ هذا
+// المسار admin/accountant فقط لمعالجة التبادل من المكتب دون وصول كاشير.
 router.post('/exchange', staff, asyncHandler(async (req, res) => {
-  const { originalInvoiceId, returnLines, newLines, reason, cashierId, warehouseId, payMethod, payMethodLabel, payEntityId, isFullTaxInvoice, loyaltyPointsToRedeem } = req.body;
-  if (!originalInvoiceId) throw new ApiError(400, 'يرجى تحديد الفاتورة الأصلية');
-  if (!Array.isArray(returnLines) || returnLines.length === 0) throw new ApiError(400, 'اختر صنفاً واحداً على الأقل لإرجاعه');
-  const result = await withTransaction(async (client) => {
-    const creditNote = await performReturn(client, req.user, originalInvoiceId, returnLines, reason || 'تبادل');
-    let newInvoice = null;
-    if (Array.isArray(newLines) && newLines.length > 0) {
-      const { rows: origRows } = await client.query('SELECT * FROM pos_invoices WHERE id = $1', [originalInvoiceId]);
-      const original = origRows[0];
-      newInvoice = await performCheckout(client, req.user, {
-        cashierId: cashierId || original.cashier_id, warehouseId: warehouseId || original.warehouse_id,
-        payMethod: payMethod || original.pay_method_label, payEntityId, payMethodLabel,
-        customerId: original.customer_id, isFullTaxInvoice, loyaltyPointsToRedeem, items: newLines,
-      });
-    }
-    const priceDifference = (newInvoice?.total || 0) - creditNote.total;
-    return { creditNote, newInvoice, priceDifference };
-  });
+  const result = await withTransaction((client) => performExchange(client, req.user, req.body));
   res.status(201).json(result);
 }));
 

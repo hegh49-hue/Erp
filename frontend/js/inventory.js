@@ -197,7 +197,7 @@ async function renderInventoryItems() {
       <td style="white-space:nowrap;">
         <button class="btn btn-sm item-edit-btn" data-id="${it.id}">تعديل</button>
         <button class="btn btn-sm item-archive-btn" data-id="${it.id}" data-active="${it.is_active ? 1 : 0}">${it.is_active ? 'إيقاف' : 'إعادة تفعيل'}</button>
-        ${typeof printProduceLabel === 'function' ? `<button class="btn btn-sm item-label-btn" data-id="${it.id}">طباعة ملصق</button>` : ''}
+        ${(typeof printApparelLabels === 'function' && it.parent_item_id) || (typeof printProduceLabel === 'function' && !it.parent_item_id) ? `<button class="btn btn-sm item-label-btn" data-id="${it.id}">طباعة ملصق</button>` : ''}
         ${typeof openGenerateVariantsModal === 'function' && !it.parent_item_id ? `<button class="btn btn-sm item-gen-variants-btn" data-id="${it.id}">توليد متغيّرات</button>` : ''}
         ${typeof showVariantMatrix === 'function' && !it.parent_item_id ? `<button class="btn btn-sm item-matrix-btn" data-id="${it.id}">مصفوفة لون×مقاس</button>` : ''}
         <button class="btn btn-sm item-delete-btn" data-id="${it.id}" data-name="${escapeHtml(it.name)}" style="color:#B3261E;">حذف</button>
@@ -223,7 +223,7 @@ document.getElementById('itemsBody').addEventListener('click', async (e) => {
   const msg = document.getElementById('itemsListMsg');
   if (labelBtn) {
     const item = cachedItemsManagement.find((i) => i.id === labelBtn.dataset.id);
-    if (item) printProduceLabel(item);
+    if (item) { if (item.parent_item_id && typeof printApparelLabels === 'function') printApparelLabels(item); else printProduceLabel(item); }
     return;
   }
   if (genVariantsBtn) {
