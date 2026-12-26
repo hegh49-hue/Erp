@@ -31,8 +31,11 @@ const measurementProfilesRoutes = require('./routes/measurementProfiles');
 const bulkOrdersRoutes = require('./routes/bulkOrders');
 const packingOrdersRoutes = require('./routes/packingOrders');
 const itemVariantsRoutes = require('./routes/itemVariants');
+const promotionsRoutes = require('./routes/promotions');
+const commissionRulesRoutes = require('./routes/commissionRules');
 const appointmentsRoutes = require('./routes/appointments');
 const reportsDepositsRoutes = require('./routes/reportsDeposits');
+const reportsApparelRoutes = require('./routes/reportsApparel');
 const posRoutes = require('./routes/pos');
 const usersRoutes = require('./routes/users');
 const customersRoutes = require('./routes/customers');
@@ -94,6 +97,7 @@ app.use('/api/reports/suppliers', requireAuth, requireRole('admin', 'accountant'
 app.use('/api/reports/inventory', requireAuth, requireRole('admin', 'accountant'), reportsInventoryRoutes);
 app.use('/api/reports/work-orders', requireAuth, requireRole('admin', 'accountant'), reportsWorkOrdersRoutes);
 app.use('/api/reports/deposits', requireAuth, requireRole('admin', 'accountant'), reportsDepositsRoutes);
+app.use('/api/reports/apparel', requireAuth, requireRole('admin', 'accountant'), reportsApparelRoutes);
 app.use('/api/reports/sales', requireAuth, requireRole('admin', 'accountant'), reportsSalesRoutes);
 app.use('/api/reports/management', requireAuth, requireRole('admin', 'accountant'), reportsManagementRoutes);
 app.use('/api/settings', requireAuth, settingsRoutes);
@@ -111,6 +115,8 @@ app.use('/api/measurement-profiles', requireAuth, blockWritesIfReadOnly, measure
 app.use('/api/bulk-orders', requireAuth, blockWritesIfReadOnly, bulkOrdersRoutes);
 app.use('/api/packing-orders', requireAuth, blockWritesIfReadOnly, packingOrdersRoutes);
 app.use('/api/inventory', requireAuth, blockWritesIfReadOnly, itemVariantsRoutes);
+app.use('/api/promotions', requireAuth, blockWritesIfReadOnly, promotionsRoutes);
+app.use('/api/commission-rules', requireAuth, blockWritesIfReadOnly, commissionRulesRoutes);
 app.use('/api/appointments', requireAuth, blockWritesIfReadOnly, appointmentsRoutes);
 app.use('/api/pos', requireAuth, blockWritesIfReadOnly, posRoutes);
 app.use('/api/users', requireAuth, requireRole('admin'), usersRoutes);

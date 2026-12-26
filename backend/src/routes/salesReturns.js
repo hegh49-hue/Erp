@@ -6,7 +6,7 @@ const express = require('express');
 const { pool, withTransaction } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { requireRole } = require('../middleware/auth');
-const { performReturn, remainingReturnableByItem } = require('../services/posCheckout');
+const { performReturn, performExchange, remainingReturnableByItem } = require('../services/posCheckout');
 
 const router = express.Router();
 const staff = requireRole('admin', 'accountant');
@@ -63,9 +63,17 @@ router.get('/returnable/:invoiceId', staff, asyncHandler(async (req, res) => {
 
 router.post('/from-invoice/:invoiceId', staff, asyncHandler(async (req, res) => {
   const { invoiceId } = req.params;
-  const { lines, reason } = req.body;
+  const { lines, reason, refundMode, voucherExpiresDays } = req.body;
   if (!Array.isArray(lines) || lines.length === 0) throw new ApiError(400, 'اختر صنفاً واحداً على الأقل للإرجاع');
-  const result = await withTransaction((client) => performReturn(client, req.user, invoiceId, lines, reason));
+  const result = await withTransaction((client) => performReturn(client, req.user, invoiceId, lines, reason, { refundMode, voucherExpiresDays }));
+  res.status(201).json(result);
+}));
+
+// تبادل سريع لمقاس/لون آخر بفارق سعر (طلب E، مرحلة 2) — نفس services/posCheckout.js's
+// performExchange المُستخدَمة أيضاً من routes/pos.js (تمكّن الكاشير مباشرة من التبادل)؛ هذا
+// المسار admin/accountant فقط لمعالجة التبادل من المكتب دون وصول كاشير.
+router.post('/exchange', staff, asyncHandler(async (req, res) => {
+  const result = await withTransaction((client) => performExchange(client, req.user, req.body));
   res.status(201).json(result);
 }));
 

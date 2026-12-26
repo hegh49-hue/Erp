@@ -60,4 +60,21 @@ async function hasPermission(client, user, key) {
   return !!rows[0];
 }
 
-module.exports = { requireAuth, requireRole, requirePermission, hasPermission };
+/**
+ * Like hasPermission, but for a permission that carries a numeric cap (migration 046's
+ * user_permissions.cap_value — first use: pos_manual_discount_override, the cashier's maximum
+ * manual-discount percentage). Returns Infinity for an admin or a grant with no stored cap
+ * (granted, unlimited), the stored cap_value for a capped grant, or null if not granted at
+ * all (the caller should then refuse the action outright).
+ */
+async function getPermissionCap(client, user, key) {
+  if (user.role === 'admin') return Infinity;
+  const { rows } = await client.query(
+    'SELECT cap_value FROM user_permissions WHERE user_id = $1 AND permission_key = $2',
+    [user.id, key]
+  );
+  if (!rows[0]) return null;
+  return rows[0].cap_value != null ? Number(rows[0].cap_value) : Infinity;
+}
+
+module.exports = { requireAuth, requireRole, requirePermission, hasPermission, getPermissionCap };

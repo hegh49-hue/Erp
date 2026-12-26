@@ -143,4 +143,26 @@ router.post('/security/:id/return', staff, asyncHandler(async (req, res) => {
   res.json(result);
 }));
 
+// ---------- القسائم/رصيد العميل (طلب E، مرحلة 2) ----------
+// فحص رصيد قسيمة بكودها — يستخدمه الكاشير/خدمة العملاء قبل تطبيقها على فاتورة، وتستخدمه
+// شاشة متابعة القسائم. لا يتطلب صلاحية خاصة أبعد من دخول نقاط البيع العادي (staff).
+router.get('/vouchers/:code', staff, asyncHandler(async (req, res) => {
+  const status = await dep.getVoucherStatus(pool, req.params.code);
+  if (!status) throw new ApiError(404, 'كود قسيمة غير صحيح');
+  const { rows: custRows } = await pool.query('SELECT name FROM subledger_entities WHERE id = $1', [status.customer_entity_id]);
+  res.json({ ...status, customerName: custRows[0]?.name });
+}));
+
+// استخدام قسيمة على فاتورة آجلة (عميل) تم إصدارها للتو — انظر services/deposits.js's
+// redeemVoucher لشرح القيد "آجل - عميل" فقط (نفس قيد تسوية الدفعة المقدمة لأمر بيع).
+router.post('/vouchers/redeem', staff, asyncHandler(async (req, res) => {
+  const { code, customerEntityId, invoiceId, invoiceTotal, redeemAmount } = req.body;
+  const result = await withTransaction((client) => dep.redeemVoucher(client, {
+    code, customerEntityId, invoiceId, invoiceTotal, redeemAmount, createdBy: req.user.id,
+  }));
+  if (!result) throw new ApiError(400, 'تعذّر استخدام القسيمة على هذه الفاتورة');
+  await recovery.logSecurityEvent(pool, { eventType: 'voucher_redeemed', userId: req.user.id, email: req.user.username, detail: `استخدام قسيمة ${String(code).toUpperCase()} على الفاتورة ${invoiceId}` });
+  res.json(result);
+}));
+
 module.exports = router;

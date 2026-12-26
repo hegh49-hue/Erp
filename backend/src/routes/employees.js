@@ -69,6 +69,15 @@ function buildExtra(body, existingExtra = {}) {
   };
 }
 
+// قائمة اسم+معرّف فقط لأي موظف نشط — يستخدمها الكاشير لاختيار البائع على الفاتورة (طلب E،
+// مرحلة 2، services/commissions.js) دون منحه وصول requireRole('admin','accountant') الكامل
+// أدناه الذي يُرجع كل أعمدة subledger_entities (قد تتضمن بيانات حساسة في extra).
+router.get('/salespersons', asyncHandler(async (req, res) => {
+  const account = await getEmployeeControlAccount(pool);
+  const { rows } = await pool.query('SELECT id, name FROM subledger_entities WHERE control_account_id = $1 AND is_active ORDER BY name LIMIT 200', [account.id]);
+  res.json(rows);
+}));
+
 router.get('/', requireRole('admin', 'accountant'), asyncHandler(async (req, res) => {
   const { query, status } = req.query;
   const account = await getEmployeeControlAccount(pool);

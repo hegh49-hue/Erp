@@ -129,6 +129,9 @@ const SETTINGS_TREE = [
   {
     id: 'apparel-cat', label: 'ملابس وأحذية وشماغات', bizTypes: ['retail'], children: [
       { id: 'size-charts', label: 'جداول المقاسات', roles: ['admin'], render: renderSizeChartsPanel },
+      { id: 'promotions', label: 'العروض والخصومات', roles: ['admin'], render: renderPromotionsPanel },
+      { id: 'commission-rules', label: 'عمولات البائعين', roles: ['admin'], render: renderCommissionRulesPanel },
+      { id: 'sales-policies', label: 'سياسات المبيعات (الإرجاع والولاء)', roles: ['admin'], render: renderSalesPoliciesPanel },
     ],
   },
   {

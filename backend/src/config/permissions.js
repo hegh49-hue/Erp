@@ -5,6 +5,10 @@
 // حقول حساسة إلا لمن يملك صلاحية خاصة"، فتُضيف مفتاحاً هنا فقط دون أي تغيير بنيوي آخر.
 const PERMISSION_DEFS = [
   { key: 'view_customer_measurements', label: 'عرض مقاسات العملاء وصورهم/مرفقاتهم المرجعية' },
+  // أول صلاحية بحدّ رقمي (user_permissions.cap_value، migration 046) — خصم الكاشير اليدوي
+  // بالفاتورة محدود بنسبة مئوية أقصى يحدّدها المدير عند المنح؛ capLabel تُخبر الواجهة بإظهار
+  // حقل رقمي بجانب مربّع المنح بدل إضافة شاشة خاصة لهذه الصلاحية وحدها.
+  { key: 'pos_manual_discount_override', label: 'خصم الكاشير اليدوي على الفاتورة', capLabel: 'الحد الأقصى لنسبة الخصم %' },
 ];
 
 const PERMISSION_KEYS = PERMISSION_DEFS.map((p) => p.key);

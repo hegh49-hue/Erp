@@ -8,9 +8,24 @@ async function initPosSell() {
   await populateCashierSelect();
   populatePosWarehouseSelect();
   populatePosPayMethod();
+  populatePosSalespersonSelect();
   renderPosCategories();
   renderPosItemsGrid();
   renderPosCart();
+}
+
+// البائع المرتبط بالفاتورة لحساب العمولة (طلب E، مرحلة 2) — اختياري بالكامل؛ تركه فارغاً لا
+// يغيّر شيئاً (commission_amount يبقى صفراً كما كان قبل هذه المرحلة). الموظفون subledger_
+// entities تحت حساب 1500 الموجود أصلاً — إعادة استخدام GET /employees بلا أي نداء جديد.
+async function populatePosSalespersonSelect() {
+  const field = document.getElementById('posSalespersonField');
+  const sel = document.getElementById('posSalespersonSelect');
+  try {
+    const employees = await Api.get('/employees/salespersons');
+    if (!employees.length) { field.style.display = 'none'; return; }
+    sel.innerHTML = '<option value="">بلا بائع</option>' + employees.map((e) => `<option value="${e.id}">${escapeHtml(e.name)}</option>`).join('');
+    field.style.display = 'block';
+  } catch { field.style.display = 'none'; }
 }
 
 async function populateCashierSelect() {
@@ -204,6 +219,7 @@ function setPosCartQty(id, qty) {
   renderPosCart();
 }
 document.getElementById('posClearCartBtn').onclick = () => { posCart = []; renderPosCart(); };
+document.getElementById('posManualDiscountPercent').addEventListener('input', renderPosCart);
 
 /** Roll/batch picker for a cart line — shows the cashier every available roll (batch_no) and
  * its remaining length/lot number, exactly as the mandate asked ("show the cashier available
@@ -254,9 +270,13 @@ function renderPosCart() {
       list.appendChild(row);
     });
   }
+  // خصم كاشير يدوي (طلب E، مرحلة 2) — معاينة فقط هنا؛ التحقق من الصلاحية والحدّ الفعلي يتمّان
+  // في performCheckout على الخادم، فمجرّد إظهار المعاينة هنا لا يمنح أي صلاحية.
+  const manualDiscountPercent = parseFloat(document.getElementById('posManualDiscountPercent')?.value) || 0;
   let sub = 0, vat = 0;
   posCart.forEach((c) => {
-    const lineTotal = c.price * c.qty;
+    const effectivePrice = manualDiscountPercent > 0 ? c.price * (1 - manualDiscountPercent / 100) : c.price;
+    const lineTotal = effectivePrice * c.qty;
     if (c.taxable) { const lineVat = lineTotal - (lineTotal / 1.15); sub += lineTotal - lineVat; vat += lineVat; }
     else sub += lineTotal;
   });
@@ -286,7 +306,7 @@ document.getElementById('posCheckoutBtn').onclick = async () => {
     cashierId, warehouseId, payMethod, payEntityId, payMethodLabel,
     orderType: document.getElementById('posOrderType').value,
     orderSource: document.getElementById('posOrderSource').value,
-    items: posCart.map((c) => ({ itemId: c.id, qty: c.qty, unitId: c.unitId || undefined, batchId: c.batchId || undefined })),
+    items: posCart.map((c) => ({ itemId: c.id, qty: c.qty, unitId: c.unitId || undefined, batchId: c.batchId || undefined, manualDiscountPercent: parseFloat(document.getElementById('posManualDiscountPercent')?.value) || 0 })),
     customerId: posSelectedCustomer?.id || null,
     loyaltyPointsToRedeem: redeemInput ? parseInt(redeemInput.value, 10) || 0 : 0,
     customerName: document.getElementById('posOrderCustomerName').value.trim(),
@@ -294,6 +314,7 @@ document.getElementById('posCheckoutBtn').onclick = async () => {
     customerArea: document.getElementById('posOrderCustomerArea').value.trim(),
     orderNote: document.getElementById('posOrderNote').value.trim(),
     isFullTaxInvoice: fullTaxCheckbox ? fullTaxCheckbox.checked : false,
+    salespersonId: document.getElementById('posSalespersonSelect')?.value || null,
   };
   // Silent printing (electron/main.js's print:html) has no popup to block, so a window only
   // needs pre-opening here as a fallback for whichever copy *won't* go through it — otherwise
@@ -324,6 +345,7 @@ document.getElementById('posCheckoutBtn').onclick = async () => {
     document.getElementById('posOrderCustomerPhone').value = '';
     document.getElementById('posOrderCustomerArea').value = '';
     document.getElementById('posOrderNote').value = '';
+    document.getElementById('posManualDiscountPercent').value = '0';
     invoice.cashier_name = document.querySelector('#posCashierSelect option:checked').textContent;
     showPosReceipt(invoice);
     await printInvoiceAuto(invoice, receiptWin, kitchenWin);
@@ -337,6 +359,18 @@ document.getElementById('posCheckoutBtn').onclick = async () => {
     // never a reason to undo the sale (fabric/tailoring — see services/posCheckout.js).
     if (invoice.dyeLotWarnings?.length) {
       alert('تنبيه: تم البيع من أكثر من دفعة/رول بأرقام دفعة صبغ مختلفة لنفس الصنف:\n' + invoice.dyeLotWarnings.map((w) => `${w.name}: ${w.lots.join(' / ')}`).join('\n'));
+    }
+    // استخدام قسيمة/رصيد عميل على هذه الفاتورة (طلب E، مرحلة 2) — فقط للبيع الآجل (نفس قيد
+    // تسوية الدفعة المقدمة لأمر بيع، انظر services/deposits.js's redeemVoucher لشرح السبب)؛
+    // خطوة ثانية اختيارية بعد إصدار الفاتورة، لا تغيّر شيئاً إن تُرك كود القسيمة فارغاً.
+    if (body.payMethod === 'credit_customer' && body.customerId) {
+      const code = prompt('كود قسيمة لاستخدامها على هذه الفاتورة (اتركه فارغاً إن لا يوجد):', '');
+      if (code && code.trim()) {
+        try {
+          const redeemRes = await Api.post('/deposits/vouchers/redeem', { code: code.trim(), customerEntityId: body.customerId, invoiceId: invoice.id, invoiceTotal: invoice.total });
+          alert(`✓ تم استخدام ${redeemRes.settledTotal.toFixed(2)} ر.س من القسيمة — المتبقي على الفاتورة بعد ذلك: ${(invoice.total - redeemRes.settledTotal).toFixed(2)} ر.س`);
+        } catch (err) { alert('تعذّر استخدام القسيمة: ' + err.message); }
+      }
     }
   } catch (err) { alert(err.message); }
 };
@@ -638,24 +672,78 @@ function renderReturnForm(inv) {
       <td class="mono">${l.remainingQty}</td>
       <td><input type="number" step="0.0001" min="0" max="${l.remainingQty}" class="return-qty-input" style="width:100px;" value="0"></td>
     </tr>`).join('');
+  // استرداد كقسيمة/رصيد عميل بدل النقد/الحساب الأصلي، وتبادل سريع بصنف آخر بفارق سعر (طلب E،
+  // مرحلة 2) — كلاهما اختياري تماماً؛ بلا أي منهما السلوك مطابق تماماً للسابق (POST العادي
+  // لمسار /return). القسيمة تتطلب عميلاً على الفاتورة الأصلية (يتحقق الخادم من هذا).
+  const exchangeSearchHtml = typeof cachedItems !== 'undefined' ? `
+    <div id="retExchangeWrap" style="display:none; margin-top:10px; border-top:1px dashed var(--border); padding-top:10px;">
+      <label style="font-size:13px;">ابحث عن الصنف البديل</label>
+      <input id="retExchangeSearch" placeholder="اكتب اسم الصنف..." style="width:100%;">
+      <div id="retExchangeResults" style="margin-top:6px;"></div>
+      <div id="retExchangeChosen" style="margin-top:6px; font-size:13px;"></div>
+    </div>` : '';
   out.innerHTML = `
     <div class="form-card">
       <div class="panel-header" style="margin-bottom:10px;"><h2 style="font-size:15px;">فاتورة #${escapeHtml(inv.number)} — ${escapeHtml(inv.cashier_name)}</h2></div>
       <table><thead><tr><th>الصنف</th><th>الكمية المباعة</th><th>مُرجَع سابقاً</th><th>المتبقي القابل للإرجاع</th><th>الكمية المرتجَعة الآن</th></tr></thead>
       <tbody>${rows}</tbody></table>
+      <div class="field-row" style="margin-top:10px;">
+        <div class="field"><label>طريقة الاسترداد</label><select id="retRefundMode"><option value="original">نقدي/للحساب الأصلي</option><option value="voucher">قسيمة/رصيد عميل${inv.customer_id ? '' : ' (يتطلب عميلاً على الفاتورة)'}</option></select></div>
+        <label style="display:flex; align-items:center; gap:6px; font-size:13px; margin-top:22px;"><input type="checkbox" id="retExchangeToggle"> تبادل بصنف آخر (مقاس/لون مختلف)</label>
+      </div>
+      ${exchangeSearchHtml}
+      <div id="retPriceDiffNote" style="display:none; margin-top:8px; font-size:13px; font-weight:700;"></div>
       <button class="btn btn-primary" id="retSubmitBtn" style="width:100%; margin-top:12px;">تنفيذ الإرجاع</button>
       <div id="retMsg" class="msg" style="display:none;"></div>
     </div>`;
+  let retNewLines = [];
+  document.getElementById('retExchangeToggle').onchange = (e) => {
+    document.getElementById('retExchangeWrap').style.display = e.target.checked ? 'block' : 'none';
+    if (!e.target.checked) { retNewLines = []; renderRetChosen(); }
+  };
+  function renderRetChosen() {
+    const el = document.getElementById('retExchangeChosen');
+    if (!el) return;
+    el.innerHTML = retNewLines.length ? 'المختار: ' + retNewLines.map((l) => `${escapeHtml(l.name)} (${money(l.price)})`).join('، ') : '';
+  }
+  const exSearch = document.getElementById('retExchangeSearch');
+  if (exSearch) {
+    exSearch.addEventListener('input', (e) => {
+      const term = e.target.value.trim();
+      const resultsEl = document.getElementById('retExchangeResults');
+      if (!term) { resultsEl.innerHTML = ''; return; }
+      const matches = cachedItems.filter((i) => i.is_sellable && i.name.includes(term)).slice(0, 15);
+      resultsEl.innerHTML = matches.map((i) => `<button type="button" class="btn btn-sm btn-outline" data-ex-item="${i.id}" style="margin:2px;">${escapeHtml(i.name)} — ${money(i.price)}</button>`).join('') || '<span class="empty-note">لا نتائج</span>';
+      resultsEl.querySelectorAll('[data-ex-item]').forEach((btn) => {
+        btn.onclick = () => {
+          const item = cachedItems.find((i) => i.id === btn.dataset.exItem);
+          if (item) { retNewLines.push({ itemId: item.id, qty: 1, name: item.name, price: item.price }); renderRetChosen(); }
+        };
+      });
+    });
+  }
   document.getElementById('retSubmitBtn').onclick = async () => {
     const lines = [...out.querySelectorAll('tr[data-item]')].map((tr) => ({
       itemId: tr.dataset.item, qty: parseFloat(tr.querySelector('.return-qty-input').value) || 0,
     })).filter((l) => l.qty > 0);
     const msg = document.getElementById('retMsg');
     if (lines.length === 0) { alert('أدخل كمية إرجاع لصنف واحد على الأقل'); return; }
+    const refundMode = document.getElementById('retRefundMode').value;
+    const isExchange = document.getElementById('retExchangeToggle').checked && retNewLines.length > 0;
     try {
-      const cn = await Api.post(`/pos/invoices/${inv.id}/return`, { lines });
-      msg.className = 'msg ok'; msg.textContent = `✓ تم إصدار إشعار دائن #${cn.number}`; msg.style.display = 'block';
-      setTimeout(() => { document.getElementById('retSearchResult').innerHTML = ''; document.getElementById('retInvoiceNumber').value = ''; }, 1500);
+      let result;
+      if (isExchange) {
+        result = await Api.post(`/pos/invoices/${inv.id}/exchange`, { returnLines: lines, newLines: retNewLines.map((l) => ({ itemId: l.itemId, qty: l.qty })) });
+        msg.className = 'msg ok';
+        msg.textContent = `✓ تم التبادل — إشعار دائن #${result.creditNote.number}${result.newInvoice ? ` وفاتورة جديدة #${result.newInvoice.number}` : ''} — الفرق: ${money(Math.abs(result.priceDifference))} ${result.priceDifference > 0 ? '(على العميل دفعه)' : result.priceDifference < 0 ? '(يُرد للعميل)' : ''}`;
+        msg.style.display = 'block';
+      } else {
+        result = await Api.post(`/pos/invoices/${inv.id}/return`, { lines, refundMode, voucherExpiresDays: refundMode === 'voucher' ? 365 : undefined });
+        msg.className = 'msg ok';
+        msg.textContent = result.voucher ? `✓ تم إصدار إشعار دائن #${result.number} — كود القسيمة: ${result.voucher.code} بقيمة ${money(result.voucher.amount)}` : `✓ تم إصدار إشعار دائن #${result.number}`;
+        msg.style.display = 'block';
+      }
+      setTimeout(() => { document.getElementById('retSearchResult').innerHTML = ''; document.getElementById('retInvoiceNumber').value = ''; }, isExchange || result.voucher ? 4000 : 1500);
       renderPosReturnsHistory();
     } catch (err) {
       msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block';
