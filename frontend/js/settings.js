@@ -109,7 +109,7 @@ async function renderPrinterSection() {
 
   if (!window.electronPrint) {
     box.innerHTML = '<div class="msg err" style="display:block;">هذه الميزة متاحة فقط داخل تطبيق سطح المكتب</div>';
-    ['printerCustomerSelect', 'printerKitchenSelect', 'printerCustomerTestBtn', 'printerKitchenTestBtn', 'printerRefreshBtn'].forEach((id) => { document.getElementById(id).disabled = true; });
+    ['printerCustomerSelect', 'printerKitchenSelect', 'printerLabelSelect', 'printerCustomerTestBtn', 'printerKitchenTestBtn', 'printerLabelTestBtn', 'printerRefreshBtn'].forEach((id) => { document.getElementById(id).disabled = true; });
     return;
   }
   box.innerHTML = '';
@@ -118,8 +118,10 @@ async function renderPrinterSection() {
   if (printers.length === 0) box.innerHTML = '<div class="msg err" style="display:block;">لم يتم العثور على أي طابعة مثبّتة على هذا الجهاز</div>';
   document.getElementById('printerCustomerSelect').innerHTML = options;
   document.getElementById('printerKitchenSelect').innerHTML = options;
+  document.getElementById('printerLabelSelect').innerHTML = options;
   document.getElementById('printerCustomerSelect').value = companyCache?.printer_customer_name || '';
   document.getElementById('printerKitchenSelect').value = companyCache?.printer_kitchen_name || '';
+  document.getElementById('printerLabelSelect').value = companyCache?.printer_label_name || '';
 }
 
 function printerTestPageHtml() {
@@ -145,6 +147,7 @@ async function testPrintTo(selectId) {
 }
 document.getElementById('printerCustomerTestBtn').onclick = () => testPrintTo('printerCustomerSelect');
 document.getElementById('printerKitchenTestBtn').onclick = () => testPrintTo('printerKitchenSelect');
+document.getElementById('printerLabelTestBtn').onclick = () => testPrintTo('printerLabelSelect');
 document.getElementById('printerRefreshBtn').onclick = () => renderPrinterSection();
 
 document.getElementById('printerSettingsSaveBtn').onclick = async () => {
@@ -153,6 +156,7 @@ document.getElementById('printerSettingsSaveBtn').onclick = async () => {
     companyCache = await Api.put('/settings/printers', {
       printerCustomerName: document.getElementById('printerCustomerSelect')?.value || null,
       printerKitchenName: document.getElementById('printerKitchenSelect')?.value || null,
+      printerLabelName: document.getElementById('printerLabelSelect')?.value || null,
       printerCustomerCopies: parseInt(document.getElementById('printerCustomerCopies').value, 10) || 1,
       printerPaperWidthMm: document.getElementById('printerPaperWidth').value,
       printerUseArabicIndicDigits: document.getElementById('printerDigitStyle').value === 'arabic',

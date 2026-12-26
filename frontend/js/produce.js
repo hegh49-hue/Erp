@@ -1,6 +1,7 @@
 // خضار وفواكه وبهارات (طلب D) — الشاشات الجديدة فعلياً فقط: إعدادات الميزان/باركود الوزن،
-// ومشتريات نقدية سريعة من السوق. كل شيء آخر (وحدات، قوائم أسعار، كشف حساب/تقادم العملاء) موجود
-// أصلاً وعام تماماً منذ common-foundations — لا تكرار له هنا.
+// مشتريات نقدية سريعة من السوق (المرحلة 1)، وأوامر إعادة التعبئة/الوزن (المرحلة 2). كل شيء
+// آخر (وحدات، قوائم أسعار، كشف حساب/تقادم العملاء، الهالك، الدفعات/الصلاحية، المزج عبر
+// الوصفات) موجود أصلاً وعام تماماً منذ common-foundations — لا تكرار له هنا.
 
 // ---------- إعدادات الميزان الإلكتروني وباركود الوزن/السعر ----------
 async function renderProduceSettingsPanel() {
@@ -146,4 +147,139 @@ async function renderQuickCashPurchasePanel() {
       prdQcLines = []; renderLines();
     } catch (err) { pcMsg(msg, false, err.message); }
   };
+}
+
+// ---------- طباعة ملصق السعر/الباركود (المرحلة 2) ----------
+// يعيد استخدام أنبوب الطباعة الصامتة الموجود أصلاً بالكامل (buildPrintDocument/openPrintWindow/
+// window.electronPrint من pos.js) وطابعة ملصقات مُعَدَّة من الإعدادات، بلا أي محرك طباعة جديد.
+// الرمز القابل للمسح هو نفس رمز QR المستخدم أصلاً في إيصالات الكاشير (مكتبة qrcodejs
+// الموجودة أصلاً) بدل إضافة مكتبة باركود أحادي (1D) جديدة — يعمل مع أي قارئ ثنائي الأبعاد؛
+// التوافق مع قارئ ليزري أحادي قديم يحتاج تأكيداً على جهاز العميل الفعلي (انظر التقرير النهائي).
+function buildProduceLabelHtml(item, { weight, expiryDate, packDate } = {}) {
+  const qr = qrCodeDataUrl(item.sku || item.barcode || item.id);
+  return `
+    <div style="text-align:center; padding:4px 0; border-bottom:1px dashed #000; margin-bottom:4px;">
+      <div style="font-weight:700; font-size:13px;">${escapeHtml(item.name)}</div>
+      ${weight ? `<div style="font-size:12px;">الوزن: ${Number(weight)} ${escapeHtml(item.unit || '')}</div>` : ''}
+      <div style="font-size:14px; font-weight:700;">${money(weight ? Number(weight) * Number(item.price) : item.price)}</div>
+      ${packDate ? `<div style="font-size:10px;">تاريخ التعبئة: ${escapeHtml(packDate)}</div>` : ''}
+      ${expiryDate ? `<div style="font-size:10px;">الصلاحية حتى: ${escapeHtml(expiryDate)}</div>` : ''}
+      ${qr ? `<img src="${qr}" style="width:28mm; height:28mm; margin-top:4px;">` : ''}
+    </div>`;
+}
+async function printProduceLabel(item) {
+  const weightStr = posItemIsWeightBased(item) ? prompt(`وزن هذا الملصق بـ${item.unit || 'كجم'} (اتركه فارغاً إن لم ينطبق):`, '') : null;
+  const weight = weightStr ? parseFloat(weightStr) : null;
+  const expiryDate = prompt('تاريخ الصلاحية (YYYY-MM-DD) — اختياري:', '') || null;
+  const countStr = prompt('عدد الملصقات المطلوب طباعتها:', '1');
+  const count = Math.max(1, parseInt(countStr, 10) || 1);
+  const oneLabel = buildProduceLabelHtml(item, { weight, expiryDate, packDate: todayISO() });
+  const body = Array(count).fill(oneLabel).join('');
+  const deviceName = companyCache?.printer_label_name;
+  if (window.electronPrint && deviceName) {
+    try {
+      await window.electronPrint.printHtml({ html: buildPrintDocument(body), deviceName, copies: 1, paperWidthSetting: companyCache?.printer_paper_width_mm });
+      return;
+    } catch (err) { alert(`تعذّرت الطباعة الصامتة: ${err.message} — ستُفتح نافذة طباعة يدوية بدلاً منها`); }
+  }
+  openPrintWindow(body);
+}
+
+// ---------- أوامر إعادة التعبئة/الوزن (المرحلة 2) ----------
+// تحويل صنف جملة (كيس بهارات 25كجم) إلى عدة أحجام معبّأة في حدث واحد. ليست محركاً جديداً: كل
+// بند يُنشئ أمر عمل حقيقي خاص به (بوصفته الخاصة) فور الإنشاء — الصرف الفعلي وإنهاء كل أمر (بما
+// فيه توزيع هالك الوزن على الكمية الجيدة) يتمّان من شاشة أمر العمل الاعتيادية الموجودة أصلاً
+// (زر "فتح" أدناه)؛ هذه الشاشة فقط لتجميع/تتبّع أوامر عمل التعبئة الناتجة عن نفس الكيس.
+let prkLines = [];
+async function renderPackingOrdersPanel() {
+  const panel = document.getElementById('sp-packing-orders');
+  panel.innerHTML = `
+    <div class="panel-header"><h2>أوامر إعادة التعبئة/الوزن</h2></div>
+    <div class="form-card">
+      <h4 style="margin-top:0;">أمر تعبئة جديد</h4>
+      <p style="color:var(--muted); font-size:12.5px; margin-top:-6px;">كل بند أدناه (حجم معبأة) يُنشئ أمر عمل خاصاً به تلقائياً — افتحه من قائمة الأوامر لصرف الكمية فعلياً ثم إنهائه (تُوزَّع كلفة أي هالك وزن تلقائياً على الكمية الجيدة المعبّأة).</p>
+      <div class="field-row">
+        <div class="field" style="flex:2;"><label>الصنف الجملة (المصدر)</label><select id="prkSourceItem"></select></div>
+        <div class="field"><label>المستودع</label><select id="prkWarehouse"></select></div>
+        <div class="field"><label>التاريخ</label><input type="date" id="prkDate" value="${todayISO()}"></div>
+      </div>
+      <div class="field"><label>ملاحظة</label><input id="prkNote"></div>
+      <h4>الأحجام المعبّأة</h4>
+      <div id="prkLinesWrap"></div>
+      <button class="btn" id="prkAddLineBtn" style="margin-top:6px;">+ إضافة حجم تعبئة</button>
+      <button class="btn btn-blue" id="prkSubmitBtn" style="margin-top:12px;">إنشاء أمر التعبئة</button>
+      <div id="prkFormMsg" class="msg" style="display:none; margin-top:8px;"></div>
+    </div>
+    <div class="panel-header" style="padding:0 0 10px;"><h3 style="margin:0;">أوامر التعبئة</h3><button class="btn" id="prkRefreshBtn">تحديث</button></div>
+    <table><thead><tr><th>الرقم</th><th>التاريخ</th><th>الصنف الجملة</th><th>عدد البنود</th><th></th></tr></thead><tbody id="prkDocsBody"></tbody></table>
+    <div id="prkDetailWrap"></div>`;
+  const [items, warehouses, boms] = await Promise.all([pcLoadItems(), pcLoadWarehouses(), Api.get('/inventory/boms')]);
+  document.getElementById('prkSourceItem').innerHTML = pcItemOptionsHtml(items);
+  document.getElementById('prkWarehouse').innerHTML = pcWarehouseOptionsHtml(warehouses);
+  prkLines = [];
+  const renderPrkLines = () => {
+    const sourceItemId = document.getElementById('prkSourceItem').value;
+    document.getElementById('prkLinesWrap').innerHTML = prkLines.map((l, i) => {
+      const eligibleBoms = boms.filter((b) => b.lines.some((bl) => bl.component_item_id === sourceItemId));
+      return `<div class="field-row" data-prk-line="${i}">
+        <div class="field" style="flex:2;"><select data-prk-item="${i}">${pcItemOptionsHtml(items, l.outputItemId)}</select></div>
+        <div class="field" style="flex:2;"><select data-prk-bom="${i}">${eligibleBoms.length ? eligibleBoms.map((b) => `<option value="${b.id}" ${b.id === l.bomId ? 'selected' : ''}>${escapeHtml(b.output_item_name)} — ${escapeHtml(b.name)}</option>`).join('') : '<option value="">لا توجد وصفة تستهلك هذا الصنف — أنشئ واحدة أولاً</option>'}</select></div>
+        <div class="field"><input type="number" step="0.001" data-prk-qty="${i}" value="${l.plannedQty}" placeholder="الكمية المخططة"></div>
+        <button class="btn" data-prk-remove="${i}" style="align-self:flex-end; color:#B3261E;">حذف</button>
+      </div>`;
+    }).join('') || '<div style="color:var(--muted); font-size:12.5px;">لا بنود بعد</div>';
+    document.querySelectorAll('[data-prk-item]').forEach((el) => { el.onchange = () => { prkLines[Number(el.dataset.prkItem)].outputItemId = el.value; prkLines[Number(el.dataset.prkItem)].bomId = ''; renderPrkLines(); }; });
+    document.querySelectorAll('[data-prk-bom]').forEach((el) => { el.onchange = () => { prkLines[Number(el.dataset.prkBom)].bomId = el.value; }; });
+    document.querySelectorAll('[data-prk-qty]').forEach((el) => { el.oninput = () => { prkLines[Number(el.dataset.prkQty)].plannedQty = parseFloat(el.value) || 0; }; });
+    document.querySelectorAll('[data-prk-remove]').forEach((el) => { el.onclick = () => { prkLines.splice(Number(el.dataset.prkRemove), 1); renderPrkLines(); }; });
+  };
+  document.getElementById('prkSourceItem').addEventListener('change', renderPrkLines);
+  document.getElementById('prkAddLineBtn').onclick = () => { prkLines.push({ outputItemId: '', bomId: '', plannedQty: 1 }); renderPrkLines(); };
+  renderPrkLines();
+  document.getElementById('prkSubmitBtn').onclick = async () => {
+    const msg = document.getElementById('prkFormMsg');
+    const sourceItemId = document.getElementById('prkSourceItem').value;
+    const sourceWarehouseId = document.getElementById('prkWarehouse').value;
+    const lines = prkLines.filter((l) => l.outputItemId && l.bomId && l.plannedQty > 0);
+    if (!sourceItemId || !sourceWarehouseId) { pcMsg(msg, false, 'اختر الصنف الجملة والمستودع'); return; }
+    if (lines.length === 0) { pcMsg(msg, false, 'أضف بنداً واحداً على الأقل بوصفة صالحة'); return; }
+    try {
+      const created = await Api.post('/packing-orders', {
+        sourceItemId, sourceWarehouseId, orderDate: document.getElementById('prkDate').value || todayISO(),
+        note: document.getElementById('prkNote').value.trim() || undefined, lines,
+      });
+      pcMsg(msg, true, `تم إنشاء أمر التعبئة ${created.doc_no} بعدد ${created.lines.length} أمر عمل — افتح كل أمر لصرف الكمية وإنهائه`);
+      prkLines = []; renderPrkLines();
+      await loadPackingOrders();
+    } catch (err) { pcMsg(msg, false, err.message); }
+  };
+  document.getElementById('prkRefreshBtn').onclick = loadPackingOrders;
+  await loadPackingOrders();
+}
+async function loadPackingOrders() {
+  const rows = await Api.get('/packing-orders');
+  document.getElementById('prkDocsBody').innerHTML = rows.map((r) => `
+    <tr><td>${escapeHtml(r.doc_no)}</td><td>${pcDash(r.order_date)}</td><td>${pcDash(r.source_item_name)}</td><td>${r.line_count}</td>
+    <td><button class="btn" onclick="openPackingOrderDetail('${r.id}')">فتح</button></td></tr>`
+  ).join('') || '<tr><td colspan="5" style="text-align:center; color:var(--muted);">لا توجد أوامر تعبئة</td></tr>';
+}
+async function openPackingOrderDetail(id) {
+  const wrap = document.getElementById('prkDetailWrap');
+  const [order] = await Promise.all([Api.get(`/packing-orders/${id}`), pcLoadItems()]);
+  wrap.innerHTML = `
+    <div class="form-card">
+      <h4 style="margin-top:0;">${escapeHtml(order.doc_no)} — من ${escapeHtml(order.source_item_name)} (${escapeHtml(order.source_warehouse_name)})</h4>
+      <table><thead><tr><th>الحجم المعبّأ</th><th>الوصفة</th><th>الكمية المخططة</th><th>أمر العمل</th><th>الحالة</th><th></th></tr></thead><tbody>
+        ${order.lines.map((l) => `<tr><td>${escapeHtml(l.output_item_name)}</td><td>${escapeHtml(l.bom_name)}</td><td>${Number(l.planned_qty)}</td>
+          <td>${pcDash(l.work_order_doc_no)}</td><td>${pcBadge(l.work_order_status)}</td>
+          <td style="white-space:nowrap;">
+            <button class="btn" onclick="openSettingsNode('work-orders').then(()=>setTimeout(()=>openWoDetail('${l.work_order_id}'),400))">فتح أمر العمل</button>
+            <button class="btn" data-prk-label="${l.output_item_id}">طباعة ملصق</button>
+          </td></tr>`).join('')}
+      </tbody></table>
+    </div>`;
+  wrap.querySelectorAll('[data-prk-label]').forEach((btn) => {
+    btn.onclick = () => { const item = cachedItems.find((i) => i.id === btn.dataset.prkLabel); if (item) printProduceLabel(item); };
+  });
+  wrap.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
