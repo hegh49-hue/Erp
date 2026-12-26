@@ -615,6 +615,21 @@ async function openInvForm(id) {
 // 5) مردود المشتريات
 // ============================================================================================
 let retLines = [];
+// دفعة محدَّدة للإرجاع — طلب D (خضار وفواكه)، المرحلة 2. كاش بسيط بمفتاح "itemId:warehouseId"
+// لقوائم الدفعات المفتوحة (نفس استعلام getAvailableBatches الذي يعتمد عليه منتقي FEFO في
+// deductFromBatch، عبر GET /units/batches/:itemId/:warehouseId الموجود أصلاً). لا تعديل على
+// pcRenderLineEditor نفسه — العمود الإضافي يُبنى عبر extraCol الموجود أصلاً (نفس أسلوب رقم
+// الرول/الدفعة في فاتورة المشتريات أعلاه)، فيظهر فقط لصنف uses_batches ولا يغيّر أي شيء لبقية
+// الأصناف أو الشاشات الأخرى التي تستخدم نفس المكوّن.
+let retBatchCache = {};
+async function retLoadBatchesFor(itemId, warehouseId) {
+  if (!itemId || !warehouseId) return [];
+  const key = `${itemId}:${warehouseId}`;
+  if (!(key in retBatchCache)) {
+    try { retBatchCache[key] = await Api.get(`/units/batches/${itemId}/${warehouseId}`); } catch { retBatchCache[key] = []; }
+  }
+  return retBatchCache[key];
+}
 async function renderPurchaseReturnsPanel() {
   const panel = document.getElementById('sp-supp-returns');
   const suppliers = await pcLoadSuppliers();
@@ -684,11 +699,31 @@ async function openRetForm(id, sourceInvoiceId) {
       <div style="margin-top:12px; display:flex; gap:8px;"><button class="btn btn-blue" id="retSaveBtn">حفظ كمسودة</button><button class="btn" id="retCancelFormBtn">إغلاق</button></div>
       <div id="retFormMsg" class="msg" style="display:none; margin-top:8px;"></div>`;
     const opts = sourceInvoice ? { readOnlyQty: false } : { withPrice: true, withTax: true };
-    pcRenderLineEditor('retLinesBody', retLines, items, opts);
-    if (document.getElementById('retAddLineBtn')) document.getElementById('retAddLineBtn').onclick = () => { retLines.push({ itemId: '', qty: 1 }); pcRenderLineEditor('retLinesBody', retLines, items, opts); };
+    // دفعة محدَّدة للإرجاع (اختياري) — تظهر فقط لسطر صنفه uses_batches، بقائمة الدفعات المفتوحة
+    // الفعلية لهذا الصنف في مستودع المردود (من الفاتورة المرجعية إن وُجدت، أو من اختيار
+    // المستودع يدوياً). الخيار الافتراضي "اختيار تلقائي" يعني عدم تحديد batchId إطلاقاً —
+    // بالضبط السلوك الحالي القائم أصلاً (صرف من الرصيد العام للصنف) — بلا أي تغيير لأي صنف آخر.
+    opts.extraCol = (line) => {
+      const item = items.find((i) => i.id === line.itemId);
+      if (!item || !item.uses_batches) return '';
+      const idx = retLines.indexOf(line);
+      const whId = sourceInvoice ? sourceInvoice.warehouse_id : (document.getElementById('retWarehouse')?.value || '');
+      const batches = retBatchCache[`${line.itemId}:${whId}`] || [];
+      const optionsHtml = '<option value="">اختيار تلقائي</option>' + batches.map((b) => `<option value="${b.id}" ${b.id === line.batchId ? 'selected' : ''}>${escapeHtml(b.batch_no)}${b.expiry_date ? ' — ينتهي ' + b.expiry_date : ''} (المتبقي ${b.remaining_qty})</option>`).join('');
+      return `<select data-f="batchId" data-i="${idx}" title="الدفعة المرتجعة" style="width:170px;">${optionsHtml}</select>`;
+    };
+    async function retRenderWithBatches() {
+      const whId = sourceInvoice ? sourceInvoice.warehouse_id : (document.getElementById('retWarehouse')?.value || '');
+      const batchItemIds = [...new Set(retLines.filter((l) => { const it = items.find((i) => i.id === l.itemId); return it && it.uses_batches; }).map((l) => l.itemId))];
+      if (whId) await Promise.all(batchItemIds.map((iid) => retLoadBatchesFor(iid, whId)));
+      pcRenderLineEditor('retLinesBody', retLines, items, opts, (lines, i, f) => { if (f === 'itemId') retRenderWithBatches(); });
+    }
+    await retRenderWithBatches();
+    if (document.getElementById('retAddLineBtn')) document.getElementById('retAddLineBtn').onclick = () => { retLines.push({ itemId: '', qty: 1 }); retRenderWithBatches(); };
+    if (document.getElementById('retWarehouse')) document.getElementById('retWarehouse').onchange = () => retRenderWithBatches();
     document.getElementById('retSaveBtn').onclick = async () => {
       const msg = document.getElementById('retFormMsg');
-      const validLines = retLines.filter((l) => l.itemId && Number(l.qty) > 0).map((l) => sourceInvoice ? { itemId: l.itemId, qty: l.qty, sourceInvoiceLineId: l.sourceInvoiceLineId } : { itemId: l.itemId, qty: l.qty, unitCost: l.unitPrice || 0, taxStatus: l.taxStatus });
+      const validLines = retLines.filter((l) => l.itemId && Number(l.qty) > 0).map((l) => sourceInvoice ? { itemId: l.itemId, qty: l.qty, sourceInvoiceLineId: l.sourceInvoiceLineId, batchId: l.batchId || undefined } : { itemId: l.itemId, qty: l.qty, unitCost: l.unitPrice || 0, taxStatus: l.taxStatus, batchId: l.batchId || undefined });
       if (validLines.length === 0) { pcMsg(msg, false, 'أضف صنفاً واحداً على الأقل'); return; }
       try {
         const created = await Api.post('/purchase-returns', {
