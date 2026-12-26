@@ -183,16 +183,24 @@ router.get('/:id/permissions', asyncHandler(async (req, res) => {
   res.json(rows.map((r) => r.permission_key));
 }));
 
+// حدود القيم الرقمية (cap_value) لصلاحيات الفاتورة الممنوحة لهذا المستخدم — نداء منفصل عن
+// GET العلوي عمداً حتى لا يتغيّر شكل استجابته (مصفوفة مفاتيح نصية فقط) لأي مستهلك موجود.
+router.get('/:id/permissions/caps', asyncHandler(async (req, res) => {
+  const { rows } = await pool.query('SELECT permission_key, cap_value FROM user_permissions WHERE user_id = $1 AND cap_value IS NOT NULL', [req.params.id]);
+  res.json(Object.fromEntries(rows.map((r) => [r.permission_key, Number(r.cap_value)])));
+}));
+
 router.put('/:id/permissions', asyncHandler(async (req, res) => {
-  const { permissionKeys } = req.body;
+  const { permissionKeys, capValues } = req.body;
   if (!Array.isArray(permissionKeys)) throw new ApiError(400, 'قائمة الصلاحيات مطلوبة');
   const valid = permissionKeys.filter((k) => PERMISSION_DEFS.some((p) => p.key === k));
   await withTransaction(async (client) => {
     await client.query('DELETE FROM user_permissions WHERE user_id = $1', [req.params.id]);
     for (const key of valid) {
+      const capValue = capValues && capValues[key] != null && capValues[key] !== '' ? Number(capValues[key]) : null;
       await client.query(
-        'INSERT INTO user_permissions (user_id, permission_key, granted_by) VALUES ($1,$2,$3)',
-        [req.params.id, key, req.user.id]
+        'INSERT INTO user_permissions (user_id, permission_key, granted_by, cap_value) VALUES ($1,$2,$3,$4)',
+        [req.params.id, key, req.user.id, capValue]
       );
     }
   });

@@ -184,6 +184,18 @@ async function recordAdvanceDeposit(client, { refType, refId, customerEntityId, 
 async function settleAdvanceDeposit(client, { refType, refId, invoiceId, invoiceTotal, createdBy }) {
   const deposit = await getOpenAdvanceDeposit(client, refType, refId);
   if (!deposit) return null;
+  return settleDepositCore(client, { deposit, invoiceId, invoiceTotal, createdBy, description: `تسوية دفعة مقدمة مقابل الفاتورة - ${refType} ${refId}`, sourceType: 'deposit_settlement' });
+}
+
+/**
+ * Shared settlement core for BOTH advance-deposit settlement and voucher redemption (apparel
+ * Phase 2) — same accounting either way: Dr liability (2200) + Dr VAT (2100) / Cr the
+ * customer's AR (1100) for the settled amount, via the EXISTING customer_receipt_allocations
+ * mechanism so it nets out of the customer statement with no new reporting code. Extracted
+ * verbatim out of settleAdvanceDeposit (no behaviour change for existing callers — they still
+ * get the exact same journal/table writes) so redeemVoucher doesn't duplicate this arithmetic.
+ */
+async function settleDepositCore(client, { deposit, invoiceId, invoiceTotal, createdBy, description, sourceType }) {
   const remaining = await remainingAdvanceBalance(client, deposit.id);
   if (remaining.total <= 0.004) return null;
 
@@ -200,8 +212,8 @@ async function settleAdvanceDeposit(client, { refType, refId, invoiceId, invoice
 
   const entry = await postJournalEntry(client, {
     entryDate: new Date().toISOString().slice(0, 10),
-    description: `تسوية دفعة مقدمة مقابل الفاتورة - ${refType} ${refId}`,
-    sourceType: 'deposit_settlement',
+    description,
+    sourceType,
     sourceId: deposit.id,
     createdBy,
     lines: [
@@ -226,6 +238,99 @@ async function settleAdvanceDeposit(client, { refType, refId, invoiceId, invoice
   }
 
   return { deposit, entry, settledTotal, remainingAfter: stillRemaining };
+}
+
+// ---------- Vouchers / store credit (apparel Phase 2) — kind='voucher' on the SAME deposits
+// table, see migration 046's header for why this isn't a parallel liability mechanism. ----------
+
+function generateVoucherCode() {
+  return Array.from({ length: 8 }, () => '0123456789ABCDEFGHJKLMNPQRSTUVWXYZ'[Math.floor(Math.random() * 35)]).join('');
+}
+
+/**
+ * Issue a voucher instead of a cash/account refund when processing a sales return (the ONLY
+ * issuance path this phase builds — see migration 046's header; a free-standing "goodwill
+ * voucher" admin action is NOT built here). Takes the NET/VAT/TOTAL the caller (performReturn)
+ * already computed for the return itself, and records them as the voucher's opening balance —
+ * no second VAT-split computation, since the return's own split IS the voucher's value. Retries
+ * on a voucher_code collision (vanishingly unlikely at 8 chars from a 35-symbol alphabet, but
+ * cheap to guard).
+ */
+async function issueVoucherFromReturn(client, { customerEntityId, netAmount, vatAmount, refType, refId, journalEntryId, invoiceId, expiresDays, createdBy, note }) {
+  const total = round2(netAmount + vatAmount);
+  if (!(total > 0)) throw new ApiError(400, 'قيمة القسيمة يجب أن تكون أكبر من صفر');
+  if (!customerEntityId) throw new ApiError(400, 'القسيمة تتطلب عميلاً محدَّداً على فاتورة المردود');
+
+  let code, deposit;
+  for (let attempt = 0; attempt < 20 && !deposit; attempt++) {
+    code = generateVoucherCode();
+    try {
+      const { rows } = await client.query(
+        `INSERT INTO deposits (kind, ref_type, ref_id, customer_entity_id, voucher_code, expires_at, note, created_by)
+         VALUES ('voucher',$1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+        [refType, refId, customerEntityId, code, expiresDays ? new Date(Date.now() + expiresDays * 86400000).toISOString() : null, note || null, createdBy]
+      );
+      deposit = rows[0];
+    } catch (err) {
+      if (!/unique/i.test(err.message)) throw err;
+    }
+  }
+  if (!deposit) throw new ApiError(500, 'تعذّر توليد كود قسيمة فريد — حاول مرة أخرى');
+
+  await client.query(
+    `INSERT INTO deposit_payments (deposit_id, amount, net_amount, vat_amount, pay_method_label, pay_account_id, invoice_id, journal_entry_id, created_by)
+     VALUES ($1,$2,$3,$4,'قسيمة صادرة من مردود',$5,$6,$7,$8)`,
+    [deposit.id, total, netAmount, vatAmount, (await getAccountByCode(client, '2200')).id, invoiceId, journalEntryId, createdBy]
+  );
+
+  return deposit;
+}
+
+async function getVoucherByCode(client, code) {
+  const { rows } = await client.query(`SELECT * FROM deposits WHERE kind = 'voucher' AND voucher_code = $1`, [String(code || '').trim().toUpperCase()]);
+  return rows[0] || null;
+}
+
+/** Outstanding balance + basic status for a voucher code — used by the lookup UI before
+ * redemption and by the "خدمة عملاء" quick-check action. */
+async function getVoucherStatus(client, code) {
+  const deposit = await getVoucherByCode(client, code);
+  if (!deposit) return null;
+  const remaining = await remainingAdvanceBalance(client, deposit.id);
+  const expired = deposit.expires_at && new Date(deposit.expires_at) < new Date();
+  return { ...deposit, remaining, expired };
+}
+
+/**
+ * Redeem a voucher against a JUST-ISSUED credit-customer invoice for its own customer — same
+ * net-against-AR mechanics as settleAdvanceDeposit/the sales-order deposit settlement
+ * (routes/salesInvoices.js), applied by voucher CODE instead of by ref_type/ref_id, since a
+ * voucher (unlike an order's advance deposit) isn't tied to one document — it can be redeemed
+ * against ANY future invoice up to its remaining balance or until it expires. Design choice,
+ * flagged for review: only works for payMethod='credit_customer' invoices, for the exact same
+ * reason the sales-order settlement is restricted to them — performCheckout only debits AR
+ * (1100) for the full invoice total on a credit-customer sale, which is the account this
+ * settlement nets against; a cash/bank sale never touches 1100, so there is nothing to net
+ * against without inventing split-tender support in performCheckout, which this phase does not
+ * attempt. The cashier picks "آجل - عميل" as the pay method when a voucher will be applied,
+ * exactly as already required for sales-order-sourced invoices.
+ */
+async function redeemVoucher(client, { code, customerEntityId, invoiceId, invoiceTotal, redeemAmount, createdBy }) {
+  const deposit = await getVoucherByCode(client, code);
+  if (!deposit) throw new ApiError(404, 'كود قسيمة غير صحيح');
+  if (deposit.status !== 'open') throw new ApiError(400, 'هذه القسيمة غير قابلة للاستخدام (مستهلكة أو ملغاة)');
+  if (deposit.expires_at && new Date(deposit.expires_at) < new Date()) throw new ApiError(400, 'انتهت صلاحية هذه القسيمة');
+  if (deposit.customer_entity_id !== customerEntityId) throw new ApiError(400, 'هذه القسيمة مسجّلة لعميل آخر');
+
+  const remaining = await remainingAdvanceBalance(client, deposit.id);
+  const requestedCap = redeemAmount != null ? Math.min(remaining.total, Number(redeemAmount)) : remaining.total;
+  const cap = invoiceTotal != null ? Math.min(requestedCap, Number(invoiceTotal)) : requestedCap;
+  if (!(cap > 0.004)) throw new ApiError(400, 'لا يوجد رصيد متاح بهذه القسيمة لاستخدامه على هذه الفاتورة');
+
+  return settleDepositCore(client, {
+    deposit, invoiceId, invoiceTotal: cap, createdBy,
+    description: `استخدام قسيمة ${deposit.voucher_code} على الفاتورة`, sourceType: 'voucher_redemption',
+  });
 }
 
 /**
@@ -411,4 +516,8 @@ module.exports = {
   cancelAdvanceDeposit,
   recordSecurityDeposit,
   returnSecurityDepositAssets,
+  issueVoucherFromReturn,
+  getVoucherByCode,
+  getVoucherStatus,
+  redeemVoucher,
 };

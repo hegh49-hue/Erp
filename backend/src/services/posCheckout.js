@@ -15,6 +15,11 @@ const { itemFactorToStock, deductFromBatch, pickFefoBatch } = require('./units')
 const { resolvePrice, checkBelowCost } = require('./priceLists');
 const { assertAvailableForSale, consumeReservationForSale } = require('./stockReservations');
 const { getSellableSerial, markSerialSold, markSerialReturned } = require('./serials');
+const { prepareForCart, bestPromotionForLine } = require('./promotions');
+const { computeInvoiceCommission } = require('./commissions');
+const { issueVoucherFromReturn } = require('./deposits');
+const { round2 } = require('./money');
+const { getPermissionCap } = require('../middleware/auth');
 const { ApiError } = require('../middleware/asyncHandler');
 
 function toTLV(tag, value) {
@@ -38,7 +43,7 @@ async function performCheckout(client, user, body) {
   const {
     cashierId, warehouseId, orderType, orderSource, payMethod, payEntityId, payMethodLabel, items,
     customerId, loyaltyPointsToRedeem, customerName, customerPhone, customerArea, orderNote, isFullTaxInvoice,
-    sourceOrderId, sourceWorkOrderId, overrideReservation,
+    sourceOrderId, sourceWorkOrderId, overrideReservation, salespersonId,
   } = body;
   // Both the expired-batch block and the reserved-stock block can only be bypassed by an
   // admin who explicitly asked to (never silently, and never for a cashier — same
@@ -87,6 +92,15 @@ async function performCheckout(client, user, body) {
     if (!customerEntity) throw new ApiError(400, 'عميل غير موجود');
   }
 
+  // Promotions (apparel Phase 2) — one bulk fetch of active promotions + each item's brand/
+  // season/department before the line loop, so the per-line application below is a pure,
+  // synchronous lookup (no N extra queries). Manual cap permission is also fetched once here,
+  // not per line, since it's the same cashier for the whole cart.
+  const promoData = await prepareForCart(client, itemIds);
+  const manualDiscountCap = items.some((l) => l.manualDiscountPercent > 0)
+    ? await getPermissionCap(client, user, 'pos_manual_discount_override')
+    : null;
+
   let subtotal = 0, vat = 0, cogsTotal = 0;
   const lineDetails = [];
   const belowCostWarnings = [];
@@ -123,6 +137,30 @@ async function performCheckout(client, user, body) {
       effectiveUnitPrice = resolved.price;
       resolvedPriceListId = resolved.priceListId;
     }
+
+    // Promotions / manual cashier discount (apparel Phase 2) — never applied to an
+    // already-negotiated order/quote line (unitPriceOverride != null), same reasoning as the
+    // below-cost check a few lines down. A manual discount on a line takes priority over an
+    // auto-promotion for that SAME line (the cashier explicitly chose a discount; stacking it
+    // with an auto-promotion is out of scope, see services/promotions.js's header).
+    let listPrice = null, promotionId = null, discountSource = null;
+    const manualDiscountPercent = Number(line.manualDiscountPercent) || 0;
+    if (line.unitPriceOverride == null && manualDiscountPercent > 0) {
+      if (manualDiscountCap == null) throw new ApiError(403, 'لا تملك صلاحية تطبيق خصم يدوي على الفاتورة');
+      if (manualDiscountPercent > manualDiscountCap) throw new ApiError(400, `الخصم المطلوب (${manualDiscountPercent}%) يتجاوز الحدّ المسموح لك (${manualDiscountCap}%)`);
+      listPrice = effectiveUnitPrice;
+      effectiveUnitPrice = round2(effectiveUnitPrice * (1 - manualDiscountPercent / 100));
+      discountSource = 'manual';
+    } else if (line.unitPriceOverride == null) {
+      const best = bestPromotionForLine(promoData, item.id, qty, effectiveUnitPrice);
+      if (best) {
+        listPrice = effectiveUnitPrice;
+        effectiveUnitPrice = round2(effectiveUnitPrice - best.discountPerUnit);
+        promotionId = best.promotion.id;
+        discountSource = 'promotion';
+      }
+    }
+
     const effectiveTaxable = line.taxableOverride != null ? !!line.taxableOverride : item.taxable;
     const lineTotal = effectiveUnitPrice * qty;
     let lineVat = 0;
@@ -183,7 +221,7 @@ async function performCheckout(client, user, body) {
       const { belowCost } = checkBelowCost(effectiveUnitPrice, unitCost * factor);
       if (belowCost) belowCostWarnings.push({ itemId: item.id, name: item.name, unitPrice: effectiveUnitPrice, unitCost: unitCost * factor });
     }
-    lineDetails.push({ item, qty: stockQty, enteredQty: qty, unitId, batchId: resolvedBatchId, serialId, unitPrice: effectiveUnitPrice, taxable: effectiveTaxable, unitCost, priceListId: resolvedPriceListId });
+    lineDetails.push({ item, qty: stockQty, enteredQty: qty, unitId, batchId: resolvedBatchId, serialId, unitPrice: effectiveUnitPrice, taxable: effectiveTaxable, unitCost, priceListId: resolvedPriceListId, listPrice, promotionId, discountSource });
   }
 
   // Dye-lot (or any lot_number) mismatch warning — common-foundations-adjacent fabric work:
@@ -213,7 +251,11 @@ async function performCheckout(client, user, body) {
   }
 
   let loyaltyDiscount = 0, pointsRedeemed = 0;
-  if (customerEntity) {
+  // Explicit loyalty on/off toggle (apparel Phase 2, migration 046) — loyalty itself (earn on
+  // every sale, redeem as a discount) already existed and ran unconditionally; this is the
+  // first time it can be switched off. DEFAULT true preserves every existing company's exact
+  // behavior until an admin explicitly disables it from settings.
+  if (customerEntity && company.loyalty_enabled !== false) {
     pointsRedeemed = Math.max(0, parseInt(loyaltyPointsToRedeem, 10) || 0);
     const availablePoints = Number(customerEntity.extra?.loyaltyPoints) || 0;
     if (pointsRedeemed > availablePoints) throw new ApiError(400, `رصيد النقاط غير كافٍ (المتاح: ${availablePoints})`);
@@ -239,7 +281,7 @@ async function performCheckout(client, user, body) {
     finalVat = vat * ratio;
   }
   const total = finalSubtotal + finalVat;
-  const pointsEarned = Math.floor(total / Number(company.loyalty_riyal_per_point || 10));
+  const pointsEarned = company.loyalty_enabled === false ? 0 : Math.floor(total / Number(company.loyalty_riyal_per_point || 10));
 
   let payAccount, payEntity = payEntityId || null;
   if (payMethod === 'channel' && payEntityId) {
@@ -304,24 +346,30 @@ async function performCheckout(client, user, body) {
     );
   }
 
+  // Salesperson commission (apparel Phase 2) — computed only when a salesperson is actually
+  // picked on the invoice; otherwise 0, identical to every invoice before this phase.
+  const commissionAmount = salespersonId ? await computeInvoiceCommission(client, lineDetails, promoData.scopeByItem) : 0;
+
   const { rows: invRows } = await client.query(
     `INSERT INTO pos_invoices (number, issued_at, business_date, warehouse_id, cashier_id, order_type, order_source, pay_method_label,
        pay_account_id, pay_entity_id, subtotal, vat, total, cogs_total, qr_base64, journal_entry_id, cogs_entry_id, created_by,
        customer_id, loyalty_points_earned, loyalty_points_redeemed, loyalty_discount,
-       customer_name, customer_phone, customer_area, order_note, is_full_tax_invoice, source_order_id, due_date, source_work_order_id)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30) RETURNING *`,
+       customer_name, customer_phone, customer_area, order_note, is_full_tax_invoice, source_order_id, due_date, source_work_order_id,
+       salesperson_id, commission_amount)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32) RETURNING *`,
     [number, isoTs, businessDate, effectiveWarehouseId, cashierId, orderType || 'محلي', orderSource || 'محلي', payMethodLabel || payMethod,
       payAccount.id, payEntity, finalSubtotal, finalVat, total, cogsTotal, qrBase64, revenueEntry.id, cogsEntry?.id || null, user.id,
       customerId || null, pointsEarned, pointsRedeemed, loyaltyDiscount,
       (customerName || '').trim() || null, (customerPhone || '').trim() || null, (customerArea || '').trim() || null, (orderNote || '').trim() || null,
-      fullTaxInvoice, sourceOrderId || null, dueDate, sourceWorkOrderId || null]
+      fullTaxInvoice, sourceOrderId || null, dueDate, sourceWorkOrderId || null,
+      salespersonId || null, commissionAmount]
   );
   const invoice = invRows[0];
   for (const d of lineDetails) {
     const { rows: lineRows } = await client.query(
-      `INSERT INTO pos_invoice_lines (invoice_id, item_id, qty, unit_price, taxable, unit_cost, unit_id, entered_qty, batch_id, serial_id, price_list_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
-      [invoice.id, d.item.id, d.qty, d.unitPrice, d.taxable, d.unitCost, d.unitId || null, d.enteredQty, d.batchId || null, d.serialId || null, d.priceListId || null]
+      `INSERT INTO pos_invoice_lines (invoice_id, item_id, qty, unit_price, taxable, unit_cost, unit_id, entered_qty, batch_id, serial_id, price_list_id, list_price, promotion_id, discount_source)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
+      [invoice.id, d.item.id, d.qty, d.unitPrice, d.taxable, d.unitCost, d.unitId || null, d.enteredQty, d.batchId || null, d.serialId || null, d.priceListId || null, d.listPrice || null, d.promotionId || null, d.discountSource || null]
     );
     if (d.serialId) await markSerialSold(client, d.serialId, lineRows[0].id);
   }
@@ -367,11 +415,22 @@ async function remainingReturnableByItem(client, originalInvoiceId) {
  * every credit note too (it was silently omitted before this extraction — a real ZATCA gap,
  * fixed here rather than carried forward, since a Phase-1 simplified credit note needs a QR
  * exactly like its originating invoice does). */
-async function performReturn(client, user, originalInvoiceId, lines, reason) {
+async function performReturn(client, user, originalInvoiceId, lines, reason, opts = {}) {
+  const { refundMode, voucherExpiresDays } = opts;
   const { rows: origRows } = await client.query('SELECT * FROM pos_invoices WHERE id = $1 FOR UPDATE', [originalInvoiceId]);
   const original = origRows[0];
   if (!original) throw new ApiError(404, 'فاتورة غير موجودة');
   if (original.doc_type !== 'sale') throw new ApiError(400, 'لا يمكن إرجاع إشعار دائن');
+
+  // نافذة إرجاع قابلة للضبط (طلب E، مرحلة 2) — NULL/0 = بلا حد، يحافظ على السلوك الحالي 100%
+  // لكل الشركات حتى تُضبَط صراحةً من الإعدادات.
+  const { rows: windowCompanyRows } = await client.query('SELECT return_window_days FROM companies ORDER BY created_at LIMIT 1');
+  const returnWindowDays = windowCompanyRows[0]?.return_window_days;
+  if (returnWindowDays) {
+    const daysSinceSale = (Date.now() - new Date(original.issued_at).getTime()) / 86400000;
+    if (daysSinceSale > returnWindowDays) throw new ApiError(400, `تجاوزت مهلة الإرجاع المسموحة (${returnWindowDays} يوماً من تاريخ البيع)`);
+  }
+  if (refundMode === 'voucher' && !original.customer_id) throw new ApiError(400, 'إصدار قسيمة بدل الاسترداد يتطلب عميلاً محدَّداً على الفاتورة الأصلية');
 
   const returnable = await remainingReturnableByItem(client, originalInvoiceId);
   const returnableByItem = new Map(returnable.map((r) => [r.itemId, r]));
@@ -435,7 +494,11 @@ async function performReturn(client, user, originalInvoiceId, lines, reason) {
   const vatAccount = await getAccountByCode(client, '2100');
   const revenueLines = [{ accountId: revenueAccount.id, debit: subtotal, credit: 0 }];
   if (vat > 0) revenueLines.push({ accountId: vatAccount.id, debit: vat, credit: 0 });
-  revenueLines.push({ accountId: original.pay_account_id, debit: 0, credit: total, entityId: original.pay_entity_id });
+  // قسيمة/رصيد عميل بدل الاسترداد النقدي/للحساب (طلب E، مرحلة 2) — الفرق الوحيد عن السلوك
+  // الافتراضي: الطرف الدائن هو حساب الالتزام 2200 (نفسه المُستخدَم للدفعات المقدمة، انظر
+  // migration 046) بدل حساب الدفع الأصلي؛ الإيراد/الضريبة المعكوسان أعلاه لا يتغيّران.
+  const creditAccountId = refundMode === 'voucher' ? (await getAccountByCode(client, '2200')).id : original.pay_account_id;
+  revenueLines.push({ accountId: creditAccountId, debit: 0, credit: total, entityId: refundMode === 'voucher' ? null : original.pay_entity_id });
 
   const { rows: seqRows } = await client.query(
     "UPDATE seq_counters SET value = value + 1 WHERE name = 'pos_credit_note_seq' RETURNING value AS n"
@@ -465,11 +528,14 @@ async function performReturn(client, user, originalInvoiceId, lines, reason) {
 
   const { rows: cnRows } = await client.query(
     `INSERT INTO pos_invoices (number, issued_at, business_date, doc_type, original_invoice_id, warehouse_id, cashier_id, order_type, order_source,
-       pay_method_label, pay_account_id, pay_entity_id, subtotal, vat, total, cogs_total, journal_entry_id, cogs_entry_id, created_by, qr_base64, return_reason)
-     VALUES ($1,$2,$3,'credit_note',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING *`,
+       pay_method_label, pay_account_id, pay_entity_id, subtotal, vat, total, cogs_total, journal_entry_id, cogs_entry_id, created_by, qr_base64, return_reason, customer_id)
+     VALUES ($1,$2,$3,'credit_note',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING *`,
     [number, isoTs, entryDate, original.id, original.warehouse_id, original.cashier_id, original.order_type, original.order_source,
-      original.pay_method_label, original.pay_account_id, original.pay_entity_id, subtotal, vat, total, cogsTotal,
-      revenueEntry.id, cogsEntry?.id || null, user.id, qrBase64, reason || null]
+      refundMode === 'voucher' ? 'قسيمة/رصيد عميل' : original.pay_method_label,
+      refundMode === 'voucher' ? creditAccountId : original.pay_account_id,
+      refundMode === 'voucher' ? null : original.pay_entity_id,
+      subtotal, vat, total, cogsTotal,
+      revenueEntry.id, cogsEntry?.id || null, user.id, qrBase64, reason || null, original.customer_id || null]
   );
   const creditNote = cnRows[0];
   for (const d of lineDetails) {
@@ -478,7 +544,17 @@ async function performReturn(client, user, originalInvoiceId, lines, reason) {
       [creditNote.id, d.itemId, d.qty, d.unitPrice, d.taxable, d.unitCost]
     );
   }
-  return { ...creditNote, original_invoice_number: original.number };
+
+  let voucher = null;
+  if (refundMode === 'voucher') {
+    voucher = await issueVoucherFromReturn(client, {
+      customerEntityId: original.customer_id, netAmount: subtotal, vatAmount: vat,
+      refType: 'sales_return', refId: creditNote.id, journalEntryId: revenueEntry.id, invoiceId: creditNote.id,
+      expiresDays: voucherExpiresDays, createdBy: user.id, note: `قسيمة من مردود الفاتورة #${original.number}`,
+    });
+  }
+
+  return { ...creditNote, original_invoice_number: original.number, voucher: voucher ? { code: voucher.voucher_code, amount: total, expiresAt: voucher.expires_at } : null };
 }
 
 module.exports = { performCheckout, performReturn, remainingReturnableByItem, buildZatcaQR };

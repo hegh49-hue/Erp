@@ -76,6 +76,21 @@ router.put('/production', requireRole('admin'), asyncHandler(async (req, res) =>
   res.json(sanitizeCompany(rows[0]));
 }));
 
+// نافذة الإرجاع ومفتاح تفعيل الولاء (طلب E، مرحلة 2) — منفصل عن /company لنفس السبب الموثَّق
+// أعلاه لـ /production: لا نلمس شكل حمولة /company المختبرة أصلاً. returnWindowDays=null أو 0
+// = بلا حد (السلوك الافتراضي قبل هذا الإعداد).
+router.put('/sales-policies', requireRole('admin'), asyncHandler(async (req, res) => {
+  const { returnWindowDays, loyaltyEnabled } = req.body;
+  const { rows: existing } = await pool.query('SELECT * FROM companies ORDER BY created_at LIMIT 1');
+  if (!existing[0]) return res.status(400).json({ error: 'بيانات المنشأة غير مهيأة بعد' });
+  const { rows } = await pool.query(
+    `UPDATE companies SET return_window_days=$1, loyalty_enabled=$2, updated_at=now() WHERE id=$3 RETURNING *`,
+    [returnWindowDays != null && Number(returnWindowDays) > 0 ? Number(returnWindowDays) : null,
+      loyaltyEnabled !== undefined ? !!loyaltyEnabled : existing[0].loyalty_enabled, existing[0].id]
+  );
+  res.json(sanitizeCompany(rows[0]));
+}));
+
 // Reservation cancellation policy + the "unpaid reservation approaching" alert threshold
 // (src/services/reservations.js cancelReservation, routes/reservations.js /dashboard).
 router.put('/reservations', requireRole('admin'), asyncHandler(async (req, res) => {
