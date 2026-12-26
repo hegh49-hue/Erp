@@ -9,6 +9,7 @@ const express = require('express');
 const { pool } = require('../db/pool');
 const { asyncHandler } = require('../middleware/asyncHandler');
 const { resolveRangeFromQuery, shiftRangeOneYearBack } = require('../services/reportRanges');
+const { round2 } = require('../services/money');
 
 const router = express.Router();
 
@@ -136,6 +137,43 @@ router.get('/wholesale-vs-retail', asyncHandler(async (req, res) => {
     [from || null, to || null]
   );
   res.json(rows.map((r) => ({ ...r, qty: Number(r.qty), revenue: Number(r.revenue) })));
+}));
+
+// ---------- هامش الربح اليومي لكل صنف — طلب D (خضار وفواكه). إعادة استخدام unit_cost
+// المخزَّن أصلاً على كل سطر فاتورة كاشير (pos_invoice_lines.unit_cost، منذ migration 004) —
+// التكلفة الفعلية وقت البيع بالضبط، لا تقدير جديد ولا منطق تسعير إضافي. ----------
+router.get('/daily-margin', asyncHandler(async (req, res) => {
+  const { from, to } = await resolveRangeFromQuery(req.query);
+  const { rows } = await pool.query(
+    `SELECT pi.business_date AS date, i.name AS item_name, i.sku,
+       SUM(l.qty) AS qty, SUM(l.qty * l.unit_price) AS revenue, SUM(l.qty * l.unit_cost) AS cost
+     FROM pos_invoice_lines l JOIN pos_invoices pi ON pi.id = l.invoice_id JOIN items i ON i.id = l.item_id
+     WHERE pi.doc_type = 'sale' AND ($1::date IS NULL OR pi.business_date >= $1) AND ($2::date IS NULL OR pi.business_date <= $2)
+     GROUP BY pi.business_date, i.id, i.name, i.sku ORDER BY pi.business_date DESC, i.name`,
+    [from || null, to || null]
+  );
+  res.json(rows.map((r) => {
+    const revenue = Number(r.revenue), cost = Number(r.cost), margin = round2(revenue - cost);
+    return { ...r, qty: Number(r.qty), revenue: round2(revenue), cost: round2(cost), margin, marginPercent: revenue > 0 ? round2((margin / revenue) * 100) : 0 };
+  }));
+}));
+
+// ---------- المبيعات بالوزن — طلب D. أي صنف وحدة بيعه الفعلية (sell_unit أو stock_unit
+// كبديل) كجم/جم يُعتبر "يُباع بالوزن"، بنفس المعيار المستخدم في نقطة البيع
+// (frontend/js/pos.js's posItemIsWeightBased) — لا علم جديد على الصنف. ----------
+router.get('/weight-based', asyncHandler(async (req, res) => {
+  const { from, to } = await resolveRangeFromQuery(req.query);
+  const { rows } = await pool.query(
+    `SELECT i.name AS item_name, i.sku, COALESCE(su.code, ssu.code) AS unit_code,
+       SUM(l.qty) AS qty, SUM(l.qty * l.unit_price) AS revenue, COUNT(DISTINCT l.invoice_id)::int AS invoice_count
+     FROM pos_invoice_lines l JOIN pos_invoices pi ON pi.id = l.invoice_id JOIN items i ON i.id = l.item_id
+       LEFT JOIN units su ON su.id = i.sell_unit_id LEFT JOIN units ssu ON ssu.id = i.stock_unit_id
+     WHERE pi.doc_type = 'sale' AND COALESCE(su.code, ssu.code) IN ('kg', 'g')
+       AND ($1::date IS NULL OR pi.business_date >= $1) AND ($2::date IS NULL OR pi.business_date <= $2)
+     GROUP BY i.id, i.name, i.sku, unit_code ORDER BY revenue DESC`,
+    [from || null, to || null]
+  );
+  res.json(rows.map((r) => ({ ...r, qty: Number(r.qty), revenue: round2(Number(r.revenue)) })));
 }));
 
 module.exports = router;

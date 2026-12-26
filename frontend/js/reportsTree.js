@@ -634,6 +634,17 @@ const REPORTS_TREE = [
           },
         }),
       },
+      {
+        id: 'inv-waste-vs-purchases', label: 'الهالك كنسبة من المشتريات', render: () => renderGenericReport('rp-generic', {
+          title: 'الهالك كنسبة من المشتريات', description: 'قيمة الهالك المُرحَّل لكل صنف خلال الفترة مقابل قيمة ما اشتُري من نفس الصنف في نفس الفترة (فواتير مشتريات مُرحَّلة فقط). لا تظهر إلا الأصناف التي عليها هالك فعلي.',
+          filters: [{ type: 'date', key: 'from', label: 'من' }, { type: 'date', key: 'to', label: 'إلى' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
+            const rows = await Api.get(`/reports/inventory/waste-vs-purchases?${params}`);
+            return { columns: [{ key: 'item_name', label: 'الصنف' }, { key: 'waste_qty', label: 'كمية الهالك' }, { key: 'waste_value', label: 'قيمة الهالك', type: 'money' }, { key: 'purchase_value', label: 'قيمة المشتريات', type: 'money' }, { key: 'waste_percent_of_purchases', label: 'النسبة %', type: 'pct' }], rows };
+          },
+        }),
+      },
     ],
   },
   {
@@ -754,6 +765,28 @@ const REPORTS_TREE = [
             const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
             const rows = await Api.get(`/reports/sales/wholesale-vs-retail?${params}`);
             return { columns: [{ key: 'price_list_name', label: 'قائمة الأسعار' }, { key: 'kind', label: 'النوع' }, { key: 'invoice_count', label: 'عدد الفواتير' }, { key: 'qty', label: 'الكمية' }, { key: 'revenue', label: 'الإيراد', type: 'money' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'sales-daily-margin', label: 'هامش الربح اليومي لكل صنف', render: () => renderGenericReport('rp-generic', {
+          title: 'هامش الربح اليومي لكل صنف', description: 'الإيراد والتكلفة الفعلية (المتوسط المرجّح وقت البيع) والهامش لكل صنف في كل يوم.',
+          filters: [{ type: 'date', key: 'from', label: 'من' }, { type: 'date', key: 'to', label: 'إلى' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
+            const rows = await Api.get(`/reports/sales/daily-margin?${params}`);
+            return { columns: [{ key: 'date', label: 'التاريخ' }, { key: 'item_name', label: 'الصنف' }, { key: 'qty', label: 'الكمية' }, { key: 'revenue', label: 'الإيراد', type: 'money' }, { key: 'cost', label: 'التكلفة', type: 'money' }, { key: 'margin', label: 'الهامش', type: 'money' }, { key: 'marginPercent', label: 'الهامش %', type: 'pct' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'sales-weight-based', label: 'المبيعات بالوزن', render: () => renderGenericReport('rp-generic', {
+          title: 'المبيعات بالوزن', description: 'الأصناف التي تُباع بوحدة كيلوجرام أو جرام فقط (حسب وحدة البيع، وإلا وحدة المخزون).',
+          filters: [{ type: 'date', key: 'from', label: 'من' }, { type: 'date', key: 'to', label: 'إلى' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
+            const rows = await Api.get(`/reports/sales/weight-based?${params}`);
+            return { columns: [{ key: 'item_name', label: 'الصنف' }, { key: 'unit_code', label: 'الوحدة' }, { key: 'qty', label: 'الكمية' }, { key: 'revenue', label: 'الإيراد', type: 'money' }, { key: 'invoice_count', label: 'عدد الفواتير' }], rows, totals: { label: 'الإجمالي', values: { revenue: rows.reduce((s, r) => s + r.revenue, 0) } } };
           },
         }),
       },
