@@ -36,3 +36,8 @@ CREATE TABLE packing_order_lines (
   created_at timestamptz NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 CREATE INDEX idx_packing_order_lines_order ON packing_order_lines(packing_order_id);
+
+-- طابعة ملصقات قابلة للاختيار (اسم جهاز نظام تشغيل، بنفس اصطلاح طابعتي العميل/المطبخ
+-- الموجودتين أصلاً من migration 022) — لطباعة ملصق الصنف (الاسم/الوزن/السعر/تاريخ
+-- التعبئة والصلاحية) عبر نفس أنبوب الطباعة الصامتة الموجود أصلاً، بلا أي محرك طباعة جديد.
+ALTER TABLE companies ADD COLUMN printer_label_name text;

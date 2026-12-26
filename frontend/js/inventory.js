@@ -192,6 +192,7 @@ async function renderInventoryItems() {
       <td style="white-space:nowrap;">
         <button class="btn btn-sm item-edit-btn" data-id="${it.id}">تعديل</button>
         <button class="btn btn-sm item-archive-btn" data-id="${it.id}" data-active="${it.is_active ? 1 : 0}">${it.is_active ? 'إيقاف' : 'إعادة تفعيل'}</button>
+        ${typeof printProduceLabel === 'function' ? `<button class="btn btn-sm item-label-btn" data-id="${it.id}">طباعة ملصق</button>` : ''}
         <button class="btn btn-sm item-delete-btn" data-id="${it.id}" data-name="${escapeHtml(it.name)}" style="color:#B3261E;">حذف</button>
       </td>`;
     body.appendChild(tr);
@@ -209,7 +210,13 @@ document.getElementById('itemsBody').addEventListener('click', async (e) => {
   const editBtn = e.target.closest('.item-edit-btn');
   const archiveBtn = e.target.closest('.item-archive-btn');
   const deleteBtn = e.target.closest('.item-delete-btn');
+  const labelBtn = e.target.closest('.item-label-btn');
   const msg = document.getElementById('itemsListMsg');
+  if (labelBtn) {
+    const item = cachedItemsManagement.find((i) => i.id === labelBtn.dataset.id);
+    if (item) printProduceLabel(item);
+    return;
+  }
   if (editBtn) {
     const it = await Api.get(`/inventory/items/${editBtn.dataset.id}`);
     document.getElementById('itEditingId').value = it.id;
