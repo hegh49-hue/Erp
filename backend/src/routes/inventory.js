@@ -388,7 +388,7 @@ router.get('/transfers', asyncHandler(async (req, res) => {
 }));
 
 router.post('/transfers', adminOnly, asyncHandler(async (req, res) => {
-  const { fromWarehouseId, toWarehouseId, date, note, lines } = req.body;
+  const { fromWarehouseId, toWarehouseId, date, note, lines, requireConfirmation } = req.body;
   if (!fromWarehouseId || !toWarehouseId) throw new ApiError(400, 'المستودع المصدر والوجهة مطلوبان');
   if (fromWarehouseId === toWarehouseId) throw new ApiError(400, 'لا يمكن التحويل لنفس المستودع');
   if (!Array.isArray(lines) || lines.length === 0) throw new ApiError(400, 'أضف صنفاً واحداً على الأقل للتحويل');
@@ -397,9 +397,9 @@ router.post('/transfers', adminOnly, asyncHandler(async (req, res) => {
     const invAccount = await getInventoryControlAccount(client);
     const moveDate = date || new Date().toISOString().slice(0, 10);
     const { rows: transferRows } = await client.query(
-      `INSERT INTO stock_transfers (transfer_date, from_warehouse_id, to_warehouse_id, note, created_by)
-       VALUES ($1,$2,$3,$4,$5) RETURNING *`,
-      [moveDate, fromWarehouseId, toWarehouseId, note || null, req.user.id]
+      `INSERT INTO stock_transfers (transfer_date, from_warehouse_id, to_warehouse_id, note, created_by, status)
+       VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+      [moveDate, fromWarehouseId, toWarehouseId, note || null, req.user.id, requireConfirmation ? 'in_transit' : 'completed']
     );
     const transfer = transferRows[0];
     let totalValue = 0;
@@ -413,27 +413,33 @@ router.post('/transfers', adminOnly, asyncHandler(async (req, res) => {
         itemId: line.itemId, warehouseId: fromWarehouseId, qty, moveDate,
         note: 'تحويل صادر', refType: 'transfer', refId: transfer.id, createdBy: req.user.id,
       });
-      await receiveStock(client, {
-        itemId: line.itemId, warehouseId: toWarehouseId, qty, unitCost, moveDate,
-        note: 'تحويل وارد', refType: 'transfer', refId: transfer.id, createdBy: req.user.id,
-      });
+      // التحويل الفوري (الافتراضي، السلوك الموجود أصلاً بلا أي تغيير) يستلم في الوجهة في نفس
+      // الخطوة. التحويل الذي يطلب تأكيد استلام لا يستلم الآن إطلاقاً — يبقى "بالطريق" حتى
+      // /transfers/:id/confirm (انظر أدناه)، فلا كمية تُضاف لمستودع الوجهة قبل التأكيد الفعلي.
+      if (!requireConfirmation) {
+        await receiveStock(client, {
+          itemId: line.itemId, warehouseId: toWarehouseId, qty, unitCost, moveDate,
+          note: 'تحويل وارد', refType: 'transfer', refId: transfer.id, createdBy: req.user.id,
+        });
+      }
       await client.query(
-        `INSERT INTO stock_transfer_lines (transfer_id, item_id, qty, unit_cost) VALUES ($1,$2,$3,$4)`,
-        [transfer.id, line.itemId, qty, unitCost]
+        `INSERT INTO stock_transfer_lines (transfer_id, item_id, qty, unit_cost, received_qty) VALUES ($1,$2,$3,$4,$5)`,
+        [transfer.id, line.itemId, qty, unitCost, requireConfirmation ? null : qty]
       );
       totalValue += qty * unitCost;
     }
 
     let entry = null;
     if (totalValue > 0) {
+      const destAccount = requireConfirmation ? await getAccountByCode(client, '1205') : invAccount;
       entry = await postJournalEntry(client, {
         entryDate: moveDate,
-        description: note || 'تحويل مخزون بين مستودعين',
+        description: note || (requireConfirmation ? 'شحن تحويل مخزون بين فروع (بالطريق)' : 'تحويل مخزون بين مستودعين'),
         sourceType: 'inventory_transfer',
         sourceId: transfer.id,
         createdBy: req.user.id,
         lines: [
-          { accountId: invAccount.id, debit: totalValue, credit: 0, entityId: toWarehouseId },
+          { accountId: destAccount.id, debit: totalValue, credit: 0, entityId: requireConfirmation ? undefined : toWarehouseId },
           { accountId: invAccount.id, debit: 0, credit: totalValue, entityId: fromWarehouseId },
         ],
       });
@@ -442,6 +448,101 @@ router.post('/transfers', adminOnly, asyncHandler(async (req, res) => {
     return { ...transfer, journal_entry_id: entry?.id || null, totalValue };
   });
   res.status(201).json(result);
+}));
+
+// تأكيد استلام تحويل "بالطريق" — بالكمية المستلمة فعلياً لكل سطر (قد تقل عن المشحونة)، بنفس
+// تكلفة الوحدة المسجَّلة عند الشحن تماماً (فلا تضيع التكلفة أثناء النقل). أي نقص بين المشحون
+// والمستلم يُحمَّل على حساب الهالك الموجود أصلاً (5950) بدل أن يبقى عالقاً في حساب "بضاعة
+// بالطريق" (1205) إلى الأبد. لا يمكن استلام أكثر من المشحون — فائض كهذا لا معنى محاسبياً له هنا.
+router.post('/transfers/:id/confirm', adminOnly, asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { receivedLines, date } = req.body;
+  if (!Array.isArray(receivedLines) || receivedLines.length === 0) throw new ApiError(400, 'أدخل الكمية المستلمة لكل سطر');
+  const result = await withTransaction(async (client) => {
+    const { rows: tRows } = await client.query('SELECT * FROM stock_transfers WHERE id = $1 FOR UPDATE', [id]);
+    const transfer = tRows[0];
+    if (!transfer) throw new ApiError(404, 'التحويل غير موجود');
+    if (transfer.status !== 'in_transit') throw new ApiError(409, 'هذا التحويل ليس بحالة "بالطريق"');
+    const { rows: lines } = await client.query('SELECT * FROM stock_transfer_lines WHERE transfer_id = $1', [id]);
+    const invAccount = await getInventoryControlAccount(client);
+    const transitAccount = await getAccountByCode(client, '1205');
+    const wasteAccount = await getAccountByCode(client, '5950');
+    const moveDate = date || new Date().toISOString().slice(0, 10);
+    let receivedValue = 0, shortageValue = 0;
+    for (const rl of receivedLines) {
+      const line = lines.find((l) => l.item_id === rl.itemId);
+      if (!line) throw new ApiError(400, 'سطر غير موجود ضمن هذا التحويل');
+      const receivedQty = Number(rl.receivedQty);
+      if (!(receivedQty >= 0)) throw new ApiError(400, 'كمية مستلمة غير صحيحة');
+      if (receivedQty > Number(line.qty) + 0.0001) throw new ApiError(400, 'الكمية المستلمة تتجاوز الكمية المشحونة');
+      const unitCost = Number(line.unit_cost);
+      if (receivedQty > 0) {
+        await receiveStock(client, {
+          itemId: line.item_id, warehouseId: transfer.to_warehouse_id, qty: receivedQty, unitCost, moveDate,
+          note: 'تحويل وارد (تأكيد استلام)', refType: 'transfer', refId: transfer.id, createdBy: req.user.id,
+        });
+      }
+      await client.query('UPDATE stock_transfer_lines SET received_qty = $1 WHERE id = $2', [receivedQty, line.id]);
+      receivedValue += receivedQty * unitCost;
+      shortageValue += (Number(line.qty) - receivedQty) * unitCost;
+    }
+    const journalLines = [{ accountId: transitAccount.id, debit: 0, credit: receivedValue + shortageValue, entityId: undefined }];
+    if (receivedValue > 0) journalLines.push({ accountId: invAccount.id, debit: receivedValue, credit: 0, entityId: transfer.to_warehouse_id });
+    if (shortageValue > 0) journalLines.push({ accountId: wasteAccount.id, debit: shortageValue, credit: 0 });
+    let entry = null;
+    if (receivedValue + shortageValue > 0) {
+      entry = await postJournalEntry(client, {
+        entryDate: moveDate, description: 'تأكيد استلام تحويل مخزون بين فروع',
+        sourceType: 'inventory_transfer_confirm', sourceId: transfer.id, createdBy: req.user.id, lines: journalLines,
+      });
+    }
+    await client.query(
+      `UPDATE stock_transfers SET status = 'completed', confirmed_by = $1, confirmed_at = now(), receiving_journal_entry_id = $2 WHERE id = $3`,
+      [req.user.id, entry?.id || null, id]
+    );
+    await recovery.logSecurityEvent(client, { eventType: 'inventory_transfer_confirmed', userId: req.user.id, email: req.user.username, detail: `تأكيد استلام تحويل مخزون (فرق ${shortageValue})` });
+    return { id, shortageValue, receivedValue };
+  });
+  res.json(result);
+}));
+
+// إلغاء تحويل لا يزال "بالطريق" (قبل التأكيد) — يعكس خصم المستودع المصدر بالكامل، ولا يمسّ
+// مستودع الوجهة إطلاقاً (لم يستلم شيئاً بعد).
+router.post('/transfers/:id/cancel-in-transit', adminOnly, asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const result = await withTransaction(async (client) => {
+    const { rows: tRows } = await client.query('SELECT * FROM stock_transfers WHERE id = $1 FOR UPDATE', [id]);
+    const transfer = tRows[0];
+    if (!transfer) throw new ApiError(404, 'التحويل غير موجود');
+    if (transfer.status !== 'in_transit') throw new ApiError(409, 'هذا التحويل ليس بحالة "بالطريق"');
+    const { rows: lines } = await client.query('SELECT * FROM stock_transfer_lines WHERE transfer_id = $1', [id]);
+    const invAccount = await getInventoryControlAccount(client);
+    const transitAccount = await getAccountByCode(client, '1205');
+    const moveDate = new Date().toISOString().slice(0, 10);
+    let totalValue = 0;
+    for (const line of lines) {
+      await receiveStock(client, {
+        itemId: line.item_id, warehouseId: transfer.from_warehouse_id, qty: Number(line.qty), unitCost: Number(line.unit_cost), moveDate,
+        note: 'إلغاء تحويل بالطريق', refType: 'transfer_cancel', refId: transfer.id, createdBy: req.user.id,
+      });
+      totalValue += Number(line.qty) * Number(line.unit_cost);
+    }
+    let entry = null;
+    if (totalValue > 0) {
+      entry = await postJournalEntry(client, {
+        entryDate: moveDate, description: 'إلغاء تحويل مخزون بالطريق', sourceType: 'inventory_transfer_cancel',
+        sourceId: transfer.id, createdBy: req.user.id,
+        lines: [
+          { accountId: invAccount.id, debit: totalValue, credit: 0, entityId: transfer.from_warehouse_id },
+          { accountId: transitAccount.id, debit: 0, credit: totalValue },
+        ],
+      });
+    }
+    await client.query(`UPDATE stock_transfers SET status = 'cancelled' WHERE id = $1`, [id]);
+    await recovery.logSecurityEvent(client, { eventType: 'inventory_transfer_cancelled', userId: req.user.id, email: req.user.username, detail: `إلغاء تحويل بالطريق` });
+    return { id, journalEntryId: entry?.id || null };
+  });
+  res.json(result);
 }));
 
 // ---------- Physical stock counts (جرد) ----------

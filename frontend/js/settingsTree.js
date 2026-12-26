@@ -127,6 +127,11 @@ const SETTINGS_TREE = [
     ],
   },
   {
+    id: 'apparel-cat', label: 'ملابس وأحذية وشماغات', bizTypes: ['retail'], children: [
+      { id: 'size-charts', label: 'جداول المقاسات', roles: ['admin'], render: renderSizeChartsPanel },
+    ],
+  },
+  {
     id: 'system', label: 'النظام', children: [
       { id: 'backup', label: 'النسخ الاحتياطي والاستعادة', render: renderBackupSection },
       { id: 'device', label: 'أداء الجهاز والدعم الفني', render: renderDevicePerformanceSection },

@@ -531,6 +531,7 @@ async function openInvForm(id) {
       </div>
       <table><thead><tr><th>الصنف</th><th>الكمية</th><th>تكلفة الوحدة</th><th>خصم %</th><th>الضريبة</th><th></th></tr></thead><tbody id="invLinesBody"></tbody></table>
       <button type="button" class="btn" id="invAddLineBtn">+ إضافة صنف</button>
+      <button type="button" class="btn btn-outline btn-sm" id="invMatrixBtn">إدخال بمصفوفة لون×مقاس</button>
       <div style="margin-top:12px; display:flex; gap:8px;"><button class="btn btn-blue" id="invSaveBtn">حفظ كمسودة</button><button class="btn" id="invCancelFormBtn">إغلاق</button></div>
       <div id="invFormMsg" class="msg" style="display:none; margin-top:8px;"></div>`;
     // Roll/batch-number receipt — only shown for a line whose item opted into the generic
@@ -556,6 +557,25 @@ async function openInvForm(id) {
     const invOnChange = (lines, i, f) => { if (f === 'itemId') pcRenderLineEditor('invLinesBody', invLines, items, opts, invOnChange); };
     pcRenderLineEditor('invLinesBody', invLines, items, opts, invOnChange);
     document.getElementById('invAddLineBtn').onclick = () => { invLines.push({ itemId: '', qty: 1, unitPrice: 0, discountPercent: 0, taxStatus: 'subject' }); pcRenderLineEditor('invLinesBody', invLines, items, opts, invOnChange); };
+    // مصفوفة لون×مقاس لإضافة أسطر جملة دفعة واحدة — يملأ أي متغيّرات مطلوبة بسعر تكلفة الوحدة
+    // من سعر الصنف الافتراضي (قابل للتعديل يدوياً بعد الإضافة في جدول الأسطر نفسه)، ويدمج مع
+    // سطر موجود لنفس الصنف بدل تكراره. لا تغيير على pcRenderLineEditor نفسه.
+    document.getElementById('invMatrixBtn').onclick = async () => {
+      if (typeof openMatrixEntryModal !== 'function') return;
+      await openMatrixEntryModal({
+        title: 'إضافة أسطر فاتورة بمصفوفة لون×مقاس',
+        onApply: async (lines) => {
+          lines.forEach(({ itemId, qty }) => {
+            const item = items.find((i) => i.id === itemId);
+            const existing = invLines.find((l) => l.itemId === itemId);
+            if (existing) existing.qty = Number(existing.qty || 0) + qty;
+            else invLines.push({ itemId, qty, unitPrice: item ? item.price || 0 : 0, discountPercent: 0, taxStatus: 'subject' });
+          });
+          invLines = invLines.filter((l) => l.itemId);
+          pcRenderLineEditor('invLinesBody', invLines, items, opts, invOnChange);
+        },
+      });
+    };
     document.getElementById('invSaveBtn').onclick = async () => {
       const msg = document.getElementById('invFormMsg');
       const validLines = invLines.filter((l) => l.itemId && Number(l.qty) > 0).map((l) => ({

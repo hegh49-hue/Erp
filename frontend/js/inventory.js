@@ -87,7 +87,12 @@ async function renderItemCustomFields(values) {
     const req = d.is_required ? ' required' : '';
     let input;
     if (d.field_type === 'select') {
-      const options = d.select_options ? JSON.parse(d.select_options) : [];
+      // الخادم (SQLite) يُرجِع أعمدة نصية تشبه JSON مُحلَّلة بالفعل (db/pool.js's tryParseJson —
+      // نفس سلوك عميل pg لأعمدة jsonb)، فـ select_options يصل هنا مصفوفة جاهزة لا نصاً، إلا في
+      // حال لم يُحفَظ لهذا الحقل أي خيارات بعد (تصل عندها null). التعامل مع الحالتين معاً بدل
+      // افتراض نص JSON دائماً — أول استخدام فعلي لنوع الحقل "select" (طلب E) كشف هذا الافتراض
+      // الخاطئ القديم في هذه الدالة (لم يكن له أثر قبل اليوم لأن لا حقل "select" استُخدم فعلياً).
+      const options = Array.isArray(d.select_options) ? d.select_options : (d.select_options ? JSON.parse(d.select_options) : []);
       input = `<select class="it-cf-input" data-key="${d.field_key}"${req}><option value="">—</option>${options.map((o) => `<option value="${escapeHtml(o)}" ${o === val ? 'selected' : ''}>${escapeHtml(o)}</option>`).join('')}</select>`;
     } else {
       const type = d.field_type === 'number' ? 'number' : d.field_type === 'date' ? 'date' : 'text';
@@ -193,6 +198,8 @@ async function renderInventoryItems() {
         <button class="btn btn-sm item-edit-btn" data-id="${it.id}">تعديل</button>
         <button class="btn btn-sm item-archive-btn" data-id="${it.id}" data-active="${it.is_active ? 1 : 0}">${it.is_active ? 'إيقاف' : 'إعادة تفعيل'}</button>
         ${typeof printProduceLabel === 'function' ? `<button class="btn btn-sm item-label-btn" data-id="${it.id}">طباعة ملصق</button>` : ''}
+        ${typeof openGenerateVariantsModal === 'function' && !it.parent_item_id ? `<button class="btn btn-sm item-gen-variants-btn" data-id="${it.id}">توليد متغيّرات</button>` : ''}
+        ${typeof showVariantMatrix === 'function' && !it.parent_item_id ? `<button class="btn btn-sm item-matrix-btn" data-id="${it.id}">مصفوفة لون×مقاس</button>` : ''}
         <button class="btn btn-sm item-delete-btn" data-id="${it.id}" data-name="${escapeHtml(it.name)}" style="color:#B3261E;">حذف</button>
       </td>`;
     body.appendChild(tr);
@@ -211,10 +218,22 @@ document.getElementById('itemsBody').addEventListener('click', async (e) => {
   const archiveBtn = e.target.closest('.item-archive-btn');
   const deleteBtn = e.target.closest('.item-delete-btn');
   const labelBtn = e.target.closest('.item-label-btn');
+  const genVariantsBtn = e.target.closest('.item-gen-variants-btn');
+  const matrixBtn = e.target.closest('.item-matrix-btn');
   const msg = document.getElementById('itemsListMsg');
   if (labelBtn) {
     const item = cachedItemsManagement.find((i) => i.id === labelBtn.dataset.id);
     if (item) printProduceLabel(item);
+    return;
+  }
+  if (genVariantsBtn) {
+    const item = cachedItemsManagement.find((i) => i.id === genVariantsBtn.dataset.id);
+    if (item) openGenerateVariantsModal(item);
+    return;
+  }
+  if (matrixBtn) {
+    const item = cachedItemsManagement.find((i) => i.id === matrixBtn.dataset.id);
+    if (item) showVariantMatrix(item);
     return;
   }
   if (editBtn) {
@@ -353,6 +372,33 @@ document.getElementById('rcvSubmitBtn').onclick = async () => {
     msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block';
   }
 };
+// استلام/تسوية بالجملة بمصفوفة لون×مقاس — يستدعي نفس المسارات الفردية /receive أو /adjust
+// مرة لكل خلية مُدخَلة (بنفس المستودع ونفس تكلفة الوحدة المُدخَلة مرة واحدة للاستلام، بلا
+// تكلفة للتسوية)، ويُعيد استخدام مكوّن apparel.js العام بدل بناء منطق مصفوفة جديد.
+document.getElementById('rcvMatrixBtn').onclick = async () => {
+  if (typeof openMatrixEntryModal !== 'function') return;
+  const warehouseId = document.getElementById('rcvWarehouse').value;
+  if (!warehouseId) { alert('يرجى اختيار المستودع أولاً'); return; }
+  const mode = document.getElementById('rcvMode').value;
+  await openMatrixEntryModal({
+    title: mode === 'receive' ? 'استلام بمصفوفة لون×مقاس' : 'تسوية بمصفوفة لون×مقاس',
+    warehouseId,
+    onApply: async (lines) => {
+      let unitCost = 0;
+      if (mode === 'receive') {
+        const input = prompt('تكلفة الوحدة لكل الأصناف المُدخلة أعلاه (تُطبَّق على جميعها)', '0');
+        if (input === null) throw new Error('تم الإلغاء');
+        unitCost = parseFloat(input) || 0;
+      }
+      const note = document.getElementById('rcvNote').value.trim();
+      for (const l of lines) {
+        if (mode === 'receive') await Api.post(`/inventory/items/${l.itemId}/receive`, { warehouseId, qty: l.qty, unitCost, note });
+        else await Api.post(`/inventory/items/${l.itemId}/adjust`, { warehouseId, qty: l.qty, note });
+      }
+      renderInventoryItems();
+    },
+  });
+};
 
 // ---------- Transfers ----------
 let trLines = [];
@@ -383,14 +429,39 @@ document.getElementById('trSubmitBtn').onclick = async () => {
   const lines = trLines.filter((l) => l.itemId && parseFloat(l.qty) > 0).map((l) => ({ itemId: l.itemId, qty: parseFloat(l.qty) }));
   if (!fromWarehouseId || !toWarehouseId) { alert('يرجى اختيار المستودعين'); return; }
   if (lines.length === 0) { alert('أضف صنفاً واحداً على الأقل'); return; }
+  const requireConfirmation = document.getElementById('trRequireConfirmation').checked;
   try {
-    await Api.post('/inventory/transfers', { fromWarehouseId, toWarehouseId, date, note, lines });
-    msg.className = 'msg ok'; msg.textContent = '✓ تم تنفيذ التحويل'; msg.style.display = 'block';
+    await Api.post('/inventory/transfers', { fromWarehouseId, toWarehouseId, date, note, lines, requireConfirmation });
+    msg.className = 'msg ok'; msg.textContent = requireConfirmation ? '✓ تم شحن التحويل — بانتظار تأكيد الاستلام بالفرع الوجهة' : '✓ تم تنفيذ التحويل'; msg.style.display = 'block';
     trLines = [trNewLine()]; renderTrLines();
     document.getElementById('trNote').value = '';
+    document.getElementById('trRequireConfirmation').checked = false;
     renderTransfers();
   } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block'; }
 };
+// تأكيد استلام تحويل "بالطريق" — نافذة بسيطة تسأل عن الكمية المستلمة فعلياً لكل سطر (تُعرَض
+// مسبقة التعبئة بالكمية المشحونة، يمكن تنقيصها فقط). انظر routes/inventory.js's /transfers/
+// :id/confirm لشرح معالجة الفارق (يُحمَّل على حساب الهالك 5950) وحساب "بضاعة بالطريق" (1205).
+async function confirmTransferReceipt(transfer) {
+  const receivedLines = [];
+  for (const l of transfer.lines) {
+    const input = prompt(`الكمية المستلمة فعلياً لصنف "${l.item_name}" (المشحون: ${Number(l.qty)})`, String(Number(l.qty)));
+    if (input === null) return; // المستخدم ألغى العملية بالكامل
+    const receivedQty = parseFloat(input);
+    if (!(receivedQty >= 0) || receivedQty > Number(l.qty) + 0.0001) { alert('كمية غير صحيحة'); return; }
+    receivedLines.push({ itemId: l.item_id, receivedQty });
+  }
+  try {
+    const res = await Api.post(`/inventory/transfers/${transfer.id}/confirm`, { receivedLines });
+    alert(res.shortageValue > 0 ? `تم تأكيد الاستلام — فارق نقص بقيمة ${res.shortageValue.toFixed(2)} حُمِّل على حساب الهالك` : 'تم تأكيد الاستلام بالكامل دون أي فارق');
+    renderTransfers();
+  } catch (err) { alert(err.message); }
+}
+async function cancelInTransitTransfer(transferId) {
+  if (!confirm('إلغاء هذا التحويل قبل استلامه؟ سيعود المخزون كاملاً لمستودع المصدر.')) return;
+  try { await Api.post(`/inventory/transfers/${transferId}/cancel-in-transit`); renderTransfers(); }
+  catch (err) { alert(err.message); }
+}
 async function renderTransfers() {
   await Promise.all([loadWarehouses(), loadItems()]);
   document.getElementById('trFrom').innerHTML = warehouseOptionsHtml(document.getElementById('trFrom').value);
@@ -404,15 +475,28 @@ async function renderTransfers() {
   const transfers = await Api.get('/inventory/transfers');
   if (transfers.length === 0) { list.innerHTML = '<div class="empty-note">لا توجد تحويلات مسجّلة بعد</div>'; return; }
   list.innerHTML = '';
+  const statusLabel = { completed: 'مكتمل', in_transit: 'بالطريق', cancelled: 'ملغى' };
+  const statusClass = { completed: 'ok', in_transit: 'warn', cancelled: 'err' };
   transfers.forEach((t) => {
-    const linesHtml = t.lines.map((l) => `${escapeHtml(l.item_name)} × ${Number(l.qty)}`).join('، ');
+    const linesHtml = t.lines.map((l) => `${escapeHtml(l.item_name)} × ${Number(l.qty)}${l.received_qty != null && Number(l.received_qty) !== Number(l.qty) ? ` (استُلم ${Number(l.received_qty)})` : ''}`).join('، ');
     const card = document.createElement('div');
     card.className = 'entry-card';
     card.innerHTML = `<div class="entry-head" style="cursor:default;">
       <div class="eh-left"><span class="eh-date">${t.transfer_date.slice(0, 10)}</span>
-        <span class="eh-desc">${escapeHtml(t.from_warehouse_name)} ← ${escapeHtml(t.to_warehouse_name)}</span></div>
-      <span class="mono" style="color:var(--muted); font-size:12px;">${escapeHtml(linesHtml)}</span></div>`;
+        <span class="eh-desc">${escapeHtml(t.from_warehouse_name)} ← ${escapeHtml(t.to_warehouse_name)}</span>
+        <span class="badge ${statusClass[t.status] || ''}">${statusLabel[t.status] || t.status}</span></div>
+      <span class="mono" style="color:var(--muted); font-size:12px;">${escapeHtml(linesHtml)}</span></div>
+      ${t.status === 'in_transit' ? `<div style="display:flex; gap:8px; padding:6px 0;">
+        <button class="btn btn-sm btn-blue" data-confirm-transfer="${t.id}">تأكيد الاستلام</button>
+        <button class="btn btn-sm btn-outline" data-cancel-transfer="${t.id}" style="color:#B3261E;">إلغاء</button>
+      </div>` : ''}`;
     list.appendChild(card);
+  });
+  list.querySelectorAll('[data-confirm-transfer]').forEach((btn) => {
+    btn.onclick = () => confirmTransferReceipt(transfers.find((t) => t.id === btn.dataset.confirmTransfer));
+  });
+  list.querySelectorAll('[data-cancel-transfer]').forEach((btn) => {
+    btn.onclick = () => cancelInTransitTransfer(btn.dataset.cancelTransfer);
   });
 }
 
@@ -464,11 +548,43 @@ async function openCountModal(countId) {
     <div class="panel-header"><h2>جرد — ${escapeHtml(count.warehouse_name)} (${count.count_date.slice(0, 10)})</h2></div>
     <table><thead><tr><th>الصنف</th><th>الرصيد الدفتري</th><th>الكمية الفعلية</th></tr></thead><tbody>${rows || '<tr><td colspan="3" class="empty-note">لا توجد أصناف برصيد في هذا المستودع</td></tr>'}</tbody></table>
     ${draft ? `<div style="display:flex; gap:10px; margin-top:14px;">
+      <button class="btn btn-outline" id="cntMatrixBtn" style="flex:1;">إدخال بمصفوفة لون×مقاس</button>
       <button class="btn btn-outline" id="cntSaveLinesBtn" style="flex:1;">حفظ الكميات</button>
       <button class="btn btn-primary" id="cntPostBtn" style="flex:1;">ترحيل الجرد</button>
     </div>
     <div id="cntModalMsg" class="msg" style="display:none;"></div>` : ''}`;
   if (draft) {
+    // مصفوفة لون×مقاس للجرد — تكتب القيم في حقول .counted-input الموجودة أصلاً لأي متغيّر
+    // لديه سطر جرد مسبق (رصيد غير صفري)، وتضيف سطراً جديداً (برصيد دفتري صفري) لأي متغيّر لم
+    // يكن له سطر بعد — لا نداء API جديد، فقط تهيئة الواجهة؛ الحفظ الفعلي عبر الزرّين الموجودين.
+    document.getElementById('cntMatrixBtn').onclick = async () => {
+      if (typeof openMatrixEntryModal !== 'function') return;
+      await openMatrixEntryModal({
+        title: 'إدخال جرد بمصفوفة لون×مقاس',
+        warehouseId: count.warehouse_id,
+        prefillFn: (itemId) => {
+          const input = content.querySelector(`tr[data-item="${itemId}"] .counted-input`);
+          return input ? input.value : '';
+        },
+        onApply: async (lines) => {
+          const tbody = content.querySelector('table tbody');
+          const emptyRow = tbody.querySelector('.empty-note');
+          if (emptyRow) emptyRow.closest('tr').remove();
+          lines.forEach(({ itemId, qty }) => {
+            const existingInput = content.querySelector(`tr[data-item="${itemId}"] .counted-input`);
+            if (existingInput) { existingInput.value = qty; return; }
+            const itemObj = cachedItems.find((i) => i.id === itemId);
+            const row = document.createElement('tr');
+            row.dataset.item = itemId;
+            row.innerHTML = `<td>${escapeHtml(itemObj ? `${itemObj.name} (${itemObj.unit})` : itemId)}</td>
+              <td class="mono">0</td>
+              <td><input type="number" step="0.0001" class="counted-input" value="${qty}" style="width:110px;"></td>`;
+            tbody.appendChild(row);
+          });
+          showCntMsg('تم تعبئة الكميات من المصفوفة — لا تنسَ الضغط على "حفظ الكميات"', 'ok');
+        },
+      });
+    };
     document.getElementById('cntSaveLinesBtn').onclick = async () => {
       const lines = [...content.querySelectorAll('tr[data-item]')].map((tr) => ({
         itemId: tr.dataset.item, countedQty: tr.querySelector('.counted-input').value === '' ? null : parseFloat(tr.querySelector('.counted-input').value),
