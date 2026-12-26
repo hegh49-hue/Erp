@@ -255,7 +255,12 @@ async function performCheckout(client, user, body) {
   // every sale, redeem as a discount) already existed and ran unconditionally; this is the
   // first time it can be switched off. DEFAULT true preserves every existing company's exact
   // behavior until an admin explicitly disables it from settings.
-  if (customerEntity && company.loyalty_enabled !== false) {
+  // SQLite boolean columns come back as raw 0/1 integers (db/pool.js only coerces JS
+  // booleans -> 0/1 on WRITE, never the reverse on read) — !! normalizes either shape, same
+  // convention already used elsewhere for a company boolean column (see services/scheduler.js
+  // / routes/setup.js). A strict !== false/=== false check here would never match 0, so
+  // disabling loyalty from settings would have silently done nothing.
+  if (customerEntity && !!company.loyalty_enabled) {
     pointsRedeemed = Math.max(0, parseInt(loyaltyPointsToRedeem, 10) || 0);
     const availablePoints = Number(customerEntity.extra?.loyaltyPoints) || 0;
     if (pointsRedeemed > availablePoints) throw new ApiError(400, `رصيد النقاط غير كافٍ (المتاح: ${availablePoints})`);
@@ -281,7 +286,7 @@ async function performCheckout(client, user, body) {
     finalVat = vat * ratio;
   }
   const total = finalSubtotal + finalVat;
-  const pointsEarned = company.loyalty_enabled === false ? 0 : Math.floor(total / Number(company.loyalty_riyal_per_point || 10));
+  const pointsEarned = !company.loyalty_enabled ? 0 : Math.floor(total / Number(company.loyalty_riyal_per_point || 10));
 
   let payAccount, payEntity = payEntityId || null;
   if (payMethod === 'channel' && payEntityId) {

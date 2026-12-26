@@ -81,7 +81,12 @@ async function setValues(client, entityType, entityId, values) {
     }
     if (def.field_type === 'number' && Number.isNaN(Number(raw))) throw new ApiError(400, `قيمة غير رقمية للحقل "${def.label}"`);
     if (def.field_type === 'select') {
-      const options = def.select_options ? JSON.parse(def.select_options) : [];
+      // db/pool.js's tryParseJson already auto-parses select_options into a real array (same
+      // shape the pg driver gives a jsonb column) — this is the write-side twin of the
+      // double-JSON-parse bug fixed in inventory.js/unitsPricing.js during apparel Phase 1;
+      // found here by this phase's own test (saving an item with a 'select' custom field
+      // value, e.g. department, always 500'd before this fix).
+      const options = Array.isArray(def.select_options) ? def.select_options : (def.select_options ? JSON.parse(def.select_options) : []);
       if (!options.includes(raw)) throw new ApiError(400, `قيمة غير ضمن خيارات الحقل "${def.label}"`);
     }
     const valueText = ['text', 'select', 'attachment'].includes(def.field_type) ? String(raw) : null;
