@@ -193,6 +193,8 @@ async function renderInventoryItems() {
         <button class="btn btn-sm item-edit-btn" data-id="${it.id}">تعديل</button>
         <button class="btn btn-sm item-archive-btn" data-id="${it.id}" data-active="${it.is_active ? 1 : 0}">${it.is_active ? 'إيقاف' : 'إعادة تفعيل'}</button>
         ${typeof printProduceLabel === 'function' ? `<button class="btn btn-sm item-label-btn" data-id="${it.id}">طباعة ملصق</button>` : ''}
+        ${typeof openGenerateVariantsModal === 'function' && !it.parent_item_id ? `<button class="btn btn-sm item-gen-variants-btn" data-id="${it.id}">توليد متغيّرات</button>` : ''}
+        ${typeof showVariantMatrix === 'function' && !it.parent_item_id ? `<button class="btn btn-sm item-matrix-btn" data-id="${it.id}">مصفوفة لون×مقاس</button>` : ''}
         <button class="btn btn-sm item-delete-btn" data-id="${it.id}" data-name="${escapeHtml(it.name)}" style="color:#B3261E;">حذف</button>
       </td>`;
     body.appendChild(tr);
@@ -211,10 +213,22 @@ document.getElementById('itemsBody').addEventListener('click', async (e) => {
   const archiveBtn = e.target.closest('.item-archive-btn');
   const deleteBtn = e.target.closest('.item-delete-btn');
   const labelBtn = e.target.closest('.item-label-btn');
+  const genVariantsBtn = e.target.closest('.item-gen-variants-btn');
+  const matrixBtn = e.target.closest('.item-matrix-btn');
   const msg = document.getElementById('itemsListMsg');
   if (labelBtn) {
     const item = cachedItemsManagement.find((i) => i.id === labelBtn.dataset.id);
     if (item) printProduceLabel(item);
+    return;
+  }
+  if (genVariantsBtn) {
+    const item = cachedItemsManagement.find((i) => i.id === genVariantsBtn.dataset.id);
+    if (item) openGenerateVariantsModal(item);
+    return;
+  }
+  if (matrixBtn) {
+    const item = cachedItemsManagement.find((i) => i.id === matrixBtn.dataset.id);
+    if (item) showVariantMatrix(item);
     return;
   }
   if (editBtn) {
@@ -383,14 +397,39 @@ document.getElementById('trSubmitBtn').onclick = async () => {
   const lines = trLines.filter((l) => l.itemId && parseFloat(l.qty) > 0).map((l) => ({ itemId: l.itemId, qty: parseFloat(l.qty) }));
   if (!fromWarehouseId || !toWarehouseId) { alert('يرجى اختيار المستودعين'); return; }
   if (lines.length === 0) { alert('أضف صنفاً واحداً على الأقل'); return; }
+  const requireConfirmation = document.getElementById('trRequireConfirmation').checked;
   try {
-    await Api.post('/inventory/transfers', { fromWarehouseId, toWarehouseId, date, note, lines });
-    msg.className = 'msg ok'; msg.textContent = '✓ تم تنفيذ التحويل'; msg.style.display = 'block';
+    await Api.post('/inventory/transfers', { fromWarehouseId, toWarehouseId, date, note, lines, requireConfirmation });
+    msg.className = 'msg ok'; msg.textContent = requireConfirmation ? '✓ تم شحن التحويل — بانتظار تأكيد الاستلام بالفرع الوجهة' : '✓ تم تنفيذ التحويل'; msg.style.display = 'block';
     trLines = [trNewLine()]; renderTrLines();
     document.getElementById('trNote').value = '';
+    document.getElementById('trRequireConfirmation').checked = false;
     renderTransfers();
   } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block'; }
 };
+// تأكيد استلام تحويل "بالطريق" — نافذة بسيطة تسأل عن الكمية المستلمة فعلياً لكل سطر (تُعرَض
+// مسبقة التعبئة بالكمية المشحونة، يمكن تنقيصها فقط). انظر routes/inventory.js's /transfers/
+// :id/confirm لشرح معالجة الفارق (يُحمَّل على حساب الهالك 5950) وحساب "بضاعة بالطريق" (1205).
+async function confirmTransferReceipt(transfer) {
+  const receivedLines = [];
+  for (const l of transfer.lines) {
+    const input = prompt(`الكمية المستلمة فعلياً لصنف "${l.item_name}" (المشحون: ${Number(l.qty)})`, String(Number(l.qty)));
+    if (input === null) return; // المستخدم ألغى العملية بالكامل
+    const receivedQty = parseFloat(input);
+    if (!(receivedQty >= 0) || receivedQty > Number(l.qty) + 0.0001) { alert('كمية غير صحيحة'); return; }
+    receivedLines.push({ itemId: l.item_id, receivedQty });
+  }
+  try {
+    const res = await Api.post(`/inventory/transfers/${transfer.id}/confirm`, { receivedLines });
+    alert(res.shortageValue > 0 ? `تم تأكيد الاستلام — فارق نقص بقيمة ${res.shortageValue.toFixed(2)} حُمِّل على حساب الهالك` : 'تم تأكيد الاستلام بالكامل دون أي فارق');
+    renderTransfers();
+  } catch (err) { alert(err.message); }
+}
+async function cancelInTransitTransfer(transferId) {
+  if (!confirm('إلغاء هذا التحويل قبل استلامه؟ سيعود المخزون كاملاً لمستودع المصدر.')) return;
+  try { await Api.post(`/inventory/transfers/${transferId}/cancel-in-transit`); renderTransfers(); }
+  catch (err) { alert(err.message); }
+}
 async function renderTransfers() {
   await Promise.all([loadWarehouses(), loadItems()]);
   document.getElementById('trFrom').innerHTML = warehouseOptionsHtml(document.getElementById('trFrom').value);
@@ -404,15 +443,28 @@ async function renderTransfers() {
   const transfers = await Api.get('/inventory/transfers');
   if (transfers.length === 0) { list.innerHTML = '<div class="empty-note">لا توجد تحويلات مسجّلة بعد</div>'; return; }
   list.innerHTML = '';
+  const statusLabel = { completed: 'مكتمل', in_transit: 'بالطريق', cancelled: 'ملغى' };
+  const statusClass = { completed: 'ok', in_transit: 'warn', cancelled: 'err' };
   transfers.forEach((t) => {
-    const linesHtml = t.lines.map((l) => `${escapeHtml(l.item_name)} × ${Number(l.qty)}`).join('، ');
+    const linesHtml = t.lines.map((l) => `${escapeHtml(l.item_name)} × ${Number(l.qty)}${l.received_qty != null && Number(l.received_qty) !== Number(l.qty) ? ` (استُلم ${Number(l.received_qty)})` : ''}`).join('، ');
     const card = document.createElement('div');
     card.className = 'entry-card';
     card.innerHTML = `<div class="entry-head" style="cursor:default;">
       <div class="eh-left"><span class="eh-date">${t.transfer_date.slice(0, 10)}</span>
-        <span class="eh-desc">${escapeHtml(t.from_warehouse_name)} ← ${escapeHtml(t.to_warehouse_name)}</span></div>
-      <span class="mono" style="color:var(--muted); font-size:12px;">${escapeHtml(linesHtml)}</span></div>`;
+        <span class="eh-desc">${escapeHtml(t.from_warehouse_name)} ← ${escapeHtml(t.to_warehouse_name)}</span>
+        <span class="badge ${statusClass[t.status] || ''}">${statusLabel[t.status] || t.status}</span></div>
+      <span class="mono" style="color:var(--muted); font-size:12px;">${escapeHtml(linesHtml)}</span></div>
+      ${t.status === 'in_transit' ? `<div style="display:flex; gap:8px; padding:6px 0;">
+        <button class="btn btn-sm btn-blue" data-confirm-transfer="${t.id}">تأكيد الاستلام</button>
+        <button class="btn btn-sm btn-outline" data-cancel-transfer="${t.id}" style="color:#B3261E;">إلغاء</button>
+      </div>` : ''}`;
     list.appendChild(card);
+  });
+  list.querySelectorAll('[data-confirm-transfer]').forEach((btn) => {
+    btn.onclick = () => confirmTransferReceipt(transfers.find((t) => t.id === btn.dataset.confirmTransfer));
+  });
+  list.querySelectorAll('[data-cancel-transfer]').forEach((btn) => {
+    btn.onclick = () => cancelInTransitTransfer(btn.dataset.cancelTransfer);
   });
 }
 
