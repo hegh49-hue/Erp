@@ -372,6 +372,33 @@ document.getElementById('rcvSubmitBtn').onclick = async () => {
     msg.className = 'msg err'; msg.textContent = err.message; msg.style.display = 'block';
   }
 };
+// استلام/تسوية بالجملة بمصفوفة لون×مقاس — يستدعي نفس المسارات الفردية /receive أو /adjust
+// مرة لكل خلية مُدخَلة (بنفس المستودع ونفس تكلفة الوحدة المُدخَلة مرة واحدة للاستلام، بلا
+// تكلفة للتسوية)، ويُعيد استخدام مكوّن apparel.js العام بدل بناء منطق مصفوفة جديد.
+document.getElementById('rcvMatrixBtn').onclick = async () => {
+  if (typeof openMatrixEntryModal !== 'function') return;
+  const warehouseId = document.getElementById('rcvWarehouse').value;
+  if (!warehouseId) { alert('يرجى اختيار المستودع أولاً'); return; }
+  const mode = document.getElementById('rcvMode').value;
+  await openMatrixEntryModal({
+    title: mode === 'receive' ? 'استلام بمصفوفة لون×مقاس' : 'تسوية بمصفوفة لون×مقاس',
+    warehouseId,
+    onApply: async (lines) => {
+      let unitCost = 0;
+      if (mode === 'receive') {
+        const input = prompt('تكلفة الوحدة لكل الأصناف المُدخلة أعلاه (تُطبَّق على جميعها)', '0');
+        if (input === null) throw new Error('تم الإلغاء');
+        unitCost = parseFloat(input) || 0;
+      }
+      const note = document.getElementById('rcvNote').value.trim();
+      for (const l of lines) {
+        if (mode === 'receive') await Api.post(`/inventory/items/${l.itemId}/receive`, { warehouseId, qty: l.qty, unitCost, note });
+        else await Api.post(`/inventory/items/${l.itemId}/adjust`, { warehouseId, qty: l.qty, note });
+      }
+      renderInventoryItems();
+    },
+  });
+};
 
 // ---------- Transfers ----------
 let trLines = [];
@@ -521,11 +548,43 @@ async function openCountModal(countId) {
     <div class="panel-header"><h2>جرد — ${escapeHtml(count.warehouse_name)} (${count.count_date.slice(0, 10)})</h2></div>
     <table><thead><tr><th>الصنف</th><th>الرصيد الدفتري</th><th>الكمية الفعلية</th></tr></thead><tbody>${rows || '<tr><td colspan="3" class="empty-note">لا توجد أصناف برصيد في هذا المستودع</td></tr>'}</tbody></table>
     ${draft ? `<div style="display:flex; gap:10px; margin-top:14px;">
+      <button class="btn btn-outline" id="cntMatrixBtn" style="flex:1;">إدخال بمصفوفة لون×مقاس</button>
       <button class="btn btn-outline" id="cntSaveLinesBtn" style="flex:1;">حفظ الكميات</button>
       <button class="btn btn-primary" id="cntPostBtn" style="flex:1;">ترحيل الجرد</button>
     </div>
     <div id="cntModalMsg" class="msg" style="display:none;"></div>` : ''}`;
   if (draft) {
+    // مصفوفة لون×مقاس للجرد — تكتب القيم في حقول .counted-input الموجودة أصلاً لأي متغيّر
+    // لديه سطر جرد مسبق (رصيد غير صفري)، وتضيف سطراً جديداً (برصيد دفتري صفري) لأي متغيّر لم
+    // يكن له سطر بعد — لا نداء API جديد، فقط تهيئة الواجهة؛ الحفظ الفعلي عبر الزرّين الموجودين.
+    document.getElementById('cntMatrixBtn').onclick = async () => {
+      if (typeof openMatrixEntryModal !== 'function') return;
+      await openMatrixEntryModal({
+        title: 'إدخال جرد بمصفوفة لون×مقاس',
+        warehouseId: count.warehouse_id,
+        prefillFn: (itemId) => {
+          const input = content.querySelector(`tr[data-item="${itemId}"] .counted-input`);
+          return input ? input.value : '';
+        },
+        onApply: async (lines) => {
+          const tbody = content.querySelector('table tbody');
+          const emptyRow = tbody.querySelector('.empty-note');
+          if (emptyRow) emptyRow.closest('tr').remove();
+          lines.forEach(({ itemId, qty }) => {
+            const existingInput = content.querySelector(`tr[data-item="${itemId}"] .counted-input`);
+            if (existingInput) { existingInput.value = qty; return; }
+            const itemObj = cachedItems.find((i) => i.id === itemId);
+            const row = document.createElement('tr');
+            row.dataset.item = itemId;
+            row.innerHTML = `<td>${escapeHtml(itemObj ? `${itemObj.name} (${itemObj.unit})` : itemId)}</td>
+              <td class="mono">0</td>
+              <td><input type="number" step="0.0001" class="counted-input" value="${qty}" style="width:110px;"></td>`;
+            tbody.appendChild(row);
+          });
+          showCntMsg('تم تعبئة الكميات من المصفوفة — لا تنسَ الضغط على "حفظ الكميات"', 'ok');
+        },
+      });
+    };
     document.getElementById('cntSaveLinesBtn').onclick = async () => {
       const lines = [...content.querySelectorAll('tr[data-item]')].map((tr) => ({
         itemId: tr.dataset.item, countedQty: tr.querySelector('.counted-input').value === '' ? null : parseFloat(tr.querySelector('.counted-input').value),

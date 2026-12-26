@@ -169,7 +169,32 @@ async function run() {
     const aWhAfterCancel = branchBalAAfterCancel.data.find((r) => r.warehouse_id === warehouseAId);
     assert.ok(Math.abs(Number(aWhAfterCancel.qty) - Number(aWhBeforeCancel.qty) - 1) < 0.01, 'الإلغاء يجب أن يعيد الكمية كاملة لمستودع المصدر');
 
-    // -------- PART F: تساوي المخزون مع ميزان المراجعة (1200) --------
+    // -------- PART F: إدخال بالجملة بمصفوفة لون×مقاس — نفس ما تفعله الواجهة الجديدة تماماً
+    // (استلام/تسوية "مصفوفة لون×مقاس" في inventory.js، أو زرّ "إدخال بمصفوفة لون×مقاس" في
+    // فاتورة المشتريات): جلب المصفوفة، ثم نداء /receive مرة واحدة لكل خلية بنفس تكلفة الوحدة
+    // المُدخلة مرة واحدة لكل العملية، والتأكد من أن كل متغيّر يستلم كميته الصحيحة بلا خلط. --------
+    const whC = await json('POST', '/inventory/warehouses', { name: 'فرع ج (اختبار مصفوفة)' }, token);
+    const warehouseCId = whC.data.id;
+    const matrixForEntry = await json('GET', `/inventory/items/${parentId}/variant-matrix?warehouseId=${warehouseCId}`, undefined, token);
+    assert.strictEqual(matrixForEntry.status, 200, JSON.stringify(matrixForEntry.data));
+    assert.strictEqual(matrixForEntry.data.cells.length, 9, 'يُتوقَّع 3 ألوان × 3 مقاسات = 9 خلايا');
+    for (const c of matrixForEntry.data.cells) assert.strictEqual(Number(c.qty || 0), 0, 'فرع جديد يجب أن يبدأ برصيد صفري لكل خلية');
+    // كميات مختلفة لكل خلية (1، 2، 3، ...) للتأكد من عدم اختلاط كمية خلية بأخرى
+    const matrixLines = matrixForEntry.data.cells.map((c, idx) => ({ itemId: c.itemId, qty: idx + 1 }));
+    const matrixUnitCost = 40;
+    for (const line of matrixLines) {
+      const r = await json('POST', `/inventory/items/${line.itemId}/receive`, { warehouseId: warehouseCId, qty: line.qty, unitCost: matrixUnitCost, note: 'إدخال بمصفوفة لون×مقاس (اختبار)' }, token);
+      assert.strictEqual(r.status, 201, JSON.stringify(r.data));
+    }
+    const matrixAfterEntry = await json('GET', `/inventory/items/${parentId}/variant-matrix?warehouseId=${warehouseCId}`, undefined, token);
+    assert.strictEqual(matrixAfterEntry.status, 200);
+    for (const line of matrixLines) {
+      const cell = matrixAfterEntry.data.cells.find((c) => c.itemId === line.itemId);
+      assert.ok(cell, `خلية مفقودة بعد إدخال المصفوفة: ${line.itemId}`);
+      assert.strictEqual(Number(cell.qty), line.qty, `خلية ${line.itemId}: الكمية المتوقعة ${line.qty}، والفعلية ${cell.qty}`);
+    }
+
+    // -------- PART G: تساوي المخزون مع ميزان المراجعة (1200) --------
     const items = await json('GET', '/inventory/items', undefined, token);
     let totalStockValue = 0;
     for (const it of items.data) {
