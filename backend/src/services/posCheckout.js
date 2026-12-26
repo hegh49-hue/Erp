@@ -585,6 +585,7 @@ async function performExchange(client, user, body) {
       payMethod: payMethod || original.pay_method_label, payEntityId, payMethodLabel,
       customerId: original.customer_id, isFullTaxInvoice, loyaltyPointsToRedeem, items: newLines,
     });
+    await client.query('UPDATE pos_invoices SET exchange_new_invoice_id = $1 WHERE id = $2', [newInvoice.id, creditNote.id]);
   }
   const priceDifference = (newInvoice?.total || 0) - creditNote.total;
   return { creditNote, newInvoice, priceDifference };

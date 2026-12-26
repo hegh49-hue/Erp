@@ -1197,6 +1197,100 @@ const REPORTS_TREE = [
     ],
   },
   {
+    id: 'apparel', label: 'تقارير الملابس والأحذية والشماغات', bizTypes: ['retail'], children: [
+      {
+        id: 'app-sales-by', label: 'المبيعات بحسب المقاس/اللون/الماركة/الموسم/القسم/البائع/الفرع', render: () => renderGenericReport('rp-generic', {
+          title: 'المبيعات بحسب...', description: 'إجمالي الكمية والإيراد مجمّعاً بحسب البُعد المختار خلال الفترة.',
+          filters: [
+            { type: 'select', key: 'groupBy', label: 'التجميع بحسب', options: [
+              { value: 'size', label: 'المقاس' }, { value: 'color', label: 'اللون' }, { value: 'brand', label: 'الماركة' },
+              { value: 'season', label: 'الموسم' }, { value: 'department', label: 'القسم' }, { value: 'salesperson', label: 'البائع' }, { value: 'branch', label: 'الفرع' },
+            ] },
+            { type: 'period' },
+          ],
+          load: async (v) => {
+            const params = new URLSearchParams({ groupBy: v.groupBy || 'size' });
+            if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
+            const rows = await Api.get(`/reports/apparel/sales-by?${params}`);
+            return {
+              columns: [{ key: 'group_value', label: 'البُعد' }, { key: 'qty', label: 'الكمية' }, { key: 'invoice_count', label: 'عدد الفواتير' }, { key: 'revenue', label: 'الإيراد', type: 'money' }],
+              rows, totals: { label: 'الإجمالي', values: { revenue: rows.reduce((s, r) => s + r.revenue, 0) } },
+            };
+          },
+        }),
+      },
+      {
+        id: 'app-best-worst-sizes', label: 'أفضل وأسوأ المقاسات مبيعاً', render: () => renderGenericReport('rp-generic', {
+          title: 'أفضل وأسوأ المقاسات مبيعاً', description: 'نفس بيانات "المبيعات بحسب المقاس" مرتّبة من الأعلى كمية للأدنى — لا استعلام منفصل.',
+          filters: [{ type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
+            const rows = (await Api.get(`/reports/apparel/sales-by?groupBy=size&${params}`)).sort((a, b) => b.qty - a.qty);
+            return { columns: [{ key: 'group_value', label: 'المقاس' }, { key: 'qty', label: 'الكمية المباعة' }, { key: 'revenue', label: 'الإيراد', type: 'money' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'app-exchanges-returns', label: 'تقرير الإرجاع والتبادل', render: () => renderGenericReport('rp-generic', {
+          title: 'تقرير الإرجاع والتبادل', description: 'كل إشعارات الدائن (المردودات) خلال الفترة — مع فارق السعر وبيانات الصنف الجديد عندما تكون جزءاً من تبادل سريع فقط.',
+          filters: [{ type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
+            const rows = await Api.get(`/reports/apparel/exchanges-returns?${params}`);
+            return {
+              columns: [
+                { key: 'number', label: 'رقم إشعار الدائن' }, { key: 'business_date', label: 'التاريخ' }, { key: 'kind', label: 'النوع' },
+                { key: 'original_invoice_number', label: 'الفاتورة الأصلية' }, { key: 'return_total', label: 'قيمة المردود', type: 'money' },
+                { key: 'new_invoice_number', label: 'الفاتورة الجديدة (تبادل)' }, { key: 'price_difference', label: 'فارق السعر', type: 'money' },
+                { key: 'refund_mode', label: 'طريقة الاسترداد' }, { key: 'return_reason', label: 'السبب' },
+              ],
+              rows,
+            };
+          },
+        }),
+      },
+      {
+        id: 'app-discount-impact', label: 'أثر الخصم على الهامش', render: () => renderGenericReport('rp-generic', {
+          title: 'أثر الخصم (عروض/يدوي) على الهامش', description: 'الهامش = الإيراد الصافي بعد الضريبة ناقص تكلفة البضاعة المباعة؛ "قبل الخصم" = الهامش لو بيعت الأصناف بسعر الكتالوج دون أي خصم.',
+          filters: [{ type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
+            const rows = await Api.get(`/reports/apparel/discount-impact?${params}`);
+            return {
+              columns: [
+                { key: 'label', label: 'العرض/نوع الخصم' }, { key: 'qty', label: 'الكمية' },
+                { key: 'discount_gross', label: 'إجمالي الخصم (شامل الضريبة)', type: 'money' }, { key: 'discount_net', label: 'الخصم الصافي', type: 'money' },
+                { key: 'margin_before', label: 'الهامش قبل الخصم', type: 'money' }, { key: 'margin_after', label: 'الهامش بعد الخصم', type: 'money' },
+              ],
+              rows,
+              totals: { label: 'الإجمالي', values: {
+                discount_gross: rows.reduce((s, r) => s + r.discount_gross, 0), discount_net: rows.reduce((s, r) => s + r.discount_net, 0),
+                margin_before: rows.reduce((s, r) => s + r.margin_before, 0), margin_after: rows.reduce((s, r) => s + r.margin_after, 0),
+              } },
+            };
+          },
+        }),
+      },
+      {
+        id: 'app-vouchers-outstanding', label: 'أرصدة القسائم القائمة', render: () => renderGenericReport('rp-generic', {
+          title: 'أرصدة القسائم (رصيد العميل) القائمة', description: 'كل قسيمة صادرة من مردود ولم تُستخدَم بالكامل أو تنتهِ صلاحيتها بعد.',
+          filters: [],
+          load: async () => {
+            const rows = await Api.get('/reports/deposits/vouchers-outstanding');
+            return {
+              columns: [
+                { key: 'voucher_code', label: 'كود القسيمة' }, { key: 'customer_name', label: 'العميل' }, { key: 'created_at', label: 'تاريخ الإصدار' },
+                { key: 'expires_at', label: 'تاريخ الانتهاء' }, { key: 'expired', label: 'منتهية؟' }, { key: 'remaining', label: 'الرصيد المتبقي', type: 'money' },
+              ],
+              rows: rows.map((r) => ({ ...r, expired: r.expired ? 'نعم' : 'لا' })),
+              totals: { label: 'الإجمالي', values: { remaining: rows.reduce((s, r) => s + r.remaining, 0) } },
+            };
+          },
+        }),
+      },
+    ],
+  },
+  {
     id: 'management', label: 'تقارير الإدارة', children: [
       {
         id: 'mgmt-expenses', label: 'المصروفات', render: () => renderGenericReport('rp-generic', {

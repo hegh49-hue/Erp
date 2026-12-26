@@ -235,6 +235,54 @@ async function run() {
     const inv1200 = await accountBalanceByCode('1200', token);
     assert.ok(Math.abs(totalStockValue - inv1200) < 0.05, `قيمة المخزون الفعلية ${totalStockValue} يجب أن تساوي رصيد حساب 1200 (${inv1200})`);
 
+    // -------- PART I: التقارير الخمسة المطلوبة (نفس محرك renderGenericReport العام) --------
+    // فحص سريع لعدم انكسار بقية تقارير "المبيعات بحسب..." (بلا تأكيدات قيم مخصَّصة — نفس
+    // الاستعلام وراء "أفضل وأسوأ المقاسات" في الواجهة، فيكفي فحص groupBy واحد إضافي هنا).
+    const salesByDept = await json('GET', '/reports/apparel/sales-by?groupBy=department', undefined, token);
+    assert.strictEqual(salesByDept.status, 200);
+    assert.ok(salesByDept.data.some((r) => r.group_value === 'رجالي'), 'يُتوقَّع ظهور القسم "رجالي" ضمن المبيعات بحسب القسم');
+    const salesBySalesperson = await json('GET', '/reports/apparel/sales-by?groupBy=salesperson', undefined, token);
+    assert.strictEqual(salesBySalesperson.status, 200);
+    assert.ok(salesBySalesperson.data.some((r) => r.group_value === 'بائع الاختبار'), 'يُتوقَّع ظهور بائع الاختبار ضمن المبيعات بحسب البائع');
+    const sizesSmoke = await json('GET', '/reports/apparel/sales-by?groupBy=size', undefined, token);
+    assert.strictEqual(sizesSmoke.status, 200, 'يجب ألا ينكسر تقرير "أفضل وأسوأ المقاسات" حتى بلا أصناف مقاسة في هذا الاختبار');
+
+    // تقرير الإرجاع/التبادل — تمييز إرجاع عادي / إرجاع بقسيمة / تبادل، بدون أي ربط مُخمَّن.
+    const exchangesReport = await json('GET', '/reports/apparel/exchanges-returns', undefined, token);
+    assert.strictEqual(exchangesReport.status, 200);
+    const exchangeRow = exchangesReport.data.find((r) => r.original_invoice_number === saleOld.data.number);
+    assert.ok(exchangeRow, 'يُتوقَّع ظهور التبادل في التقرير');
+    assert.strictEqual(exchangeRow.kind, 'تبادل');
+    assert.ok(Math.abs(exchangeRow.price_difference - (138 - 92)) < 0.01, `فارق السعر في التقرير يجب أن يساوي ${138 - 92}، والفعلي ${exchangeRow.price_difference}`);
+    const voucherReturnRow = exchangesReport.data.find((r) => r.original_invoice_number === saleE.data.number);
+    assert.ok(voucherReturnRow, 'يُتوقَّع ظهور مردود القسيمة في التقرير');
+    assert.strictEqual(voucherReturnRow.kind, 'إرجاع');
+    assert.strictEqual(voucherReturnRow.refund_mode, 'قسيمة/رصيد عميل');
+    const plainReturnRow = exchangesReport.data.find((r) => r.original_invoice_number === saleG.data.number);
+    assert.ok(plainReturnRow, 'يُتوقَّع ظهور الإرجاع العادي (نافذة الإرجاع) في التقرير');
+    assert.strictEqual(plainReturnRow.refund_mode, 'نقدي/أصلي');
+
+    // أثر الخصم على الهامش — صف للعرض التلقائي الأكبر خصماً (جزء A) وصف للخصم اليدوي (جزء B).
+    const discountImpact = await json('GET', '/reports/apparel/discount-impact', undefined, token);
+    assert.strictEqual(discountImpact.status, 200);
+    const promoDiscountRow = discountImpact.data.find((r) => r.discount_source === 'promotion');
+    assert.ok(promoDiscountRow, 'يُتوقَّع صف لخصم العروض التلقائية');
+    assert.ok(Math.abs(promoDiscountRow.discount_gross - 20) < 0.01, `خصم العرض الإجمالي المتوقع 20، والفعلي ${promoDiscountRow.discount_gross}`);
+    assert.ok(Math.abs(promoDiscountRow.discount_net - (20 / 1.15)) < 0.01, `خصم العرض الصافي المتوقع ${(20 / 1.15).toFixed(2)}، والفعلي ${promoDiscountRow.discount_net}`);
+    const manualDiscountRow = discountImpact.data.find((r) => r.discount_source === 'manual');
+    assert.ok(manualDiscountRow, 'يُتوقَّع صف للخصم اليدوي (10% + 50% من الجزء B)');
+    assert.ok(Math.abs(manualDiscountRow.discount_gross - 120) < 0.01, `خصم يدوي إجمالي متوقع 120 (20+100)، والفعلي ${manualDiscountRow.discount_gross}`);
+    assert.ok(Math.abs(manualDiscountRow.discount_net - (120 / 1.15)) < 0.01, `خصم يدوي صافي متوقع ${(120 / 1.15).toFixed(2)}، والفعلي ${manualDiscountRow.discount_net}`);
+
+    // أرصدة القسائم القائمة — القسيمة (115) بعد استخدام جزئي (expectedSettled) يجب أن تظهر
+    // بالرصيد المتبقي الصحيح، لا بصفر ولا بالقيمة الكاملة.
+    const vouchersOutstanding = await json('GET', '/reports/deposits/vouchers-outstanding', undefined, token);
+    assert.strictEqual(vouchersOutstanding.status, 200);
+    const voucherOutstandingRow = vouchersOutstanding.data.find((r) => r.voucher_code === voucherCode);
+    assert.ok(voucherOutstandingRow, 'يُتوقَّع ظهور القسيمة ضمن الأرصدة القائمة بعد الاستخدام الجزئي منها');
+    assert.ok(Math.abs(voucherOutstandingRow.remaining - (115 - expectedSettled)) < 0.01, `الرصيد المتبقي المتوقع ${(115 - expectedSettled).toFixed(2)}، والفعلي ${voucherOutstandingRow.remaining}`);
+    assert.strictEqual(voucherOutstandingRow.expired, false);
+
     console.log('كل اختبارات متجر الملابس والأحذية والشماغات (المرحلة 2) نجحت.');
   } finally {
     await new Promise((resolve) => server.close(resolve));

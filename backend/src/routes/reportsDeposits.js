@@ -47,6 +47,25 @@ router.get('/assets-held', asyncHandler(async (req, res) => {
   res.json(rows.map((r) => ({ ...r, qty: Number(r.qty), unit_value: Number(r.unit_value), total_value: Math.round(Number(r.qty) * Number(r.unit_value) * 100) / 100 })));
 }));
 
+// أرصدة القسائم/رصيد العميل القائمة (طلب E، المرحلة 2) — نفس استعلام unsettled-advances
+// أعلاه تماماً لكن kind='voucher'، مع كود القسيمة وتاريخ انتهائها وعلامة انتهاء الصلاحية
+// (لا تُمنع القسيمة المنتهية من الظهور هنا — التقرير إحصائي فقط، والمنع الفعلي من
+// الاستخدام يتم في services/deposits.js عند محاولة الاسترداد الفعلية).
+router.get('/vouchers-outstanding', asyncHandler(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT d.id, d.voucher_code, d.expires_at, d.created_at, c.name AS customer_name,
+       COALESCE((SELECT SUM(amount) FROM deposit_payments WHERE deposit_id = d.id), 0) AS collected,
+       COALESCE((SELECT SUM(settled_total) FROM deposit_settlements WHERE deposit_id = d.id), 0) AS settled
+     FROM deposits d JOIN subledger_entities c ON c.id = d.customer_entity_id
+     WHERE d.kind = 'voucher' AND d.status = 'open' ORDER BY d.created_at`
+  );
+  res.json(rows.map((r) => ({
+    ...r, collected: Number(r.collected), settled: Number(r.settled),
+    remaining: Math.round((Number(r.collected) - Number(r.settled)) * 100) / 100,
+    expired: r.expires_at ? new Date(r.expires_at).getTime() < Date.now() : false,
+  })).filter((r) => r.remaining > 0.009));
+}));
+
 // Aging of every open deposit (advance or security) by days outstanding since collection.
 router.get('/aging', asyncHandler(async (req, res) => {
   const { refType } = req.query;
