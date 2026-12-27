@@ -140,6 +140,7 @@ const SETTINGS_TREE = [
       { id: 'device', label: 'أداء الجهاز والدعم الفني', render: renderDevicePerformanceSection },
       { id: 'smtp', label: 'البريد (SMTP)', render: renderSmtpPanel },
       { id: 'license', label: 'الاشتراك والترخيص', render: renderLicensePanel },
+      { id: 'demo-data', label: 'بيانات تجريبية (تجربة النظام)', roles: ['admin'], render: renderDemoDataPanel },
     ],
   },
 ];

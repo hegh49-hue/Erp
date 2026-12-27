@@ -15,7 +15,48 @@ permissions:
   contents: write
 
 jobs:
+  # طلب F، البند 5: بوابة اختبار شاملة منفصلة قبل أي حزمة/إصدار — job مستقل على ubuntu-latest
+  # (لا windows-2022) لأن كل اختبارات backend/scripts/test-*.js منطق Node/SQLite خالص بلا أي
+  # اعتماد على Electron أو التوثيق الأصلي لـbetter-sqlite3 على ويندوز، فلا داعي لإبطاء/تعقيد
+  # job البناء المثبَّت على windows-2022 بشيء لا يحتاجه. build أدناه يعتمد عليه (needs) فيفشل
+  # الإصدار كاملاً إن فشل أي اختبار هنا، بنفس المنطق الذي يمنع الذاتي-اختبار الحزمة من إصدار
+  # بناء فاشل.
+  e2e-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci
+
+      - name: Run full backend regression suite + CI e2e gate
+        working-directory: backend
+        # كل سكربتات backend/scripts/test-*.js (القديمة بالتفصيل لكل قطاع/مرحلة + بوابة
+        # test-ci-e2e-gate.js الجديدة الثابتة للقواعد العابرة للقطاعات) — كل سكربت ذاتي الاكتفاء
+        # تماماً (قاعدة SQLite مؤقتة خاصة به، يُنظِّفها بنفسه)، فتشغيلها بالتتابع آمن ولا يحتاج
+        # عزلاً إضافياً. test-item-deletion.js مستثنى عمداً — ليس سكربت اختبار ذاتي الاكتفاء
+        # (يتطلب قاعدة بيانات مُهاجَرة مسبقاً خارجياً، وليس جزءاً من مجموعة الانحدار الذاتية).
+        run: |
+          set -e
+          failed=0
+          for f in scripts/test-*.js; do
+            if [ "$(basename "$f")" = "test-item-deletion.js" ]; then continue; fi
+            echo "::group::$f"
+            if ! node "$f"; then
+              echo "::error::FAILED: $f"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          if [ "$failed" -ne 0 ]; then exit 1; fi
+
   build:
+    needs: [e2e-tests]
     # Pinned to windows-2022 (not windows-latest): better-sqlite3 compiles
     # from source via node-gyp on install, and node-gyp's Visual Studio
     # detection does not recognize the newer VS release bundled in the

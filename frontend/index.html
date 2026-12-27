@@ -1736,6 +1736,40 @@
           </div>
 
           <!-- النظام > الاشتراك والترخيص -->
+          <div class="settings-panel" id="sp-demo-data" style="display:none;">
+            <div class="panel-header"><h2>بيانات تجريبية (تجربة النظام)</h2></div>
+            <div class="form-card" style="max-width:640px;">
+              <p style="color:var(--muted); font-size:13px; line-height:1.9;">
+                تحميل بيانات واقعية (أصناف/عملاء/موردون/فواتير بيع وشراء...) موزَّعة على آخر 6 أشهر، لتجربة الشاشات والتقارير قبل التنصيب الفعلي. تُؤخذ نسخة احتياطية تلقائياً قبل أي تحميل أو حذف. كل بيان تجريبي يُوسَم داخلياً، فيمكن حذفه بالكامل لاحقاً دون أثر على أي بيانات حقيقية.
+              </p>
+              <div id="demoDataStatusBox"></div>
+              <div class="field-row" style="margin-top:10px;">
+                <label style="display:flex; align-items:center; gap:6px;"><input type="checkbox" class="demoTplCheck" value="retail" checked> تجزئة عامة</label>
+                <label style="display:flex; align-items:center; gap:6px;"><input type="checkbox" class="demoTplCheck" value="restaurant"> مطعم</label>
+                <label style="display:flex; align-items:center; gap:6px;"><input type="checkbox" class="demoTplCheck" value="apparel"> ملابس وأحذية</label>
+                <label style="display:flex; align-items:center; gap:6px;"><input type="checkbox" class="demoTplCheck" value="produce"> خضار وفواكه</label>
+                <label style="display:flex; align-items:center; gap:6px;"><input type="checkbox" class="demoTplCheck" value="fabric_tailoring"> أقمشة وتفصيل</label>
+              </div>
+              <button class="btn btn-blue" id="demoDataLoadStepBtn" style="margin-top:12px;">تحميل البيانات التجريبية...</button>
+              <div id="demoDataLoadConfirmBox" style="display:none; margin-top:10px; padding:12px; border:1px solid var(--line); border-radius:8px; background:var(--panel-2, #fafafa);">
+                <p style="font-size:13px; margin:0 0 8px;">سيُنشئ هذا بيانات حقيقية في قاعدة البيانات (ليست مجرد عرض) بعد أخذ نسخة احتياطية تلقائية. متابعة؟</p>
+                <button class="btn btn-blue" id="demoDataLoadConfirmBtn">تأكيد التحميل</button>
+                <button class="btn" id="demoDataLoadCancelBtn">إلغاء</button>
+              </div>
+              <div id="demoDataLoadMsg" class="msg" style="display:none; margin-top:10px;"></div>
+
+              <hr style="margin:18px 0; border-color:var(--line);">
+              <button class="btn" id="demoDataDeleteStepBtn" style="color:#B3261E;">حذف كل البيانات التجريبية...</button>
+              <div id="demoDataDeleteConfirmBox" style="display:none; margin-top:10px; padding:12px; border:1px solid var(--line); border-radius:8px; background:var(--panel-2, #fafafa);">
+                <p style="font-size:13px; margin:0 0 8px;">سيُحذف كل ما هو موسوم تجريبياً نهائياً (بعد نسخة احتياطية تلقائية) — لا يؤثر على أي بيانات حقيقية. اكتب "حذف" للتأكيد.</p>
+                <input type="text" id="demoDataDeleteTypeConfirm" style="width:120px;" placeholder="حذف">
+                <button class="btn" id="demoDataDeleteConfirmBtn" disabled style="color:#B3261E;">تأكيد الحذف</button>
+                <button class="btn" id="demoDataDeleteCancelBtn">إلغاء</button>
+              </div>
+              <div id="demoDataDeleteMsg" class="msg" style="display:none; margin-top:10px;"></div>
+            </div>
+          </div>
+
           <div class="settings-panel" id="sp-license">
             <div class="panel-header"><h2>الاشتراك والترخيص</h2></div>
             <div class="form-card" style="max-width:560px;">
@@ -1931,6 +1965,7 @@
 <script src="js/appointments.js"></script>
 <script src="js/produce.js"></script>
 <script src="js/apparel.js"></script>
+<script src="js/demoData.js"></script>
 <script src="js/pos.js"></script>
 <script src="js/settings.js"></script>
 <script src="js/disbursements.js"></script>
