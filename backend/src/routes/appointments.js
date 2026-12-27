@@ -50,6 +50,92 @@ router.delete('/:id', staff, asyncHandler(async (req, res) => {
   res.status(204).end();
 }));
 
+// بنود الخدمات المرتبطة بالموعد (أصناف حقيقية بكمية وسعر) — تُستخدم فقط لبناء الفاتورة عند
+// "تحويل لفاتورة" أدناه، نفس شكل sales_order_lines/sales_quote_lines الموجود أصلاً في الدورة
+// المستندية للعملاء، بدل إبقاء appointment_type نصاً حراً بلا أي صنف فعلي قابل للفوترة.
+router.get('/:id/services', staff, asyncHandler(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT s.*, i.name AS item_name, i.taxable, e.name AS staff_name
+     FROM appointment_services s JOIN items i ON i.id = s.item_id LEFT JOIN subledger_entities e ON e.id = s.staff_entity_id
+     WHERE s.appointment_id = $1 ORDER BY s.created_at`,
+    [req.params.id]
+  );
+  res.json(rows);
+}));
+
+router.post('/:id/services', staff, asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { itemId, qty, unitPrice, staffEntityId } = req.body;
+  const { rows: apptRows } = await pool.query('SELECT invoice_id FROM appointments WHERE id = $1', [id]);
+  if (!apptRows[0]) throw new ApiError(404, 'الموعد غير موجود');
+  if (apptRows[0].invoice_id) throw new ApiError(409, 'تمت فوترة هذا الموعد مسبقاً — لا يمكن تعديل بنوده');
+  if (!itemId) throw new ApiError(400, 'الصنف/الخدمة مطلوب');
+  if (!(Number(qty) > 0)) throw new ApiError(400, 'الكمية يجب أن تكون أكبر من صفر');
+  const { rows: itemRows } = await pool.query('SELECT price FROM items WHERE id = $1', [itemId]);
+  if (!itemRows[0]) throw new ApiError(400, 'صنف غير موجود');
+  const effectiveUnitPrice = unitPrice != null && unitPrice !== '' ? Number(unitPrice) : Number(itemRows[0].price);
+  const { rows } = await pool.query(
+    `INSERT INTO appointment_services (appointment_id, item_id, qty, unit_price, staff_entity_id) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
+    [id, itemId, Number(qty), effectiveUnitPrice, staffEntityId || null]
+  );
+  res.status(201).json(rows[0]);
+}));
+
+router.delete('/:id/services/:lineId', staff, asyncHandler(async (req, res) => {
+  const { id, lineId } = req.params;
+  const { rows: apptRows } = await pool.query('SELECT invoice_id FROM appointments WHERE id = $1', [id]);
+  if (apptRows[0]?.invoice_id) throw new ApiError(409, 'تمت فوترة هذا الموعد مسبقاً — لا يمكن تعديل بنوده');
+  await pool.query('DELETE FROM appointment_services WHERE id = $1 AND appointment_id = $2', [lineId, id]);
+  res.status(204).end();
+}));
+
+/** تحويل الموعد لفاتورة بنقرة واحدة (طلب I، البند 4) — يبني مصفوفة items التي يتوقّعها
+ * performCheckout مباشرة من appointment_services بدل ترك الكاشير يُعيد كتابة كل شيء يدوياً في
+ * نقطة البيع. كل بند يحمل staffEntityId الخاص به (الموظفة المنفّذة لذلك البند تحديداً)، أو
+ * موظفة الموعد نفسه (resource_id) إن لم يُحدَّد بند بموظفة مختلفة — نفس آلية العمولة/الإكرامية
+ * لكل سطر المبنية أصلاً في services/posCheckout.js (طلب I، المرحلة 1). يُسوَّى أي عربون مسجَّل
+ * على هذا الموعد (ref_type='appointment') بنفس الآلية العامة التي تستخدمها فوترة أمر العمل
+ * المباشرة في routes/workOrders.js — وبنفس الشرط (آجل فقط، لأن الفاتورة النقدية لا تمسّ 1100).
+ * يُمنع التحويل مرتين لنفس الموعد عبر appointments.invoice_id. */
+router.post('/:id/invoice', staff, asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { cashierId, warehouseId, payMethod, payEntityId, payMethodLabel, isFullTaxInvoice } = req.body;
+  const result = await withTransaction(async (client) => {
+    const { rows: apptRows } = await client.query('SELECT * FROM appointments WHERE id = $1', [id]);
+    const appointment = apptRows[0];
+    if (!appointment) throw new ApiError(404, 'الموعد غير موجود');
+    if (appointment.invoice_id) throw new ApiError(409, 'تمت فوترة هذا الموعد مسبقاً');
+    if (appointment.status === 'cancelled') throw new ApiError(409, 'لا يمكن فوترة موعد ملغى');
+    const effectivePayMethod = payMethod || 'credit_customer';
+    if (effectivePayMethod === 'credit_customer' && !appointment.customer_entity_id) {
+      throw new ApiError(400, 'الموعد بلا عميلة محدَّدة — لا يمكن الفوترة الآجلة');
+    }
+    const { rows: lineRows } = await client.query('SELECT * FROM appointment_services WHERE appointment_id = $1', [id]);
+    if (lineRows.length === 0) throw new ApiError(400, 'أضف خدمة واحدة على الأقل قبل الفوترة');
+    const defaultStaffEntityId = appointment.resource_type === 'employee' ? appointment.resource_id : null;
+    const items = lineRows.map((l) => ({
+      itemId: l.item_id, qty: Number(l.qty), unitPriceOverride: Number(l.unit_price),
+      staffEntityId: l.staff_entity_id || defaultStaffEntityId || undefined,
+    }));
+
+    const invoice = await performCheckout(client, req.user, {
+      cashierId, warehouseId, payMethod: effectivePayMethod, payEntityId, payMethodLabel,
+      customerId: appointment.customer_entity_id, isFullTaxInvoice, items,
+    });
+
+    let depositSettlement = null;
+    if (effectivePayMethod === 'credit_customer') {
+      depositSettlement = await settleAdvanceDeposit(client, {
+        refType: 'appointment', refId: id, invoiceId: invoice.id, invoiceTotal: invoice.total, createdBy: req.user.id,
+      });
+    }
+    await client.query("UPDATE appointments SET invoice_id = $1, status = 'completed' WHERE id = $2", [invoice.id, id]);
+    return { ...invoice, depositSettled: depositSettlement?.settledTotal || 0 };
+  });
+  await recovery.logSecurityEvent(pool, { eventType: 'appointment_invoiced', userId: req.user.id, email: req.user.username, detail: `تحويل موعد لفاتورة (${result.total})` });
+  res.status(201).json(result);
+}));
+
 // "تذكير مواعيد الغد" (طلب I، الصالون، البند 4) — نص/قائمة فقط ليُنسَخ، لا SMS. عامّة (أي
 // resourceType)، نفس استعلام القائمة أعلاه بنطاق يوم واحد ثابت.
 router.get('/reminders/tomorrow', staff, asyncHandler(async (req, res) => {
