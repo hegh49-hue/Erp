@@ -4,6 +4,7 @@ const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { accountBalance, postJournalEntry } = require('../services/accounting');
 const { requireRole, hasPermission } = require('../middleware/auth');
 const { round2 } = require('../services/money');
+const ownerTrust = require('../services/ownerTrust');
 
 const router = express.Router();
 const staff = requireRole('admin', 'accountant');
@@ -166,6 +167,10 @@ router.post('/:id/receipts', staff, asyncHandler(async (req, res) => {
         const { rows: invRows } = await client.query(`SELECT id FROM pos_invoices WHERE id = $1 AND customer_id = $2 AND doc_type = 'sale' AND (invoice_kind IS NULL OR invoice_kind <> 'reservation_deposit')`, [a.invoiceId, id]);
         if (!invRows[0]) throw new ApiError(400, 'إحدى الفواتير المخصَّصة لا تخص هذا العميل');
         await client.query('INSERT INTO customer_receipt_allocations (journal_entry_id, invoice_id, allocated_amount) VALUES ($1,$2,$3)', [entry.id, a.invoiceId, a.amount]);
+        // طلب R (شركة إدارة أملاك للغير) — إن كانت هذه الفاتورة فاتورة إيجار لعقار تحت عقد إدارة
+        // فعّال، يُعاد تصنيف المُحصَّل لأمانة المالك وتُحتسَب أتعاب الإدارة تلقائياً؛ لا تأثير
+        // على أي فاتورة أخرى (ownerTrust.js's resolveManagedPropertyForInvoice تُرجِع null فوراً).
+        await ownerTrust.settleCollectionToOwner(client, { invoiceId: a.invoiceId, collectedAmount: a.amount, entryDate, createdBy: req.user.id, receiptJournalEntryId: entry.id });
       }
     }
     return entry;

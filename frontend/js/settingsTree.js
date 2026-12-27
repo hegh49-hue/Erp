@@ -139,11 +139,24 @@ const SETTINGS_TREE = [
     ],
   },
   {
-    id: 'property-management-cat', label: 'إدارة الأملاك والإيجارات', bizTypes: ['property_management'], children: [
+    // bizTypes يشمل property_management_agency أيضاً (طلب R) — شركة إدارة الأملاك للغير تحتاج
+    // نفس شاشات الأملاك/الوحدات/عقود الإيجار المبنية في طلب K بالضبط، فوقها طبقة محاسبة الأمانات
+    // فقط (فئة "إدارة أملاك للغير" أدناه)، لا إعادة بناء هذه الشاشات من الصفر.
+    id: 'property-management-cat', label: 'إدارة الأملاك والإيجارات', bizTypes: ['property_management', 'property_management_agency'], children: [
       { id: 'properties', label: 'الأملاك والوحدات', roles: ['admin', 'accountant'], render: renderPropertiesPanel },
       { id: 'leases', label: 'عقود الإيجار', roles: ['admin', 'accountant'], render: renderLeasesPanel },
       { id: 'lease-cheques', label: 'سجل الشيكات', roles: ['admin', 'accountant'], render: renderLeaseChequesPanel },
       { id: 'utility-charge-types', label: 'كتالوج رسوم المرافق', roles: ['admin'], render: renderUtilityChargeTypesPanel },
+    ],
+  },
+  {
+    id: 'property-management-agency-cat', label: 'إدارة أملاك للغير', bizTypes: ['property_management_agency'], children: [
+      { id: 'owners', label: 'الملّاك', roles: ['admin', 'accountant'], render: renderOwnersPanel },
+      { id: 'management-contracts', label: 'عقود إدارة الملّاك', roles: ['admin', 'accountant'], render: renderManagementContractsPanel },
+      { id: 'owner-expenses', label: 'مصروفات نيابة عن مالك', roles: ['admin', 'accountant'], render: renderOwnerExpensesPanel },
+      { id: 'owner-payouts', label: 'صرف دفعات الملّاك', roles: ['admin', 'accountant'], render: renderOwnerPayoutsPanel },
+      { id: 'leads', label: 'الوحدات الشاغرة والعملاء المحتملون', roles: ['admin', 'accountant'], render: renderLeadsPanel },
+      { id: 'property-maintenance', label: 'طلبات الصيانة', roles: ['admin', 'accountant'], render: renderPropertyMaintenancePanel },
     ],
   },
   {

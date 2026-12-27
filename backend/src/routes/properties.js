@@ -5,6 +5,7 @@ const { pool, withTransaction } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { requireRole } = require('../middleware/auth');
 const properties = require('../services/properties');
+const owners = require('../services/owners');
 const customFields = require('../services/customFields');
 const { getAttachments, mountAttachmentRoutes } = require('../services/tailoringAttachments');
 const recovery = require('../services/recovery');
@@ -95,6 +96,22 @@ router.get('/documents/expiring', staff, asyncHandler(async (req, res) => {
     [days]
   );
   res.json(rows);
+}));
+
+// ---------- ملكية العقار (بند 1، طلب R) — ملك واحد أو عدة ملّاك بنِسَب ----------
+router.get('/:id/owners', staff, asyncHandler(async (req, res) => {
+  res.json(await owners.listPropertyOwners(pool, req.params.id));
+}));
+
+router.post('/:id/owners', adminOnly, asyncHandler(async (req, res) => {
+  const { ownerEntityId, ownershipPercent } = req.body;
+  const result = await withTransaction((client) => owners.linkPropertyOwner(client, { propertyId: req.params.id, ownerEntityId, ownershipPercent }));
+  res.status(201).json(result);
+}));
+
+router.delete('/:id/owners/:linkId', adminOnly, asyncHandler(async (req, res) => {
+  await withTransaction((client) => owners.unlinkPropertyOwner(client, req.params.linkId));
+  res.status(204).end();
 }));
 
 mountAttachmentRoutes(router, '', 'property', staff);
