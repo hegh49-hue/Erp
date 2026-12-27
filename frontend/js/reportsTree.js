@@ -1526,6 +1526,87 @@ const REPORTS_TREE = [
     ],
   },
   {
+    id: 'fuel-station', label: 'تقارير محطة الوقود', bizTypes: ['fuel_station'], children: [
+      {
+        id: 'fuel-sales-by-nozzle', label: 'المبيعات بحسب الطرمبة/المضخة/الخزان/الكاشير', render: () => renderGenericReport('rp-generic', {
+          title: 'مبيعات الوقود بحسب الطرمبة', description: 'إجمالي اللترات والمبلغ المباع من كل طرمبة خلال الفترة، من فواتير نقطة البيع المرتبطة فعلياً بطرمبة.',
+          filters: [{ type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
+            const rows = await Api.get(`/reports/fuel/sales-by-nozzle?${params}`);
+            return {
+              columns: [{ key: 'pump_code', label: 'المضخة' }, { key: 'nozzle_code', label: 'الطرمبة' }, { key: 'tank_name', label: 'الخزان' }, { key: 'cashier_name', label: 'الكاشير' }, { key: 'fuel_item_name', label: 'الوقود' }, { key: 'total_liters', label: 'اللترات' }, { key: 'total_amount', label: 'المبلغ', type: 'money' }, { key: 'invoice_count', label: 'عدد الفواتير' }],
+              rows,
+            };
+          },
+        }),
+      },
+      {
+        id: 'fuel-metered-vs-invoiced', label: 'المقيس بالعدّاد مقابل المفوتَر', render: () => renderGenericReport('rp-generic', {
+          title: 'مقارنة المبيعات المقيسة بالعدّاد مقابل المفوترة', description: 'لكل قراءة عدّاد مغلقة: اللترات المقيسة من فرق العدّاد مقابل ما فوتر فعلياً على نفس الطرمبة خلال فترة الشفت — يكشف فروقاً تشغيلية.',
+          filters: [{ type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
+            const rows = await Api.get(`/reports/fuel/metered-vs-invoiced?${params}`);
+            return {
+              columns: [{ key: 'business_date', label: 'التاريخ' }, { key: 'pump_code', label: 'المضخة' }, { key: 'nozzle_code', label: 'الطرمبة' }, { key: 'metered_liters', label: 'مقيس بالعدّاد' }, { key: 'invoiced_liters', label: 'مفوتَر' }, { key: 'variance_liters', label: 'الفرق' }],
+              rows,
+            };
+          },
+        }),
+      },
+      {
+        id: 'fuel-daily-gauge', label: 'تسويات المطابقة اليومية للخزانات', render: () => renderGenericReport('rp-generic', {
+          title: 'تسويات المطابقة اليومية للخزانات', description: 'الفرق ونسبته وتجاوز نسبة التسامح المحدَّدة لكل خزان، لكل مطابقة يومية مسجَّلة خلال الفترة.',
+          filters: [{ type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
+            const rows = await Api.get(`/reports/fuel/daily-gauge-reconciliation?${params}`);
+            return {
+              columns: [{ key: 'gauge_date', label: 'التاريخ' }, { key: 'tank_name', label: 'الخزان' }, { key: 'received_liters', label: 'المستلم' }, { key: 'metered_sales_liters', label: 'المباع بالعدّاد' }, { key: 'expected_closing_liters', label: 'المتوقع' }, { key: 'variance_liters', label: 'الفرق' }, { key: 'variance_percent', label: 'النسبة %' }, { key: 'exceeded_tolerance', label: 'تجاوز التسامح' }, { key: 'status', label: 'الحالة' }],
+              rows,
+            };
+          },
+        }),
+      },
+      {
+        id: 'fuel-tanker-receipts', label: 'استلام الوايتات والفرق عن الفاتورة', render: () => renderGenericReport('rp-generic', {
+          title: 'استلام الوايتات والفرق عن الفاتورة', description: 'الكمية المفوترة مقابل الكمية الفعلية المستلمة (محسوبة من جدول معايرة الخزان) لكل استلام وايت خلال الفترة.',
+          filters: [{ type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
+            const rows = await Api.get(`/reports/fuel/tanker-receipts?${params}`);
+            return {
+              columns: [{ key: 'tank_name', label: 'الخزان' }, { key: 'supplier_name', label: 'المورّد' }, { key: 'invoice_number', label: 'رقم الفاتورة' }, { key: 'tanker_number', label: 'رقم الوايت' }, { key: 'driver_name', label: 'السائق' }, { key: 'invoiced_qty_liters', label: 'المفوترة' }, { key: 'actual_received_liters', label: 'الفعلية' }, { key: 'variance_liters', label: 'الفرق' }, { key: 'status', label: 'الحالة' }],
+              rows,
+            };
+          },
+        }),
+      },
+      {
+        id: 'fuel-daily-summary', label: 'الملخص اليومي للمبيعات', render: () => renderGenericReport('rp-generic', {
+          title: 'الملخص اليومي لمبيعات الوقود', description: 'إجمالي اللترات والمبلغ المباع يومياً لكل صنف وقود.',
+          filters: [{ type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
+            const rows = await Api.get(`/reports/fuel/daily-summary?${params}`);
+            return { columns: [{ key: 'sale_date', label: 'التاريخ' }, { key: 'fuel_item_name', label: 'الوقود' }, { key: 'total_liters', label: 'اللترات' }, { key: 'total_amount', label: 'المبلغ', type: 'money' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'fuel-margin-by-type', label: 'هامش الربح بحسب نوع الوقود', render: () => renderGenericReport('rp-generic', {
+          title: 'هامش الربح بحسب نوع الوقود', description: 'السعر الحالي مقابل متوسط التكلفة المرجَّح الفعلي بكل خزان — لحظي، وليس عن فترة محدَّدة.',
+          filters: [],
+          load: async () => {
+            const rows = await Api.get('/reports/fuel/margin-by-fuel-type');
+            return { columns: [{ key: 'fuel_item_name', label: 'الوقود' }, { key: 'tank_name', label: 'الخزان' }, { key: 'price', label: 'السعر', type: 'money' }, { key: 'avg_cost', label: 'متوسط التكلفة', type: 'money' }, { key: 'margin_per_liter', label: 'الهامش/لتر' }, { key: 'margin_percent', label: 'الهامش %', type: 'pct' }, { key: 'current_liters', label: 'الرصيد الحالي (لتر)' }], rows };
+          },
+        }),
+      },
+    ],
+  },
+  {
     id: 'management', label: 'تقارير الإدارة', children: [
       {
         id: 'mgmt-expenses', label: 'المصروفات', render: () => renderGenericReport('rp-generic', {

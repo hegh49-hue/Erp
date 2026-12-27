@@ -62,11 +62,63 @@ async function issueStock(client, { itemId, warehouseId, qty, moveDate, note, re
   return { qty: newQty, unitCost, moveId: rows[0].id };
 }
 
+/** Manual +/- stock adjustment (damage, shrinkage found outside a formal count, a daily fuel-
+ * tank gauge variance...) posted against the generic 5900 "فروقات وتسويات المخزون" variance
+ * account. Extracted from routes/inventory.js's own POST /items/:id/adjust (unchanged
+ * behavior there — stock_moves.ref_type always stays the literal 'manual_adjustment', exactly
+ * as before; only the journal entry's own sourceType/sourceId vary by caller) so a second
+ * caller — the diesel-station daily gauge reconciliation, services/fuelStation.js — shares
+ * this exact posting instead of a second copy. `qty` is already in the item's stock unit (the
+ * caller converts, same as before). */
+async function adjustStock(client, { itemId, warehouseId, qty, moveDate, note, createdBy, sourceType, sourceId }) {
+  if (!(Number(qty))) throw new ApiError(400, 'كمية التسوية يجب ألا تساوي صفر');
+  const invAccount = await getInventoryControlAccount(client);
+  const varianceAccount = await getAccountByCode(client, '5900');
+  const current = await getStockBalance(client, itemId, warehouseId);
+  const delta = Number(qty);
+  let value;
+  if (delta > 0) {
+    value = delta * Number(current.avg_cost);
+    await upsertStockBalance(client, { itemId, warehouseId, qty: Number(current.qty) + delta, avgCost: current.avg_cost });
+    await client.query(
+      `INSERT INTO stock_moves (item_id, warehouse_id, move_type, qty, unit_cost, ref_type, move_date, note, created_by)
+       VALUES ($1,$2,'adjustment_in',$3,$4,'manual_adjustment',$5,$6,$7)`,
+      [itemId, warehouseId, delta, current.avg_cost, moveDate, note || null, createdBy || null]
+    );
+  } else {
+    const outQty = -delta;
+    if (Number(current.qty) < outQty) throw new ApiError(400, 'الكمية المتوفرة غير كافية لهذه التسوية');
+    value = outQty * Number(current.avg_cost);
+    await upsertStockBalance(client, { itemId, warehouseId, qty: Number(current.qty) - outQty, avgCost: current.avg_cost });
+    await client.query(
+      `INSERT INTO stock_moves (item_id, warehouse_id, move_type, qty, unit_cost, ref_type, move_date, note, created_by)
+       VALUES ($1,$2,'adjustment_out',$3,$4,'manual_adjustment',$5,$6,$7)`,
+      [itemId, warehouseId, outQty, current.avg_cost, moveDate, note || null, createdBy || null]
+    );
+  }
+  let entry = null;
+  if (value > 0) {
+    const lines = delta > 0
+      ? [{ accountId: invAccount.id, debit: value, credit: 0, entityId: warehouseId }, { accountId: varianceAccount.id, debit: 0, credit: value }]
+      : [{ accountId: varianceAccount.id, debit: value, credit: 0 }, { accountId: invAccount.id, debit: 0, credit: value, entityId: warehouseId }];
+    entry = await postJournalEntry(client, {
+      entryDate: moveDate,
+      description: note || 'تسوية مخزون يدوية',
+      sourceType: sourceType || 'inventory_adjustment',
+      sourceId: sourceId || itemId,
+      createdBy,
+      lines,
+    });
+  }
+  return { entry };
+}
+
 module.exports = {
   getAccountByCode,
   getInventoryControlAccount,
   getStockBalance,
   upsertStockBalance,
+  adjustStock,
   receiveStock,
   issueStock,
 };

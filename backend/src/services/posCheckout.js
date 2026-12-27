@@ -104,6 +104,7 @@ async function performCheckout(client, user, body) {
   let subtotal = 0, vat = 0, cogsTotal = 0;
   const lineDetails = [];
   const belowCostWarnings = [];
+  const priceMismatchWarnings = [];
   for (const line of items) {
     const item = itemsById.get(line.itemId);
     if (!item) throw new ApiError(400, 'صنف غير موجود');
@@ -228,11 +229,29 @@ async function performCheckout(client, user, body) {
       const { belowCost } = checkBelowCost(effectiveUnitPrice, unitCost * factor);
       if (belowCost) belowCostWarnings.push({ itemId: item.id, name: item.name, unitPrice: effectiveUnitPrice, unitCost: unitCost * factor });
     }
+    // nozzleId (diesel fuel station request, point 3): a nozzle can only sell against its own
+    // currently-OPEN meter reading — this is what actually enforces "a nozzle cannot sell on a
+    // closed shift" (closing the reading, which happens at shift close, removes it from the
+    // open set). The reading's own snapshotted price (point 9's "approved price") is compared
+    // against this line's effective price as a non-blocking warning, same pattern as
+    // checkBelowCost above — cost/price control stays a human decision, never an automatic
+    // block. Zero effect on any line that doesn't set nozzleId (every other sector).
+    let openReading = null;
+    if (line.nozzleId) {
+      const { rows: readingRows } = await client.query(
+        'SELECT * FROM fuel_nozzle_readings WHERE nozzle_id = $1 AND closing_reading IS NULL', [line.nozzleId]
+      );
+      openReading = readingRows[0];
+      if (!openReading) throw new ApiError(400, 'لا توجد قراءة عدّاد مفتوحة لهذه الطرمبة — لا يمكن البيع منها');
+      if (Number(effectiveUnitPrice) !== Number(openReading.price_per_liter)) {
+        priceMismatchWarnings.push({ itemId: item.id, name: item.name, soldAt: effectiveUnitPrice, approvedAt: Number(openReading.price_per_liter) });
+      }
+    }
     // staffEntityId (beauty salon request, point 2): per-LINE executing-staff attribution — a
     // different stylist per service on one invoice. Deliberately NOT falling back to the
     // invoice-level salespersonId (apparel's own field below) — the two stay independent so
     // apparel invoices (which never set this) see zero change in commission behaviour.
-    lineDetails.push({ item, qty: stockQty, enteredQty: qty, unitId, batchId: resolvedBatchId, serialId, unitPrice: effectiveUnitPrice, taxable: effectiveTaxable, unitCost, priceListId: resolvedPriceListId, listPrice, promotionId, discountSource, staffEntityId: line.staffEntityId || null });
+    lineDetails.push({ item, qty: stockQty, enteredQty: qty, unitId, batchId: resolvedBatchId, serialId, unitPrice: effectiveUnitPrice, taxable: effectiveTaxable, unitCost, priceListId: resolvedPriceListId, listPrice, promotionId, discountSource, staffEntityId: line.staffEntityId || null, nozzleId: line.nozzleId || null });
   }
 
   // Dye-lot (or any lot_number) mismatch warning — common-foundations-adjacent fabric work:
@@ -404,9 +423,9 @@ async function performCheckout(client, user, body) {
   const invoice = invRows[0];
   for (const d of lineDetails) {
     const { rows: lineRows } = await client.query(
-      `INSERT INTO pos_invoice_lines (invoice_id, item_id, qty, unit_price, taxable, unit_cost, unit_id, entered_qty, batch_id, serial_id, price_list_id, list_price, promotion_id, discount_source, staff_entity_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`,
-      [invoice.id, d.item.id, d.qty, d.unitPrice, d.taxable, d.unitCost, d.unitId || null, d.enteredQty, d.batchId || null, d.serialId || null, d.priceListId || null, d.listPrice || null, d.promotionId || null, d.discountSource || null, d.staffEntityId || null]
+      `INSERT INTO pos_invoice_lines (invoice_id, item_id, qty, unit_price, taxable, unit_cost, unit_id, entered_qty, batch_id, serial_id, price_list_id, list_price, promotion_id, discount_source, staff_entity_id, nozzle_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id`,
+      [invoice.id, d.item.id, d.qty, d.unitPrice, d.taxable, d.unitCost, d.unitId || null, d.enteredQty, d.batchId || null, d.serialId || null, d.priceListId || null, d.listPrice || null, d.promotionId || null, d.discountSource || null, d.staffEntityId || null, d.nozzleId || null]
     );
     if (d.serialId) await markSerialSold(client, d.serialId, lineRows[0].id);
   }
@@ -430,6 +449,7 @@ async function performCheckout(client, user, body) {
     ...invoice,
     lines: lineDetails.map((d) => ({ itemId: d.item.id, name: d.item.name, qty: d.enteredQty, price: d.unitPrice, unitId: d.unitId })),
     belowCostWarnings,
+    priceMismatchWarnings,
     dyeLotWarnings,
     customer_vat_number: customerEntity?.extra?.vatNumber || null,
     customer_trade_name: customerEntity?.extra?.tradeName || null,

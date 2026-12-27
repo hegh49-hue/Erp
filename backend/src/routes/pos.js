@@ -2,8 +2,9 @@ const express = require('express');
 const { pool, withTransaction } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { getAccountByCode } = require('../services/inventory');
+const { postJournalEntry } = require('../services/accounting');
 const { computeBusinessDate } = require('../services/businessDay');
-const { requireRole } = require('../middleware/auth');
+const { requireRole, hasPermission } = require('../middleware/auth');
 const { performCheckout, performReturn, performExchange, remainingReturnableByItem } = require('../services/posCheckout');
 
 const router = express.Router();
@@ -243,6 +244,16 @@ router.post('/shifts/:id/close', asyncHandler(async (req, res) => {
   const expensesTotal = items.reduce((s, it) => s + Number(it.amount), 0);
   const totalCounted = cashCounted + netCounted + transfers - expensesTotal;
 
+  // محطة الوقود (طلب J، البند 4) فقط: إغلاق الشفت يتطلّب صلاحية "اعتماد إغلاق شفت محطة
+  // الوقود" صراحة، وينشر فرق النقدية (عجز/زيادة) بقيد محاسبي فعلي على حساب 5910 — وهو ما لم
+  // يكن يحدث إطلاقاً لأي قطاع من قبل (cashier_shifts.variance كانت تُحفَظ معلوماتياً فقط منذ
+  // البداية). بوابة بـ business_type فتضمن صفر تغيير في سلوك أي قطاع آخر.
+  const { rows: companyRows } = await pool.query('SELECT business_type FROM companies ORDER BY created_at LIMIT 1');
+  const isFuelStation = companyRows[0]?.business_type === 'fuel_station';
+  if (isFuelStation && !(await hasPermission(pool, req.user, 'fuel_shift_close_approve'))) {
+    throw new ApiError(403, 'إغلاق شفت محطة الوقود يتطلّب صلاحية "اعتماد إغلاق شفت محطة الوقود"');
+  }
+
   const result = await withTransaction(async (client) => {
     const { rows } = await client.query('SELECT * FROM cashier_shifts WHERE id = $1 FOR UPDATE', [id]);
     const shift = rows[0];
@@ -269,7 +280,24 @@ router.post('/shifts/:id/close', asyncHandler(async (req, res) => {
         [shift.cashier_id, it.amount, it.description, id, it.itemType, req.user.id]
       );
     }
-    return updated[0];
+
+    let varianceJournalEntryId = null;
+    if (isFuelStation && Math.abs(variance) > 0.004) {
+      const cashAccount = await getAccountByCode(client, '1000');
+      const varianceAccount = await getAccountByCode(client, '5910');
+      const absVariance = Math.round(Math.abs(variance) * 100) / 100;
+      // عجز (المحسوب أقل من الفعلي): مصروف فروقات مدين، النقدية دائنة (تخفيض ما يُقفَل في 1000).
+      // زيادة: العكس. موقَّع على نفس سطر cashier_shifts المغلَق هذا، لا سطر منفصل.
+      const lines = variance < 0
+        ? [{ accountId: varianceAccount.id, debit: absVariance, credit: 0 }, { accountId: cashAccount.id, debit: 0, credit: absVariance, entityId: shift.cashier_id }]
+        : [{ accountId: cashAccount.id, debit: absVariance, credit: 0, entityId: shift.cashier_id }, { accountId: varianceAccount.id, debit: 0, credit: absVariance }];
+      const entry = await postJournalEntry(client, {
+        entryDate: shift.business_date, description: `فرق صندوق إغلاق شفت محطة الوقود (${variance < 0 ? 'عجز' : 'زيادة'})`,
+        sourceType: 'fuel_shift_close', sourceId: id, createdBy: req.user.id, lines,
+      });
+      varianceJournalEntryId = entry.id;
+    }
+    return { ...updated[0], varianceJournalEntryId };
   });
   res.json(result);
 }));

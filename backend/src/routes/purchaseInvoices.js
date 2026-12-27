@@ -237,8 +237,16 @@ router.post('/:id/post', staff, asyncHandler(async (req, res) => {
         // والقيد المحاسبي كلها تبقى على الكمية والسعر المفوتَرين دون أي تغيير؛ فقط كمية
         // وتكلفة وحدة الاستلام الفعليتين في receiveStock/receiveBatch تتأثران.
         const lossPct = Number(l.purchase_loss_percent) || 0;
-        const receivedQty = lossPct > 0 ? l.qty * (1 - lossPct / 100) : l.qty;
-        const receivedUnitCost = lossPct > 0 ? (l.qty * unitCost) / receivedQty : unitCost;
+        let receivedQty = lossPct > 0 ? l.qty * (1 - lossPct / 100) : l.qty;
+        let receivedUnitCost = lossPct > 0 ? (l.qty * unitCost) / receivedQty : unitCost;
+        // استلام فعلي مختلف عن المفوتَر محسوب خارجياً (طلب J، استلام وايت الوقود عبر قراءتي
+        // الخزان قبل/بعد التفريغ) — الفاتورة/الذمم الدائنة تبقى كما هي، فقط كمية وتكلفة وحدة
+        // الاستلام الفعليتين تُستبدَلان؛ نفس مبدأ نسبة الفاقد أعلاه، فقط بقيمة مُدخَلة لا نسبة
+        // ثابتة بالصنف. routes/fuelStation.js's recordTankerReceipt يضبط هذين العمودين.
+        if (l.received_qty_override != null) {
+          receivedQty = Number(l.received_qty_override);
+          receivedUnitCost = Number(l.received_unit_cost_override);
+        }
         // A line that named a roll/batch number (fabric rolls, paint drums, ...) receives
         // into a brand-new item_batches row instead of a plain aggregate receipt — same
         // services/units.js helper the standalone admin batch tool uses, so a roll bought on
@@ -294,6 +302,11 @@ router.post('/:id/post', staff, asyncHandler(async (req, res) => {
       const fullyInvoiced = olRows.every((r) => Number(r.invoiced_qty) >= Number(r.qty) - 0.0001);
       await client.query(`UPDATE purchase_orders SET status = $1, updated_at = now() WHERE id = $2`, [fullyInvoiced ? 'invoiced' : 'partially_invoiced', invoice.source_order_id]);
     }
+
+    // استلام وايت وقود مرتبط بهذه الفاتورة (إن وُجد) — يُعلَّم "مُرحَّل" تلقائياً هنا بدل خطوة
+    // يدوية منفصلة بعد الترحيل؛ الكمية/التكلفة الفعليتان استُهلكتا أعلاه بالفعل عبر الأعمدة
+    // override (services/fuelStation.js's recordTankerReceipt ضبطها قبل هذا الترحيل).
+    await client.query(`UPDATE fuel_tanker_receipts SET status = 'posted', posted_at = now() WHERE purchase_invoice_id = $1 AND status = 'draft'`, [id]);
 
     await recovery.logSecurityEvent(client, { eventType: 'purchase_invoice_posted', userId: req.user.id, email: req.user.username, detail: `ترحيل فاتورة مشتريات "${number}" (${invoice.total})` });
     return { id, number, journalEntryId: entry.id };

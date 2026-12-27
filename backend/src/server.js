@@ -38,6 +38,8 @@ const appointmentsRoutes = require('./routes/appointments');
 const reportsDepositsRoutes = require('./routes/reportsDeposits');
 const reportsGovtServicesRoutes = require('./routes/reportsGovtServices');
 const reportsSalonRoutes = require('./routes/reportsSalon');
+const fuelStationRoutes = require('./routes/fuelStation');
+const reportsFuelStationRoutes = require('./routes/reportsFuelStation');
 const reportsApparelRoutes = require('./routes/reportsApparel');
 const demoDataRoutes = require('./routes/demoData');
 const posRoutes = require('./routes/pos');
@@ -126,6 +128,8 @@ app.use('/api/inventory', requireAuth, blockWritesIfReadOnly, itemVariantsRoutes
 app.use('/api/promotions', requireAuth, blockWritesIfReadOnly, promotionsRoutes);
 app.use('/api/commission-rules', requireAuth, blockWritesIfReadOnly, commissionRulesRoutes);
 app.use('/api/appointments', requireAuth, blockWritesIfReadOnly, appointmentsRoutes);
+app.use('/api/fuel', requireAuth, blockWritesIfReadOnly, fuelStationRoutes);
+app.use('/api/reports/fuel', requireAuth, requireRole('admin', 'accountant'), reportsFuelStationRoutes);
 app.use('/api/pos', requireAuth, blockWritesIfReadOnly, posRoutes);
 app.use('/api/users', requireAuth, requireRole('admin'), usersRoutes);
 app.use('/api/customers', requireAuth, blockWritesIfReadOnly, customersRoutes);

@@ -131,6 +131,14 @@ const SETTINGS_TREE = [
     ],
   },
   {
+    id: 'fuel-station-cat', label: 'محطة الوقود', bizTypes: ['fuel_station'], children: [
+      { id: 'fuel-tanks', label: 'الخزانات وجدول المعايرة', roles: ['admin', 'accountant'], render: renderFuelTanksPanel },
+      { id: 'fuel-pumps', label: 'المضخات والطرمبات', roles: ['admin', 'accountant'], render: renderFuelPumpsPanel },
+      { id: 'fuel-tanker-receipts', label: 'استلام الوايتات', roles: ['admin', 'accountant'], render: renderFuelTankerReceiptsPanel },
+      { id: 'fuel-daily-gauge', label: 'المطابقة اليومية للخزان', roles: ['admin', 'accountant'], render: renderFuelDailyGaugePanel },
+    ],
+  },
+  {
     id: 'fabric-tailoring-cat', label: 'متجر الأقمشة والتفصيل', bizTypes: ['fabric_tailoring'], children: [
       { id: 'measurement-profiles', label: 'ملفات مقاسات العملاء', roles: ['admin', 'accountant', 'cashier'], render: renderMeasurementProfilesPanel },
       { id: 'bulk-orders', label: 'أوامر التجميع (مدارس/مصانع)', roles: ['admin', 'accountant'], render: renderBulkOrdersPanel },
