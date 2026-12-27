@@ -37,6 +37,17 @@ function buildZatcaQR(sellerName, vatNumber, isoTimestamp, total, vatAmount) {
   return buf.toString('base64');
 }
 
+/** متطلبات الفاتورة الضريبية المتكاملة على العميل — مشتركة مع فاتورة الإقامة (services/hotelFolio.js). */
+function assertFullTaxInvoiceCustomer(customerEntity) {
+  if (!customerEntity) throw new ApiError(400, 'الفاتورة الضريبية المتكاملة تتطلب اختيار عميل');
+  const custVat = customerEntity.extra?.vatNumber;
+  const custAddr = customerEntity.extra?.address;
+  if (!custVat) throw new ApiError(400, 'العميل المختار ليس له رقم ضريبي مسجّل — لا يمكن إصدار فاتورة ضريبية متكاملة');
+  if (!custAddr || !custAddr.city || !custAddr.district || !custAddr.street) {
+    throw new ApiError(400, 'العنوان الوطني للعميل غير مكتمل (المدينة/الحي/الشارع) — أكمله أولاً في بيانات العميل');
+  }
+}
+
 /** `assertOwnCashier` stays in routes/pos.js (it's a request-auth concern, not a posting one) —
  * callers here must already have validated the cashier before invoking this. */
 async function performCheckout(client, user, body) {
@@ -300,15 +311,7 @@ async function performCheckout(client, user, body) {
     }
   }
   const fullTaxInvoice = Boolean(isFullTaxInvoice);
-  if (fullTaxInvoice) {
-    if (!customerEntity) throw new ApiError(400, 'الفاتورة الضريبية المتكاملة تتطلب اختيار عميل');
-    const custVat = customerEntity.extra?.vatNumber;
-    const custAddr = customerEntity.extra?.address;
-    if (!custVat) throw new ApiError(400, 'العميل المختار ليس له رقم ضريبي مسجّل — لا يمكن إصدار فاتورة ضريبية متكاملة');
-    if (!custAddr || !custAddr.city || !custAddr.district || !custAddr.street) {
-      throw new ApiError(400, 'العنوان الوطني للعميل غير مكتمل (المدينة/الحي/الشارع) — أكمله أولاً في بيانات العميل');
-    }
-  }
+  if (fullTaxInvoice) assertFullTaxInvoiceCustomer(customerEntity);
   let finalSubtotal = subtotal, finalVat = vat;
   if (loyaltyDiscount > 0 && subtotal > 0) {
     const ratio = Math.max(0, (subtotal + vat - loyaltyDiscount)) / (subtotal + vat);
@@ -495,6 +498,10 @@ async function performReturn(client, user, originalInvoiceId, lines, reason, opt
   const original = origRows[0];
   if (!original) throw new ApiError(404, 'فاتورة غير موجودة');
   if (original.doc_type !== 'sale') throw new ApiError(400, 'لا يمكن إرجاع إشعار دائن');
+  // فاتورة إقامة فندقية: إيرادها على حسابات بنودها (4300/4310/التزام رسوم...) لا 4000، فعكسها هنا
+  // يُخطئ الحساب. فاتورة الكاشير المحمَّلة على الغرفة (kind='pos') بيع عادي وتُرجَع من هنا كالمعتاد.
+  const { rows: hotelRows } = await client.query("SELECT 1 FROM hotel_folio_charges WHERE invoice_id = $1 AND kind != 'pos' LIMIT 1", [originalInvoiceId]);
+  if (hotelRows[0]) throw new ApiError(400, 'هذه فاتورة إقامة فندقية — أصدر الإشعار الدائن من شاشة حساب النزيل');
 
   // نافذة إرجاع قابلة للضبط (طلب E، مرحلة 2) — NULL/0 = بلا حد، يحافظ على السلوك الحالي 100%
   // لكل الشركات حتى تُضبَط صراحةً من الإعدادات.
@@ -660,4 +667,4 @@ async function performExchange(client, user, body) {
   return { creditNote, newInvoice, priceDifference };
 }
 
-module.exports = { performCheckout, performReturn, performExchange, remainingReturnableByItem, buildZatcaQR };
+module.exports = { performCheckout, performReturn, performExchange, remainingReturnableByItem, buildZatcaQR, assertFullTaxInvoiceCustomer };

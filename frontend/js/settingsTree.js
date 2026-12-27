@@ -160,6 +160,17 @@ const SETTINGS_TREE = [
     ],
   },
   {
+    // شاشات التشغيل اليومية في تطبيق "الفندق" بالشريط العلوي (يصلها الاستقبال)؛ هنا الإعداد فقط.
+    id: 'hotel-cat', label: 'الفندق والشقق', bizTypes: ['hotel'], children: [
+      { id: 'hotel-rooms', label: 'الغرف وأنواعها', roles: ['admin'], render: renderHotelRoomsSettings },
+      { id: 'hotel-rates', label: 'أسعار المواسم والعطلات والاتفاقيات', roles: ['admin'], render: renderHotelRatesSettings },
+      { id: 'hotel-charges', label: 'الخدمات والإضافات والرسوم', roles: ['admin'], render: renderHotelChargeItems },
+      { id: 'hotel-companies', label: 'عملاء الشركات', roles: ['admin'], render: renderHotelCompanies },
+      { id: 'utility-charge-types', label: 'كتالوج رسوم المرافق (كهرباء/ماء)', roles: ['admin'], render: renderUtilityChargeTypesPanel },
+      { id: 'hotel-policy', label: 'سياسة الإلغاء وأوقات الفندق', roles: ['admin'], render: renderHotelPolicy },
+    ],
+  },
+  {
     id: 'fabric-tailoring-cat', label: 'متجر الأقمشة والتفصيل', bizTypes: ['fabric_tailoring'], children: [
       { id: 'measurement-profiles', label: 'ملفات مقاسات العملاء', roles: ['admin', 'accountant', 'cashier'], render: renderMeasurementProfilesPanel },
       { id: 'bulk-orders', label: 'أوامر التجميع (مدارس/مصانع)', roles: ['admin', 'accountant'], render: renderBulkOrdersPanel },
@@ -251,7 +262,8 @@ function categoryVisibleChildren(cat) {
   return cat.children.filter(leafAllowed);
 }
 function findLeaf(leafId) {
-  for (const cat of SETTINGS_TREE) {
+  // شاشة مشتركة بين نشاطين (رسوم المرافق) تظهر تحت فئتين: الفئة الظاهرة لهذا النشاط أولاً.
+  for (const cat of [...SETTINGS_TREE].sort((a, b) => (categoryVisibleChildren(b).length > 0) - (categoryVisibleChildren(a).length > 0))) {
     const leaf = cat.children.find((l) => l.id === leafId);
     if (leaf) return { cat, leaf };
   }

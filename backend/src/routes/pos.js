@@ -6,6 +6,7 @@ const { postJournalEntry } = require('../services/accounting');
 const { computeBusinessDate } = require('../services/businessDay');
 const { requireRole, hasPermission } = require('../middleware/auth');
 const { performCheckout, performReturn, performExchange, remainingReturnableByItem } = require('../services/posCheckout');
+const { checkoutToRoom } = require('../services/hotelFolio');
 
 const router = express.Router();
 // Accountants have no business in POS at all (spec: cashier=POS only, accountant=accounting+reports only).
@@ -44,7 +45,10 @@ router.post('/cashiers', adminOnly, asyncHandler(async (req, res) => {
 
 router.post('/checkout', asyncHandler(async (req, res) => {
   if (req.body.cashierId) assertOwnCashier(req, req.body.cashierId);
-  const result = await withTransaction((client) => performCheckout(client, req.user, req.body));
+  // "تحميل على الغرفة" (الفندق): بيع آجل عادي على صاحب حساب الغرفة + بند على حسابه. كل طريقة دفع
+  // أخرى تمر كما كانت بالحرف.
+  const checkout = req.body.payMethod === 'room_charge' ? checkoutToRoom : performCheckout;
+  const result = await withTransaction((client) => checkout(client, req.user, req.body));
   res.status(201).json(result);
 }));
 

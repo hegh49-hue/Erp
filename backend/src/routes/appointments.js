@@ -11,6 +11,14 @@ const { settleAdvanceDeposit } = require('../services/deposits');
 const router = express.Router();
 const staff = requireRole('admin', 'accountant', 'cashier');
 
+// إقامات الفندق صفوف في الجدول نفسه (services/hotelBookings.js) لكن تواريخها وغرفتها وحالتها يجب أن
+// تتغيّر مع سعر الليالي وحساب النزيل معاً — فتُعدَّل من شاشات الفندق فقط.
+const notHotelManaged = asyncHandler(async (req, res, next) => {
+  const { rows } = await pool.query("SELECT 1 FROM appointments WHERE id = $1 AND resource_type = 'hotel_room'", [req.params.id]);
+  if (rows[0]) throw new ApiError(409, 'هذا حجز غرفة فندقية — عدّله من شاشة حجوزات الفندق');
+  next();
+});
+
 // قائمة لعرض تقويم يومي/أسبوعي — نطاق [from, to) + تصفية اختيارية حسب المورد.
 router.get('/', staff, asyncHandler(async (req, res) => {
   const { from, to, resourceType, resourceId } = req.query;
@@ -37,14 +45,14 @@ router.post('/', staff, asyncHandler(async (req, res) => {
   res.status(201).json(result);
 }));
 
-router.put('/:id', staff, asyncHandler(async (req, res) => {
+router.put('/:id', staff, notHotelManaged, asyncHandler(async (req, res) => {
   const { resourceId, startsAt, endsAt, status, note, allowConflict } = req.body;
   const result = await withTransaction((client) => appt.updateAppointment(client, req.params.id, { resourceId, startsAt, endsAt, status, note, allowConflict }));
   await recovery.logSecurityEvent(pool, { eventType: 'appointment_updated', userId: req.user.id, email: req.user.username, detail: `تعديل موعد` });
   res.json(result);
 }));
 
-router.delete('/:id', staff, asyncHandler(async (req, res) => {
+router.delete('/:id', staff, notHotelManaged, asyncHandler(async (req, res) => {
   await pool.query("UPDATE appointments SET status = 'cancelled' WHERE id = $1", [req.params.id]);
   await recovery.logSecurityEvent(pool, { eventType: 'appointment_cancelled', userId: req.user.id, email: req.user.username, detail: `إلغاء موعد` });
   res.status(204).end();

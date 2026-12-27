@@ -36,20 +36,40 @@ function runMigrations() {
     }
     console.log(`pre-migration backup saved: ${path.join(backupDir, 'pre-migration-' + stamp + '.db')}`);
   }
-  for (const file of files) {
-    if (appliedSet.has(file)) continue;
-    const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
-    const runMigration = db.transaction(() => {
-      db.exec(sql);
-      db.prepare('INSERT INTO schema_migrations (filename) VALUES (?)').run(file);
-    });
-    try {
-      runMigration();
-      console.log(`applied: ${file}`);
-    } catch (err) {
-      console.error(`failed: ${file}`);
-      throw err;
+  // Foreign keys are switched off for the duration of the run — SQLite's own documented
+  // procedure for a "create new, copy, DROP old, RENAME" table rebuild. With enforcement on,
+  // DROP TABLE performs an implicit DELETE of every row first, so on a database that already
+  // holds data a rebuild either fails outright (055's `accounts`, referenced by every journal
+  // line: the app could then no longer start) or, worse, silently cascades into the children
+  // (054's `recurring_contracts` -> recurring_contract_runs, `deposits` -> deposit_payments).
+  // A fresh database has no child rows, which is why neither ever showed up in a test. The pragma
+  // is a no-op inside a transaction, hence out here; integrity is still verified, by
+  // foreign_key_check inside each migration's own transaction, so a migration that really
+  // breaks a reference rolls back. Only NEW violations count: a pre-existing one must not lock
+  // the customer out of upgrading.
+  const countViolations = () => db.pragma('foreign_key_check').length;
+  if (pending.length > 0) db.pragma('foreign_keys = OFF');
+  try {
+    let violations = pending.length > 0 ? countViolations() : 0;
+    for (const file of pending) {
+      const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
+      const runMigration = db.transaction(() => {
+        db.exec(sql);
+        const after = countViolations();
+        if (after > violations) throw new Error(`${file}: ${after - violations} foreign key violation(s) introduced`);
+        violations = after;
+        db.prepare('INSERT INTO schema_migrations (filename) VALUES (?)').run(file);
+      });
+      try {
+        runMigration();
+        console.log(`applied: ${file}`);
+      } catch (err) {
+        console.error(`failed: ${file}`);
+        throw err;
+      }
     }
+  } finally {
+    db.pragma('foreign_keys = ON');
   }
   console.log('migrations up to date');
 }

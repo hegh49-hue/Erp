@@ -122,7 +122,7 @@ async function remainingAdvanceBalance(client, depositId) {
  * to reuse generically (routes/pos.js's own receipt-printing code already treats the label as
  * "a deposit invoice", not reservation-specific).
  */
-async function recordAdvanceDeposit(client, { refType, refId, customerEntityId, amount, payMethodLabel, cashierId, createdBy, company, note }) {
+async function recordAdvanceDeposit(client, { refType, refId, customerEntityId, amount, payMethodLabel, cashierId, createdBy, company, note, taxable = true }) {
   if (!(amount > 0)) throw new ApiError(400, 'قيمة الدفعة يجب أن تكون أكبر من صفر');
   if (!cashierId) throw new ApiError(400, 'يرجى اختيار الصندوق/الكاشير المستلم للدفعة');
   if (!customerEntityId) throw new ApiError(400, 'يرجى تحديد العميل');
@@ -137,7 +137,9 @@ async function recordAdvanceDeposit(client, { refType, refId, customerEntityId, 
     deposit = rows[0];
   }
 
-  const { netAmount, vatAmount } = splitVatInclusive(amount);
+  // taxable=false: عربون لخدمة غير خاضعة (معفاة/صفرية/خارج النطاق) — لا تُستخرَج ضريبة من مبلغ
+  // لن تحمل فاتورته النهائية ضريبة. الافتراضي true فيبقى كل مستدعٍ سابق كما هو تماماً.
+  const { netAmount, vatAmount } = taxable ? splitVatInclusive(amount) : { netAmount: round2(amount), vatAmount: 0 };
   const cashAccount = await getAccountByCode(client, '1000');
   const liabilityAccount = await getAccountByCode(client, '2200');
   const vatAccount = await getAccountByCode(client, '2100');
@@ -661,7 +663,7 @@ async function refundTrustDeposit(client, { depositId, customerEntityId, amount,
 // منه مبلغ تحكيمي (متأخرات/أضرار) عند الإخلاء عبر settleDepositCore نفسها (بمعامل
 // liabilityAccountCode='2300')، ويُرَد الباقي بدالة تماثل refundTrustDeposit تماماً. ----------
 
-async function recordLeaseSecurityDeposit(client, { refType, refId, customerEntityId, amount, payMethodLabel, cashierId, createdBy, company, note }) {
+async function recordLeaseSecurityDeposit(client, { refType, refId, customerEntityId, amount, payMethodLabel, cashierId, createdBy, company, note, label = 'تأمين عقد إيجار' }) {
   if (!(amount > 0)) throw new ApiError(400, 'قيمة التأمين يجب أن تكون أكبر من صفر');
   if (!cashierId) throw new ApiError(400, 'يرجى اختيار الصندوق/الكاشير المستلم للتأمين');
   if (!refType || !refId) throw new ApiError(400, 'المرجع (العقد) مطلوب');
@@ -685,7 +687,7 @@ async function recordLeaseSecurityDeposit(client, { refType, refId, customerEnti
 
   const entry = await postJournalEntry(client, {
     entryDate: businessDate,
-    description: `تأمين عقد إيجار مسترد - ${refType} ${refId}`,
+    description: `${label} مسترد - ${refType} ${refId}`,
     sourceType: 'deposit_lease_security',
     sourceId: deposit.id,
     createdBy,
@@ -717,18 +719,18 @@ async function recordLeaseSecurityDeposit(client, { refType, refId, customerEnti
 /** Deducts whatever is owed (unpaid rent, damages, cleaning...) at move-out against a real
  * settlement invoice — thin wrapper over settleDepositCore, same as drawdownTrustDeposit, just
  * on the 2300 liability instead of 2200. */
-async function settleLeaseSecurityDeposit(client, { refType, refId, invoiceId, invoiceTotal, createdBy }) {
+async function settleLeaseSecurityDeposit(client, { refType, refId, invoiceId, invoiceTotal, createdBy, label = 'تأمين عقد إيجار عند الإخلاء' }) {
   const deposit = await getOpenDepositByRefAndKind(client, refType, refId, 'lease_security');
   if (!deposit) return null;
   return settleDepositCore(client, {
     deposit, invoiceId, invoiceTotal, createdBy, liabilityAccountCode: '2300',
-    description: `تسوية تأمين عقد إيجار عند الإخلاء - ${refType} ${refId}`, sourceType: 'deposit_lease_security_settlement',
+    description: `تسوية ${label} - ${refType} ${refId}`, sourceType: 'deposit_lease_security_settlement',
   });
 }
 
 /** Refunds whatever remains of the security deposit after settleLeaseSecurityDeposit (or in
  * full, if nothing was owed) — identical to refundTrustDeposit, just the 2300 liability. */
-async function refundLeaseSecurityDeposit(client, { refType, refId, amount, cashierId, createdBy, reason }) {
+async function refundLeaseSecurityDeposit(client, { refType, refId, amount, cashierId, createdBy, reason, label = 'تأمين عقد إيجار' }) {
   const deposit = await getOpenDepositByRefAndKind(client, refType, refId, 'lease_security');
   if (!deposit) throw new ApiError(404, 'لا يوجد تأمين مفتوح لهذا العقد');
   if (!cashierId) throw new ApiError(400, 'يرجى اختيار الصندوق/الكاشير لصرف الاسترداد');
@@ -742,7 +744,7 @@ async function refundLeaseSecurityDeposit(client, { refType, refId, amount, cash
 
   const entry = await postJournalEntry(client, {
     entryDate: new Date().toISOString().slice(0, 10),
-    description: `استرداد تأمين عقد إيجار${reason ? ' - ' + reason : ''}`,
+    description: `استرداد ${label}${reason ? ' - ' + reason : ''}`,
     sourceType: 'deposit_lease_security_refund',
     sourceId: deposit.id,
     createdBy,
@@ -902,6 +904,9 @@ module.exports = {
   sumDepositPayments,
   sumDepositSettlements,
   remainingAdvanceBalance,
+  nextInvoiceNumber,
+  buildZatcaQR,
+  getOpenDepositByRefAndKind,
   recordAdvanceDeposit,
   settleAdvanceDeposit,
   cancelAdvanceDeposit,

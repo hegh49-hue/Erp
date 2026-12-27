@@ -7,6 +7,7 @@ async function initPosSell() {
   posBomOutputItemIds = new Set(boms.map((b) => b.output_item_id));
   await populateCashierSelect();
   populatePosWarehouseSelect();
+  await loadPosHotelRooms();
   populatePosPayMethod();
   populatePosSalespersonSelect();
   await populatePosFuelNozzleCache();
@@ -85,6 +86,13 @@ function populatePosWarehouseSelect() {
   const cur = sel.value;
   sel.innerHTML = warehouseOptionsHtml(cur);
 }
+// "تحميل على الغرفة" — نشاط الفندق فقط؛ الغرف المسجَّلة الدخول الآن.
+let posHotelRooms = [];
+async function loadPosHotelRooms() {
+  posHotelRooms = [];
+  if (!hotelEnabled()) return;
+  try { posHotelRooms = (await Api.get('/hotel/rooms')).filter((r) => r.stay_id); } catch { /* البيع العادي لا يتأثر */ }
+}
 function populatePosPayMethod() {
   const sel = document.getElementById('posPayMethod');
   const cur = sel.value;
@@ -93,8 +101,11 @@ function populatePosPayMethod() {
   if (cachedChannels.length > 0) {
     html += '<optgroup label="آجل — قنوات خارجية">' + cachedChannels.map((c) => `<option value="channel:${c.id}">${escapeHtml(c.name)} (${escapeHtml(c.extra?.type || '')})</option>`).join('') + '</optgroup>';
   }
+  if (posHotelRooms.length > 0) {
+    html += '<optgroup label="تحميل على الغرفة">' + posHotelRooms.map((r) => `<option value="room:${r.stay_id}">غرفة ${escapeHtml(r.room_no)} — ${escapeHtml(r.guest_name)}</option>`).join('') + '</optgroup>';
+  }
   sel.innerHTML = html;
-  if (cur) sel.value = cur;
+  if (cur && [...sel.options].some((o) => o.value === cur)) sel.value = cur;
 }
 
 let posActiveCat = 'الكل';
@@ -361,13 +372,14 @@ document.getElementById('posCheckoutBtn').onclick = async () => {
   if (requiresWarehouse && !warehouseId) { alert('يرجى اختيار المستودع أولاً — السلة تحتوي أصنافاً سلعية'); return; }
   const payMethodRaw = document.getElementById('posPayMethod').value;
   const payMethodLabel = document.querySelector('#posPayMethod option:checked').textContent;
-  const payMethod = payMethodRaw.startsWith('channel:') ? 'channel' : payMethodRaw;
+  const payMethod = payMethodRaw.startsWith('channel:') ? 'channel' : payMethodRaw.startsWith('room:') ? 'room_charge' : payMethodRaw;
   const payEntityId = payMethodRaw.startsWith('channel:') ? payMethodRaw.replace('channel:', '') : null;
   if (payMethod === 'credit_customer' && !posSelectedCustomer) { alert('يرجى اختيار العميل للبيع الآجل'); return; }
   const redeemInput = document.getElementById('posLoyaltyRedeem');
   const fullTaxCheckbox = document.getElementById('posFullTaxInvoice');
   const body = {
     cashierId, warehouseId, payMethod, payEntityId, payMethodLabel,
+    hotelStayId: payMethod === 'room_charge' ? payMethodRaw.replace('room:', '') : undefined,
     orderType: document.getElementById('posOrderType').value,
     orderSource: document.getElementById('posOrderSource').value,
     items: posCart.map((c) => ({ itemId: c.id, qty: c.qty, unitId: c.unitId || undefined, batchId: c.batchId || undefined, manualDiscountPercent: parseFloat(document.getElementById('posManualDiscountPercent')?.value) || 0, staffEntityId: c.staffEntityId || undefined, nozzleId: c.nozzleId || undefined })),

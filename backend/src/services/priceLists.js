@@ -27,6 +27,27 @@ async function resolvePriceListId(client, customerEntity) {
   return rows[0]?.id || null;
 }
 
+/** Price of an item ON A GIVEN DATE — for sectors whose price depends on when the service is
+ * delivered rather than when it is sold (hotel nights). Order: the customer's agreed list, then
+ * the best-matching list restricted by date range and/or weekday (highest `priority`; on a tie a
+ * dated season beats a weekday-only list), then the item's own base price. Lists without any
+ * date/weekday restriction never take part, so ordinary retail/wholesale lists are ignored here,
+ * exactly as restricted lists are ignored by resolvePrice above. */
+async function resolveDatedPrice(client, { item, date, assignedPriceListId }) {
+  const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+  const { rows } = await client.query(
+    `SELECT pl.id, pl.name, pl.weekdays, pli.price FROM price_lists pl
+     JOIN price_list_items pli ON pli.price_list_id = pl.id AND pli.item_id = $1 AND pli.unit_id IS NULL AND pli.min_qty <= 1
+     WHERE pl.is_active AND (pl.valid_from IS NULL OR pl.valid_from <= $2) AND (pl.valid_to IS NULL OR pl.valid_to >= $2)
+       AND (pl.id = $3 OR (pl.kind != 'customer_specific' AND (pl.valid_from IS NOT NULL OR pl.valid_to IS NOT NULL OR pl.weekdays IS NOT NULL)))
+     ORDER BY COALESCE(pl.id = $3, 0) DESC, pl.priority DESC, (pl.valid_from IS NOT NULL OR pl.valid_to IS NOT NULL) DESC, pli.min_qty DESC, pl.created_at DESC`,
+    [item.id, date, assignedPriceListId || null]
+  );
+  const match = rows.find((r) => !Array.isArray(r.weekdays) || r.weekdays.includes(weekday));
+  if (match) return { price: Number(match.price), priceListId: match.id, priceListName: match.name };
+  return { price: Number(item.price), priceListId: null, priceListName: null };
+}
+
 /** Non-blocking: flags a sale priced below the item's current moving-average cost (both
  * already expressed in the same unit by the caller) so the UI can warn, never to stop it —
  * cost control stays a human decision, not an automatic block. */
@@ -90,4 +111,4 @@ async function bulkUpdatePrices(client, { priceListId, itemIds, mode, value, uni
   return results;
 }
 
-module.exports = { resolvePrice, resolvePriceListId, checkBelowCost, logPriceChange, bulkUpdatePrices };
+module.exports = { resolvePrice, resolveDatedPrice, resolvePriceListId, checkBelowCost, logPriceChange, bulkUpdatePrices };

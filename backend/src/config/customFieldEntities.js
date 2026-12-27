@@ -8,6 +8,7 @@ const CUSTOM_FIELD_ENTITY_TYPES = [
   'measurement_profile', 'work_order',
   'property', 'property_unit', 'lease',
   'owner', 'management_contract', 'lead',
+  'hotel_guest', 'hotel_room', 'hotel_booking',
 ];
 
 module.exports = { CUSTOM_FIELD_ENTITY_TYPES };

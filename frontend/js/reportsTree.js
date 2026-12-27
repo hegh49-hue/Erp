@@ -1741,6 +1741,7 @@ const REPORTS_TREE = [
       },
     ],
   },
+  { id: 'hotel-reports', label: 'تقارير الفندق والشقق', bizTypes: ['hotel'], children: HOTEL_REPORTS },
   {
     id: 'fuel-station', label: 'تقارير محطة الوقود', bizTypes: ['fuel_station'], children: [
       {
