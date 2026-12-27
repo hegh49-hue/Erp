@@ -244,9 +244,13 @@ async function openPmLeaseForm() {
           <option value="accrual">عند الاستحقاق (الافتراضي)</option>
           <option value="straight_line">بالقسط الثابت (IFRS 16 — يحتاج مراجعة، لم يُفعَّل أثره بعد)</option>
         </select></div>
+        <div class="field"><label>جهة إصدار فاتورة الإيجار (طلب R — إدارة أملاك للغير)</label><select id="pmLInvoiceIssuer">
+          <option value="company">الشركة</option>
+          <option value="owner">المالك (الشركة وكيلة عنه)</option>
+        </select></div>
       </div>
       <p style="color:var(--muted); font-size:11.5px; line-height:1.8;">
-        ملاحظة: معاملة إيجار المحلات التجارية ضريبياً، وإثبات العقد إلكترونياً، مسألتان نظاميتان لم يُفترَض فيهما شيء — المعاملة الضريبية أعلاه حقل قابل للضبط لكل عقد، ورقم التسجيل حقل حر بلا ربط بأي منصة حكومية.
+        ملاحظة: معاملة إيجار المحلات التجارية ضريبياً، وإثبات العقد إلكترونياً، مسألتان نظاميتان لم يُفترَض فيهما شيء — المعاملة الضريبية أعلاه حقل قابل للضبط لكل عقد، ورقم التسجيل حقل حر بلا ربط بأي منصة حكومية. وجهة إصدار الفاتورة أعلاه تُسجَّل وتُعرَض فقط — لا تغيّر شكل مستند الفاتورة نفسه بعد (يحتاج مراجعتك).
       </p>
       <button class="btn btn-blue" id="pmLSaveBtn">حفظ العقد</button>
       <button class="btn" id="pmLCancelBtn">إلغاء</button>
@@ -292,6 +296,7 @@ async function savePmLease() {
       percentageRentMin: Number(document.getElementById('pmLPctRentMin').value) || undefined,
       taxTreatment: document.getElementById('pmLTax').value,
       revenueRecognitionMethod: document.getElementById('pmLRecognition').value,
+      invoiceIssuer: document.getElementById('pmLInvoiceIssuer').value,
     });
     pmMsg(msg, true, 'تم إنشاء العقد وتوليد جدول الاستحقاقات');
     document.getElementById('pmLeaseFormCard').style.display = 'none';
@@ -315,7 +320,8 @@ async function openPmLeaseDetail(leaseId) {
         الوحدات: ${lease.units.map((u) => escapeHtml(u.property_code + '/' + u.code)).join('، ')} —
         الإيجار الأساسي: ${money(lease.base_rent)} (${PM_PERIOD_LABELS[lease.period_type] || lease.period_type}) —
         من ${pmDash(lease.start_date)} إلى ${pmDash(lease.end_date)} —
-        التأمين: ${money(lease.security_deposit_amount)}
+        التأمين: ${money(lease.security_deposit_amount)} —
+        جهة إصدار الفاتورة: ${lease.invoice_issuer === 'owner' ? 'المالك (وكالة)' : 'الشركة'}
       </p>
       <div class="field-row" style="margin-top:10px;">
         <div class="field"><label>الصندوق/الكاشير (لاعتماد الاستحقاقات كفواتير، ولاسترداد التأمين عند الإخلاء)</label><select id="pmLActionCashier"><option value="">اختر الصندوق...</option>${cashierOptions}</select></div>

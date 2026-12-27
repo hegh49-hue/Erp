@@ -2,6 +2,7 @@ const express = require('express');
 const { pool } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { accountBalance } = require('../services/accounting');
+const { redactOwnerBankInfo } = require('../services/owners');
 
 const router = express.Router();
 
@@ -17,6 +18,9 @@ router.get('/:controlAccountId', asyncHandler(async (req, res) => {
     'SELECT * FROM subledger_entities WHERE control_account_id = $1 AND is_active ORDER BY code',
     [controlAccountId]
   );
+  // هذا المسار عام لكل حسابات الذمم ويعيد extra كاملاً — الملّاك وحدهم يحملون آيبان/حساباً بنكياً
+  // محمياً بصلاحية view_owner_bank_info (طلب R)، فيُحجَب هنا أيضاً لا في بطاقة المالك فقط.
+  if (account.subledger_type === 'owner') await redactOwnerBankInfo(pool, req.user, entities);
   const withBalance = await Promise.all(entities.map(async (e) => {
     const { debit, credit } = await accountBalance(pool, { accountId: controlAccountId, asOf: asOf || null, entityId: e.id });
     return { ...e, debit, credit, balance: debit - credit };

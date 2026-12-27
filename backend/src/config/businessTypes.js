@@ -7,7 +7,7 @@
 // wants everything visible) — see leafAllowed()/categoryVisibleChildren() in those files.
 const BUSINESS_TYPES = [
   'restaurant', 'retail', 'laundry', 'services', 'factory',
-  'distributor', 'fabric_tailoring', 'produce', 'car_service', 'govt_office', 'beauty_salon', 'fuel_station', 'property_management', 'custom', 'other',
+  'distributor', 'fabric_tailoring', 'produce', 'car_service', 'govt_office', 'beauty_salon', 'fuel_station', 'property_management', 'property_management_agency', 'custom', 'other',
 ];
 
 const BUSINESS_TYPE_LABELS = {
@@ -24,6 +24,7 @@ const BUSINESS_TYPE_LABELS = {
   beauty_salon: 'صالون تجميل',
   fuel_station: 'محطة وقود',
   property_management: 'إدارة أملاك',
+  property_management_agency: 'إدارة أملاك للغير',
   custom: 'مخصّص (عرض كل الشاشات)',
   other: 'أخرى',
 };

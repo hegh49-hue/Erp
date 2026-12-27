@@ -106,7 +106,7 @@ async function createLease(client, {
   propertyUnitIds, tenantEntityId, startDate, endDate, rentAmount, periodType, payTiming,
   escalationPercent, escalationAmount, gracePeriodDays, securityDepositAmount, leaseNo, leaseRegisteredAt,
   renewalTerms, lateFeePercent, lateFeeAmount, percentageRentPercent, percentageRentMin,
-  taxTreatment, revenueRecognitionMethod, cashierId, payMethodLabel, company, createdBy,
+  taxTreatment, revenueRecognitionMethod, invoiceIssuer, cashierId, payMethodLabel, company, createdBy,
 }) {
   if (!Array.isArray(propertyUnitIds) || propertyUnitIds.length === 0) throw new ApiError(400, 'يرجى اختيار وحدة واحدة على الأقل');
   if (!tenantEntityId) throw new ApiError(400, 'يرجى تحديد المستأجر');
@@ -144,8 +144,14 @@ async function createLease(client, {
       Number(securityDepositAmount) || 0, lateFeePercent ?? null, lateFeeAmount ?? null, percentageRentPercent ?? null, percentageRentMin ?? null,
       renewalTerms || null, revenueRecognitionMethod || 'accrual', createdBy]
   );
-  const lease = leaseRows[0];
+  let lease = leaseRows[0];
   await client.query('UPDATE recurring_contracts SET ref_id = $1 WHERE id = $2', [lease.id, contract.id]);
+  // طلب R — جهة إصدار فاتورة الإيجار على الورق (بند 5: قابلة للضبط، افتراضها 'company' فلا يتغيّر
+  // أي سلوك لعقود طلب K التي لا تمر هنا أصلاً بهذا المعامل).
+  if (invoiceIssuer === 'owner') {
+    const { rows } = await client.query(`UPDATE leases SET invoice_issuer = 'owner' WHERE id = $1 RETURNING *`, [lease.id]);
+    lease = rows[0];
+  }
 
   for (const unitId of propertyUnitIds) {
     await client.query('INSERT INTO lease_units (lease_id, unit_id) VALUES ($1,$2)', [lease.id, unitId]);

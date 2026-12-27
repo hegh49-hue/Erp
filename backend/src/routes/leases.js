@@ -7,6 +7,7 @@ const { requireRole, hasPermission } = require('../middleware/auth');
 const { getAccountByCode } = require('../services/inventory');
 const { postJournalEntry } = require('../services/accounting');
 const leases = require('../services/leases');
+const ownerTrust = require('../services/ownerTrust');
 const customFields = require('../services/customFields');
 const { getAttachments, mountAttachmentRoutes } = require('../services/tailoringAttachments');
 const recovery = require('../services/recovery');
@@ -52,7 +53,7 @@ router.post('/', staff, asyncHandler(async (req, res) => {
     propertyUnitIds, tenantEntityId, startDate, endDate, rentAmount, periodType, payTiming,
     escalationPercent, escalationAmount, gracePeriodDays, securityDepositAmount, leaseNo, leaseRegisteredAt,
     renewalTerms, lateFeePercent, lateFeeAmount, percentageRentPercent, percentageRentMin,
-    taxTreatment, revenueRecognitionMethod, cashierId, payMethodLabel, customFieldValues,
+    taxTreatment, revenueRecognitionMethod, invoiceIssuer, cashierId, payMethodLabel, customFieldValues,
   } = req.body;
   const result = await withTransaction(async (client) => {
     const company = await getCompany(client);
@@ -60,8 +61,10 @@ router.post('/', staff, asyncHandler(async (req, res) => {
       propertyUnitIds, tenantEntityId, startDate, endDate, rentAmount, periodType, payTiming,
       escalationPercent, escalationAmount, gracePeriodDays, securityDepositAmount, leaseNo, leaseRegisteredAt,
       renewalTerms, lateFeePercent, lateFeeAmount, percentageRentPercent, percentageRentMin,
-      taxTreatment, revenueRecognitionMethod, cashierId, payMethodLabel, company, createdBy: req.user.id,
+      taxTreatment, revenueRecognitionMethod, invoiceIssuer, cashierId, payMethodLabel, company, createdBy: req.user.id,
     });
+    // طلب R — عمولة تأجير جديد إن كان عقار العقد تحت عقد إدارة فعّال؛ لا أثر غير ذلك.
+    await ownerTrust.postLeasingCommission(client, { leaseId: r.lease.id, kind: 'new', createdBy: req.user.id, entryDate: startDate });
     if (customFieldValues) await customFields.setValues(client, 'lease', r.lease.id, customFieldValues);
     return r;
   });
@@ -140,7 +143,10 @@ router.post('/:id/renew', adminOnly, asyncHandler(async (req, res) => {
   const { newStartDate, newEndDate, newRentAmount, cashierId, payMethodLabel } = req.body;
   const result = await withTransaction(async (client) => {
     const company = await getCompany(client);
-    return leases.renewLease(client, { leaseId: req.params.id, newStartDate, newEndDate, newRentAmount, cashierId, payMethodLabel, company, createdBy: req.user.id });
+    const r = await leases.renewLease(client, { leaseId: req.params.id, newStartDate, newEndDate, newRentAmount, cashierId, payMethodLabel, company, createdBy: req.user.id });
+    // طلب R — عمولة تجديد إن كان عقار العقد تحت عقد إدارة فعّال؛ لا أثر غير ذلك.
+    await ownerTrust.postLeasingCommission(client, { leaseId: r.lease.id, kind: 'renewal', createdBy: req.user.id, entryDate: newStartDate });
+    return r;
   });
   await recovery.logSecurityEvent(pool, { eventType: 'lease_renewed', userId: req.user.id, email: req.user.username, detail: `تجديد عقد إيجار ${req.params.id}` });
   res.status(201).json(result);
@@ -204,6 +210,8 @@ router.post('/:id/cheques', staff, asyncHandler(async (req, res) => {
       for (const a of req.body.allocations) {
         if (!a.invoiceId || !(Number(a.amount) > 0)) continue;
         await client.query('INSERT INTO customer_receipt_allocations (journal_entry_id, invoice_id, allocated_amount) VALUES ($1,$2,$3)', [entry.id, a.invoiceId, a.amount]);
+        // طلب R — تسوية أمانة مالك عند استلام شيك إيجار، بنفس حكم customers.js's /receipts.
+        await ownerTrust.settleCollectionToOwner(client, { invoiceId: a.invoiceId, collectedAmount: a.amount, entryDate: new Date().toISOString().slice(0, 10), createdBy: req.user.id, receiptJournalEntryId: entry.id });
       }
     }
     return rows[0];
@@ -261,6 +269,8 @@ router.post('/cheques/:chequeId/status', staff, asyncHandler(async (req, res) =>
       // هنا ليتطابق المستويان (مستوى الفاتورة ومستوى دفتر الأستاذ)، بدل تركها "تاريخية" فتُخفي
       // الدين المُعاد فتحه عن تلك التقارير (عُثر على هذا التناقض فعلياً أثناء اختبار طلب K).
       await client.query('DELETE FROM customer_receipt_allocations WHERE journal_entry_id = $1', [cheque.receipt_journal_entry_id]);
+      // طلب R — عكس أي تسوية أمانة مالك سُوِّيت بالفعل على هذا الشيك (نادر لكن ممكن).
+      await ownerTrust.reverseOwnerSettlementsForReceipt(client, { receiptJournalEntryId: cheque.receipt_journal_entry_id, entryDate: new Date().toISOString().slice(0, 10), createdBy: req.user.id });
     }
     return { cheque: { ...cheque, status }, entry };
   });
