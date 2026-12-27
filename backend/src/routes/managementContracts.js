@@ -42,6 +42,7 @@ router.post('/', adminOnly, asyncHandler(async (req, res) => {
 
 router.post('/:id/end', adminOnly, asyncHandler(async (req, res) => {
   const result = await withTransaction((client) => managementContracts.endManagementContract(client, { id: req.params.id, endDate: req.body.endDate }));
+  await recovery.logSecurityEvent(pool, { eventType: 'management_contract_ended', userId: req.user.id, email: req.user.username, detail: `إنهاء عقد الإدارة ${req.params.id}` });
   res.json(result);
 }));
 

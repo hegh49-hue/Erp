@@ -317,7 +317,9 @@ async function openSettingsNode(leafId) {
   }
   settingsDirty = false;
 
-  document.querySelectorAll('.settings-panel').forEach((p) => { p.style.display = 'none'; });
+  // لوحات الإعدادات (sp-*) فقط: #rp-generic في التقارير يحمل نفس الصنف، وإخفاؤه هنا كان يُبقي كل
+  // التقارير فارغة بعد زيارة الإعدادات حتى إعادة تحميل الصفحة.
+  document.querySelectorAll('.settings-panel[id^="sp-"]').forEach((p) => { p.style.display = 'none'; });
   const panel = document.getElementById('sp-' + leafId);
   if (panel) panel.style.display = 'block';
 

@@ -12,6 +12,7 @@ async function getReportAccountByCode(code) {
 
 async function fetchCustomerOptions() { return Api.get('/customers?customerType=regular'); }
 async function fetchSupplierOptions() { return Api.get('/suppliers'); }
+async function fetchOwnerOptions() { return Api.get('/owners'); }
 async function fetchAgentOptions() { return Api.get('/employees'); }
 async function fetchCashierOptions() {
   const cashboxAccount = await getReportAccountByCode('1000');
@@ -1613,6 +1614,129 @@ const REPORTS_TREE = [
         id: 'pm-note-reused', label: 'ملاحظة: كشف حساب المستأجر وأعمار الديون وملخص ضريبة المخرجات', render: () => renderGenericReport('rp-generic', {
           title: 'تقارير مُعاد استخدامها من شاشة العملاء', available: false,
           unavailableReason: 'كشف حساب المستأجر، وأعمار ديونه، وملخص ضريبة المخرجات، تقارير عامة موجودة أصلاً في "تقارير العملاء" (المستأجر عميل عادي بنوع "مستأجر") — لا تكرار لها هنا؛ افتحها من هناك.',
+        }),
+      },
+    ],
+  },
+  {
+    // طلب R — تقارير routes/reportsOwners.js الثمانية. requireDefault: كل تقرير بفترة هنا يشترط
+    // نطاقاً محدَّداً (كشف المالك يحسب رصيداً افتتاحياً)، فيُملأ الشهر الحالي تلقائياً.
+    id: 'property-management-agency-reports', label: 'تقارير إدارة أملاك للغير', bizTypes: ['property_management_agency'], children: [
+      {
+        id: 'pma-owner-statement', label: 'كشف حساب مالك', render: () => renderGenericReport('rp-generic', {
+          title: 'كشف حساب مالك', description: 'كل حركات أمانة المالك خلال الفترة (تحصيل، أتعاب، عمولات، مصروفات، صرف) من الرصيد الافتتاحي إلى الختامي، والشيكات التي لم تُحصَّل بعد.',
+          filters: [{ type: 'entityPicker', key: 'ownerId', label: 'المالك', fetchOptions: fetchOwnerOptions }, { type: 'period', requireDefault: true }],
+          load: async (v) => {
+            if (!v.ownerId) return { columns: [{ key: 'x', label: '' }], rows: [] };
+            const params = new URLSearchParams(); if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
+            const d = await Api.get(`/reports/owners/owners/${v.ownerId}/statement?${params}`);
+            // الافتتاحي والختامي والشيكات صفوف فعلية لا تذييل، لأن التصدير يشمل الصفوف فقط.
+            const rows = [
+              { entry_date: d.from, description: 'رصيد افتتاحي', running: d.openingBalance },
+              ...d.movements,
+              { entry_date: d.to, description: 'الرصيد الختامي', running: d.closingBalance },
+              ...d.pendingCheques.map((c) => ({ entry_date: c.due_date, description: `للعلم (ليس حركة): شيك لم يُحصَّل بعد رقم ${c.cheque_number} — عقد ${c.lease_no || '—'} — ${money(c.amount)}` })),
+            ];
+            return {
+              columns: [{ key: 'entry_date', label: 'التاريخ' }, { key: 'description', label: 'البيان' }, { key: 'debit', label: 'مدين (على المالك)', type: 'money' }, { key: 'credit', label: 'دائن (للمالك)', type: 'money' }, { key: 'running', label: 'الرصيد', type: 'money' }],
+              rows, totals: { label: `محصَّل: ${money(d.totalCollected)} — أتعاب: ${money(d.totalFees)} — عمولات: ${money(d.totalCommissions)} — مصروفات: ${money(d.totalExpenses)} — مصروف له: ${money(d.totalPaidOut)}`, values: { running: d.closingBalance } },
+            };
+          },
+        }),
+      },
+      {
+        id: 'pma-owner-balances', label: 'أرصدة الملّاك (الأمانات)', render: () => renderGenericReport('rp-generic', {
+          title: 'أرصدة الملّاك (الأمانات)', description: 'رصيد أمانة كل مالك حتى تاريخ معيّن — مجموعها يساوي رصيد حساب "أمانات الملّاك" (2310) في ميزان المراجعة. الرصيد السالب مبلغ على المالك.',
+          filters: [{ type: 'date', key: 'asOf', label: 'حتى تاريخ' }],
+          load: async (v) => {
+            const rows = await Api.get(`/reports/owners/owners/balances${v.asOf ? '?asOf=' + v.asOf : ''}`);
+            return { columns: [{ key: 'code', label: 'الرمز' }, { key: 'name', label: 'المالك' }, { key: 'balance', label: 'الرصيد', type: 'money' }], rows, totals: { label: 'الإجمالي', values: { balance: rows.reduce((s, r) => s + r.balance, 0) } } };
+          },
+        }),
+      },
+      {
+        id: 'pma-fee-revenue', label: 'إيراد أتعاب الإدارة', render: () => renderGenericReport('rp-generic', {
+          title: 'إيراد أتعاب الإدارة', description: 'أتعاب الشركة المحتسَبة خلال الفترة بحسب العقار والمالك (الصافي بلا ضريبة، والضريبة منفصلة).',
+          filters: [{ type: 'period', requireDefault: true }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
+            const rows = await Api.get(`/reports/owners/fee-revenue?${params}`);
+            return {
+              columns: [{ key: 'property_name', label: 'العقار' }, { key: 'owner_name', label: 'المالك' }, { key: 'collections_count', label: 'عدد التحصيلات' }, { key: 'fee_total', label: 'صافي الأتعاب', type: 'money' }, { key: 'vat_total', label: 'الضريبة', type: 'money' }],
+              rows, totals: { label: 'الإجمالي', values: { fee_total: rows.reduce((s, r) => s + r.fee_total, 0), vat_total: rows.reduce((s, r) => s + r.vat_total, 0) } },
+            };
+          },
+        }),
+      },
+      {
+        id: 'pma-collections-by-owner', label: 'التحصيل والمتأخرات بحسب المالك', render: () => renderGenericReport('rp-generic', {
+          title: 'التحصيل والمتأخرات بحسب المالك والعقار', description: 'المحصَّل خلال الفترة منسوباً لكل مالك بقدر حصته، والمتبقي حالياً على فواتير الإيجار المستحقة حتى نهاية الفترة (لا يشمل استحقاقات لم تُفوتَر بعد).',
+          filters: [{ type: 'period', requireDefault: true }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
+            const rows = await Api.get(`/reports/owners/collections-by-owner?${params}`);
+            const sum = (k) => rows.reduce((s, r) => s + r[k], 0);
+            return {
+              columns: [{ key: 'owner_name', label: 'المالك' }, { key: 'property_name', label: 'العقار' }, { key: 'collected', label: 'المحصَّل (شامل الضريبة)', type: 'money' }, { key: 'owner_net', label: 'المقيَّد لأمانة المالك قبل الأتعاب', type: 'money' }, { key: 'outstanding', label: 'المتأخرات', type: 'money' }],
+              rows, totals: { label: 'الإجمالي', values: { collected: sum('collected'), owner_net: sum('owner_net'), outstanding: sum('outstanding') } },
+            };
+          },
+        }),
+      },
+      {
+        id: 'pma-maintenance-open', label: 'الصيانة المفتوحة وتكلفتها', render: () => renderGenericReport('rp-generic', {
+          title: 'الصيانة المفتوحة وتكلفتها', description: 'طلبات الصيانة غير المكتملة وما سُجِّل عليها من تكلفة حتى الآن (مصروفات نيابة عن المالك + تكلفة أمر العمل الفعلية).',
+          filters: [],
+          load: async () => {
+            const rows = await Api.get('/reports/owners/maintenance-open');
+            return {
+              columns: [{ key: 'doc_no', label: 'الرقم' }, { key: 'property_name', label: 'العقار' }, { key: 'unit_code', label: 'الوحدة' }, { key: 'note', label: 'الوصف' }, { key: 'stage_label', label: 'المرحلة' }, { key: 'due_date', label: 'الاستحقاق' }, { key: 'total_cost', label: 'التكلفة', type: 'money' }],
+              rows, totals: { label: 'الإجمالي', values: { total_cost: rows.reduce((s, r) => s + r.total_cost, 0) } },
+            };
+          },
+        }),
+      },
+      {
+        id: 'pma-cash-flow-summary', label: 'ملخص المحصَّل والمصروف والمحوَّل', render: () => renderGenericReport('rp-generic', {
+          title: 'المحصَّل والمصروف والمحوَّل للملّاك', description: 'ملخص عام للفترة: ما حُصِّل من المستأجرين، وما صُرِف نيابة عن الملّاك، وما حُوِّل إليهم.',
+          filters: [{ type: 'period', requireDefault: true }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
+            const d = await Api.get(`/reports/owners/cash-flow-summary?${params}`);
+            return {
+              columns: [{ key: 'label', label: 'البند' }, { key: 'amount', label: 'المبلغ', type: 'money' }],
+              rows: [{ label: 'المحصَّل من المستأجرين (شامل الضريبة)', amount: d.totalCollected }, { label: 'مصروفات نيابة عن الملّاك', amount: d.totalExpensed }, { label: 'المحوَّل للملّاك', amount: d.totalPaidOut }],
+            };
+          },
+        }),
+      },
+      {
+        id: 'pma-leads-conversion', label: 'العملاء المحتملون ومعدل التحويل', render: () => renderGenericReport('rp-generic', {
+          title: 'العملاء المحتملون ومعدل التحويل', description: 'عدد العملاء المحتملين في كل مرحلة ونسبة من وصل منهم إلى عقد — الفترة اختيارية بحسب تاريخ التسجيل.',
+          filters: [{ type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
+            const d = await Api.get(`/reports/owners/leads-conversion?${params}`);
+            const rows = d.byStatus.map((r) => ({ status: OC_LEAD_STATUS_LABELS[r.status] || r.status, n: r.n, pct: d.total > 0 ? (r.n / d.total) * 100 : 0 }));
+            return {
+              columns: [{ key: 'status', label: 'المرحلة' }, { key: 'n', label: 'العدد' }, { key: 'pct', label: 'النسبة', type: 'pct' }],
+              rows, totals: { label: `الإجمالي — معدل التحويل إلى عقد: ${d.conversionRate}%`, values: { n: d.total } },
+            };
+          },
+        }),
+      },
+      {
+        id: 'pma-leasing-commissions', label: 'عمولات التأجير والتجديد', render: () => renderGenericReport('rp-generic', {
+          title: 'عمولات التأجير والتجديد', description: 'عمولات الشركة عن توقيع عقود الإيجار وتجديدها خلال الفترة (صافية بلا ضريبة) — عمولات البيع غير مشمولة في هذه المرحلة.',
+          filters: [{ type: 'period', requireDefault: true }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
+            const rows = await Api.get(`/reports/owners/leasing-commissions?${params}`);
+            return {
+              columns: [{ key: 'entry_date', label: 'التاريخ' }, { key: 'description', label: 'البيان' }, { key: 'commission_amount', label: 'العمولة', type: 'money' }],
+              rows, totals: { label: 'الإجمالي', values: { commission_amount: rows.reduce((s, r) => s + r.commission_amount, 0) } },
+            };
+          },
         }),
       },
     ],

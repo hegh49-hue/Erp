@@ -113,8 +113,18 @@ async function settleCollectionToOwner(client, { invoiceId, collectedAmount, ent
   // ملاحظة: أساس "due" يُحتسَب هنا عند أول تحصيل فقط (لا عند مجرد اعتماد الفاتورة)، إذ أمانة
   // المالك نفسها لا تُقيَّد إلا عند التحصيل الفعلي (انظر تعليق الملف أعلاه) — قرار يحتاج تأكيد
   // المنسّق إن كان "due" يُقصَد به احتساب الأتعاب فور الفوترة بصرف النظر عن التحصيل.
+  // ولأن أساس "due" هو الفاتورة كاملةً، تُحتسَب أتعابه مرة واحدة فقط لكل فاتورة: تحصيل جزئي ثانٍ
+  // لنفس الفاتورة لا يُعيد احتسابها (تسوية سابقة معكوسة بارتجاع شيك لا تُحسَب).
+  let dueFeeAlreadyCharged = false;
+  if (contract.fee_basis === 'due') {
+    const { rows: charged } = await client.query(
+      `SELECT 1 FROM owner_collection_settlements WHERE invoice_id = $1 AND fee_journal_entry_id IS NOT NULL AND reversed = false LIMIT 1`,
+      [invoiceId]
+    );
+    dueFeeAlreadyCharged = charged.length > 0;
+  }
   const feeBase = contract.fee_basis === 'due' ? Number(invoice.total) : totalNetCollected;
-  const feeTotal = await computeFee(contract, feeBase);
+  const feeTotal = dueFeeAlreadyCharged ? 0 : await computeFee(contract, feeBase);
   let feeEntry = null; let feeNet = 0; let feeVat = 0;
   if (feeTotal > 0) {
     const split = splitByTreatment(feeTotal, contract.fee_tax_treatment);
@@ -159,7 +169,15 @@ async function reverseOwnerSettlementsForReceipt(client, { receiptJournalEntryId
     `SELECT * FROM owner_collection_settlements WHERE receipt_journal_entry_id = $1 AND reversed = false`,
     [receiptJournalEntryId]
   );
+  // صف تسوية لكل مالك، لكن قيد التصنيف وقيد الأتعاب مشتركان بين كل ملّاك العقار — فيُعكَس كل
+  // قيد مرة واحدة فقط، لا مرة لكل مالك (وإلا تضاعف العكس في الملكية المشتركة).
+  const reversedEntries = new Set();
   for (const s of rows) {
+    if (reversedEntries.has(s.reclass_journal_entry_id)) {
+      await client.query('UPDATE owner_collection_settlements SET reversed = true WHERE id = $1', [s.id]);
+      continue;
+    }
+    reversedEntries.add(s.reclass_journal_entry_id);
     const { rows: reclassLines } = await client.query('SELECT * FROM journal_lines WHERE entry_id = $1', [s.reclass_journal_entry_id]);
     const reversedReclassLines = reclassLines.map((l) => ({ accountId: l.account_id, entityId: l.entity_id || undefined, debit: Number(l.credit), credit: Number(l.debit) }));
     await postJournalEntry(client, {
@@ -221,7 +239,7 @@ async function postLeasingCommission(client, { leaseId, kind, createdBy, entryDa
   if (vatAmount > 0) lines.push({ accountId: vatAccount.id, debit: 0, credit: vatAmount });
 
   return postJournalEntry(client, {
-    entryDate, description: `عمولة ${kind === 'renewal' ? 'تجديد' : 'تأجير جديد'} - عقد ${lease.lease_no || leaseId}`,
+    entryDate, description: `عمولة ${kind === 'renewal' ? 'تجديد' : 'تأجير جديد'} - عقد ${lease.lease_no || `#${leaseId.slice(0, 8)}`}`,
     sourceType: 'owner_leasing_commission', sourceId: leaseId, createdBy, lines,
   });
 }
@@ -312,7 +330,7 @@ async function approveOwnerPayout(client, { id, approvedBy, entryDate }) {
   if (Number(payout.amount) > balance + 0.01) throw new ApiError(400, `لا يمكن صرف أكثر من رصيد المالك الحالي (${balance})`);
   const ownerAccount = await owners.getOwnerControlAccount(client);
   const entry = await postJournalEntry(client, {
-    entryDate, description: `صرف دفعة لمالك - سند ${id}`,
+    entryDate, description: `صرف دفعة لمالك - سند #${id.slice(0, 8)}`,
     sourceType: 'owner_payout', sourceId: id, createdBy: approvedBy,
     lines: [
       { accountId: ownerAccount.id, entityId: payout.owner_entity_id, debit: payout.amount, credit: 0 },

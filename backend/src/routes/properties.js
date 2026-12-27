@@ -106,11 +106,13 @@ router.get('/:id/owners', staff, asyncHandler(async (req, res) => {
 router.post('/:id/owners', adminOnly, asyncHandler(async (req, res) => {
   const { ownerEntityId, ownershipPercent } = req.body;
   const result = await withTransaction((client) => owners.linkPropertyOwner(client, { propertyId: req.params.id, ownerEntityId, ownershipPercent }));
+  await recovery.logSecurityEvent(pool, { eventType: 'property_owner_linked', userId: req.user.id, email: req.user.username, detail: `ربط مالك ${ownerEntityId} بالعقار ${req.params.id} بنسبة ${ownershipPercent}%` });
   res.status(201).json(result);
 }));
 
 router.delete('/:id/owners/:linkId', adminOnly, asyncHandler(async (req, res) => {
   await withTransaction((client) => owners.unlinkPropertyOwner(client, req.params.linkId));
+  await recovery.logSecurityEvent(pool, { eventType: 'property_owner_unlinked', userId: req.user.id, email: req.user.username, detail: `فصل ملكية ${req.params.linkId} عن العقار ${req.params.id}` });
   res.status(204).end();
 }));
 

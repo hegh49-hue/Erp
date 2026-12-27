@@ -85,9 +85,10 @@ function ocCollectOwnerCustomFields() {
 }
 
 async function loadOcOwnersList() {
-  const rows = await Api.get('/owners');
+  const [rows, balances] = await Promise.all([Api.get('/owners'), Api.get('/reports/owners/owners/balances')]);
+  const balanceById = new Map(balances.map((b) => [b.id, b.balance]));
   document.getElementById('ocOwnersTableBody').innerHTML = rows.map((r) => `
-    <tr><td>${pmDash(r.code)}</td><td>${escapeHtml(r.name)}</td><td>${pmDash(r.extra?.phone)}</td><td>—</td>
+    <tr><td>${pmDash(r.code)}</td><td>${escapeHtml(r.name)}</td><td>${pmDash(r.extra?.phone)}</td><td>${money(balanceById.get(r.id))}</td>
       <td><button class="btn" data-oc-owner-detail="${r.id}">تفاصيل</button></td></tr>`
   ).join('') || '<tr><td colspan="5" style="text-align:center; color:var(--muted);">لا يوجد ملّاك بعد</td></tr>';
   document.querySelectorAll('[data-oc-owner-detail]').forEach((btn) => { btn.onclick = () => openOcOwnerDetail(btn.dataset.ocOwnerDetail); });
@@ -225,7 +226,9 @@ async function loadOcManagementContractsList() {
 // ============================================================================================
 async function renderOwnerExpensesPanel() {
   const panel = document.getElementById('sp-owner-expenses');
-  const [properties, owners, accountsHtml, cashierOptions] = await Promise.all([Api.get('/properties'), Api.get('/owners'), ocAccountOptionsHtml(''), depCashierOptionsHtml('')]);
+  const [properties, owners, accountsHtml, cashierOptions, openMaintenance] = await Promise.all([
+    Api.get('/properties'), Api.get('/owners'), ocAccountOptionsHtml(''), depCashierOptionsHtml(''), Api.get('/reports/owners/maintenance-open'),
+  ]);
   panel.innerHTML = `
     <div class="panel-header"><h2>مصروفات نيابة عن مالك</h2></div>
     <div class="form-card">
@@ -237,7 +240,8 @@ async function renderOwnerExpensesPanel() {
       </div>
       <div class="field-row">
         <div class="field" style="flex:2;"><label>الوصف</label><input id="ocExpDesc"></div>
-        <div class="field"><label>المرجع (رقم طلب الصيانة...)</label><input id="ocExpRef"></div>
+        <div class="field"><label>طلب الصيانة (اختياري)</label><select id="ocExpWorkOrder"><option value="">—</option>${openMaintenance.map((w) => `<option value="${w.id}">${escapeHtml(w.doc_no)}${w.property_name ? ` — ${escapeHtml(w.property_name)} / ${escapeHtml(w.unit_code)}` : ''}</option>`).join('')}</select></div>
+        <div class="field"><label>المرجع (رقم الفاتورة/السند...)</label><input id="ocExpRef"></div>
       </div>
       <div class="field-row">
         <div class="field"><label>حساب الدفع (نقد/بنك)</label><select id="ocExpPayAccount">${accountsHtml}</select></div>
@@ -258,6 +262,7 @@ async function renderOwnerExpensesPanel() {
       await Api.post('/owner-expenses', {
         propertyId, ownerEntityId, amount: Number(document.getElementById('ocExpAmount').value),
         description: document.getElementById('ocExpDesc').value.trim() || undefined,
+        workOrderId: document.getElementById('ocExpWorkOrder').value || undefined,
         referenceNo: document.getElementById('ocExpRef').value.trim() || undefined,
         payAccountId: document.getElementById('ocExpPayAccount').value || undefined,
         payEntityId: document.getElementById('ocExpPayEntity').value || undefined,
@@ -442,6 +447,7 @@ async function openOcLeadDetail(leadId) {
         <div class="field"><label>تاريخ البداية</label><input type="date" id="ocConvertStart" value="${todayISO()}"></div>
         <div class="field"><label>تاريخ النهاية</label><input type="date" id="ocConvertEnd"></div>
         <div class="field"><label>الإيجار (شامل الضريبة)</label><input type="number" step="0.01" id="ocConvertRent"></div>
+        <div class="field"><label>الدورية</label><select id="ocConvertPeriod">${Object.entries(PM_PERIOD_LABELS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></div>
       </div>
       <button class="btn btn-blue" id="ocConvertBtn">تحويل إلى عقد إيجار</button>
     </div>`;
@@ -465,7 +471,8 @@ async function openOcLeadDetail(leadId) {
     if (!propertyUnitId) { pmMsg(msg, false, 'اختر الوحدة'); return; }
     try {
       const result = await Api.post(`/leads/${leadId}/convert`, {
-        propertyUnitId, startDate: document.getElementById('ocConvertStart').value, endDate: document.getElementById('ocConvertEnd').value,
+        propertyUnitIds: [propertyUnitId], periodType: document.getElementById('ocConvertPeriod').value,
+        startDate: document.getElementById('ocConvertStart').value, endDate: document.getElementById('ocConvertEnd').value,
         rentAmount: Number(document.getElementById('ocConvertRent').value),
       });
       alert('تم إنشاء المستأجر والعقد بنجاح');
@@ -479,13 +486,16 @@ async function openOcLeadDetail(leadId) {
 // 6) الصيانة — عرض مُفلتَر من لوحة أوامر العمل العامة (إعادة استخدام كاملة، بلا شاشة جديدة من
 // الصفر؛ طلب صيانة = أمر عمل kind='maintenance' مرتبط بـ refType='property_unit').
 // ============================================================================================
-async function renderPropertyMaintenancePanel() {
-  const panel = document.getElementById('sp-property-maintenance');
+async function ocLoadAllUnits() {
   const properties = await Api.get('/properties');
-  const allUnits = (await Promise.all(properties.map(async (p) => {
+  return (await Promise.all(properties.map(async (p) => {
     const detail = await Api.get(`/properties/${p.id}`);
     return detail.units.map((u) => ({ ...u, property_name: p.name }));
   }))).flat();
+}
+async function renderPropertyMaintenancePanel() {
+  const panel = document.getElementById('sp-property-maintenance');
+  const allUnits = await ocLoadAllUnits();
 
   panel.innerHTML = `
     <div class="panel-header"><h2>طلبات الصيانة (أملاك مُدارة)</h2></div>
@@ -520,10 +530,16 @@ async function renderPropertyMaintenancePanel() {
   await loadOcMaintenanceList();
 }
 
+// بطاقة تفاصيل أمر العمل (woFormCard) تعيش داخل شاشة "أوامر العمل" العامة — تُفتَح تلك الشاشة أولاً.
+async function ocOpenMaintenanceOrder(id) {
+  await openSettingsNode('work-orders');
+  await openWoDetail(id);
+}
 async function loadOcMaintenanceList() {
-  const rows = await Api.get('/work-orders?kind=maintenance');
+  const [rows, units] = await Promise.all([Api.get('/work-orders?kind=maintenance'), ocLoadAllUnits()]);
+  const unitLabels = new Map(units.map((u) => [u.id, `${u.property_name} / ${u.code}`]));
   document.getElementById('ocMaintTableBody').innerHTML = rows.map((r) => `
-    <tr><td>${escapeHtml(r.doc_no)}</td><td>${pmDash(r.ref_id)}</td><td>${pmDash(r.stage_label)}</td><td>${pmDash(r.status)}</td>
-      <td>${pmDash(r.due_date)}</td><td><button class="btn" onclick="openWoDetail('${r.id}')">فتح</button></td></tr>`
+    <tr><td>${escapeHtml(r.doc_no)}</td><td>${pmDash(unitLabels.get(r.ref_id))}</td><td>${pmDash(r.stage_label)}</td><td>${pmDash(r.status)}</td>
+      <td>${pmDash(r.due_date)}</td><td><button class="btn" onclick="ocOpenMaintenanceOrder('${r.id}')">فتح</button></td></tr>`
   ).join('') || '<tr><td colspan="6" style="text-align:center; color:var(--muted);">لا توجد طلبات صيانة بعد</td></tr>';
 }

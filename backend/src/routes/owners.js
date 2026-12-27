@@ -52,6 +52,7 @@ router.put('/:id', adminOnly, asyncHandler(async (req, res) => {
     if (customFieldValues) await customFields.setValues(client, 'owner', req.params.id, customFieldValues);
     return owner;
   });
+  await recovery.logSecurityEvent(pool, { eventType: 'owner_updated', userId: req.user.id, email: req.user.username, detail: `تعديل بيانات المالك "${result.name}"${bankName != null || ibanAccount != null ? ' (شمل الحساب البنكي/الآيبان)' : ''}` });
   res.json(result);
 }));
 
