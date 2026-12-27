@@ -437,20 +437,22 @@ async function openCrForm() {
   const card = document.getElementById('crFormCard');
   card.style.display = 'block';
   crSelectedInvoices = {};
-  const customers = await scLoadCustomers();
+  const [customers, cashierOptions] = await Promise.all([scLoadCustomers(), depCashierOptionsHtml('')]);
   card.innerHTML = `
     <h3>سند قبض جديد</h3>
     <div class="field-row">
       <div class="field"><label>العميل</label><select id="crCustomer">${scCustomerOptionsHtml(customers)}</select></div>
       <div class="field"><label>التاريخ</label><input type="date" id="crDate" value="${todayISO()}"></div>
       <div class="field"><label>المبلغ</label><input type="number" step="0.01" id="crAmount"></div>
-      <div class="field"><label>الحساب</label><select id="crAccount"><option value="1010">البنك (1010)</option></select></div>
+      <div class="field"><label>الحساب</label><select id="crAccount"><option value="1010">البنك (1010)</option><option value="1000">نقداً (1000)</option></select></div>
+      <div class="field" id="crCashierWrap" style="display:none;"><label>الصندوق المستلم</label><select id="crCashier"><option value="">—</option>${cashierOptions}</select></div>
     </div>
     <div class="field"><label>بيان</label><input id="crDescription"></div>
     <div id="crOpenInvoicesWrap"><p style="color:var(--muted); font-size:12.5px;">اختر العميل لعرض فواتيره المفتوحة وتخصيص السند عليها (اختياري).</p></div>
     <div style="margin-top:12px; display:flex; gap:8px;"><button class="btn btn-blue" id="crSaveBtn">تسجيل السند</button><button class="btn" id="crCancelFormBtn">إغلاق</button></div>
     <div id="crFormMsg" class="msg" style="display:none; margin-top:8px;"></div>`;
   document.getElementById('crCustomer').onchange = loadCrOpenInvoices;
+  document.getElementById('crAccount').onchange = (e) => { document.getElementById('crCashierWrap').style.display = e.target.value === '1000' ? 'block' : 'none'; };
   document.getElementById('crCancelFormBtn').onclick = () => { card.style.display = 'none'; };
   document.getElementById('crSaveBtn').onclick = saveCustomerReceipt;
 }
@@ -489,9 +491,12 @@ async function saveCustomerReceipt() {
   const allocations = Object.entries(crSelectedInvoices).filter(([, amt]) => amt > 0).map(([invoiceId, amt]) => ({ invoiceId, amount: amt }));
   const allocatedSum = allocations.reduce((s, a) => s + a.amount, 0);
   if (allocations.length > 0 && Math.abs(allocatedSum - amount) > 0.01) { pcMsg(msg, false, `مجموع التخصيص (${money(allocatedSum)}) يجب أن يساوي مبلغ السند (${money(amount)}) بالضبط`); return; }
+  const receiptAccountCode = document.getElementById('crAccount').value;
+  const cashierId = document.getElementById('crCashier').value || undefined;
+  if (receiptAccountCode === '1000' && !cashierId) { pcMsg(msg, false, 'اختر الصندوق المستلم للنقد'); return; }
   try {
     await Api.post(`/customers/${customerId}/receipts`, {
-      amount, receiptAccountCode: document.getElementById('crAccount').value, entryDate: document.getElementById('crDate').value,
+      amount, receiptAccountCode, cashierId, entryDate: document.getElementById('crDate').value,
       description: document.getElementById('crDescription').value || undefined, allocations: allocations.length > 0 ? allocations : undefined,
     });
     pcMsg(msg, true, 'تم تسجيل السند');

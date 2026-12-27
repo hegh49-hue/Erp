@@ -63,7 +63,10 @@ router.get('/:id', asyncHandler(async (req, res) => {
 router.post('/', asyncHandler(async (req, res) => {
   const { name, phone, notes, customerType, vehicleType, tradeName, vatNumber, crNumber, address, salonSensitiveNotes } = req.body;
   if (!name) throw new ApiError(400, 'اسم العميل مطلوب');
-  const finalType = customerType === 'delivery_rider' ? 'delivery_rider' : 'regular';
+  // 'tenant' (طلب K، إدارة الأملاك) — مستأجر وحدة/عقار، يُبنى على بطاقة العميل نفسها بلا أي حقل
+  // سريري/قطاعي إضافي (نفس ما تحتاجه بطاقة العميل أصلاً: اسم النشاط/الرقم الضريبي/السجل
+  // التجاري/العنوان، كلها موجودة أدناه).
+  const finalType = customerType === 'delivery_rider' ? 'delivery_rider' : customerType === 'tenant' ? 'tenant' : 'regular';
   const account = await getCustomerControlAccount(pool);
   const { rows: countRows } = await pool.query('SELECT COUNT(*)::int AS n FROM subledger_entities WHERE control_account_id = $1', [account.id]);
   const code = `CUST-${countRows[0].n + 1}`;
@@ -92,7 +95,7 @@ router.put('/:id', asyncHandler(async (req, res) => {
   const account = await getCustomerControlAccount(pool);
   const { rows: existing } = await pool.query('SELECT * FROM subledger_entities WHERE id = $1 AND control_account_id = $2', [id, account.id]);
   if (!existing[0]) throw new ApiError(404, 'عميل غير موجود');
-  const finalType = customerType === 'delivery_rider' ? 'delivery_rider' : 'regular';
+  const finalType = customerType === 'delivery_rider' ? 'delivery_rider' : customerType === 'tenant' ? 'tenant' : 'regular';
   // Only overwritten when the caller holds the view permission too — otherwise a redacted
   // GET-then-PUT round trip (the frontend edit form) would silently wipe the real notes with
   // the null placeholder redactSensitiveCustomerFields sends to unprivileged viewers.
@@ -127,12 +130,13 @@ router.put('/:id', asyncHandler(async (req, res) => {
 // allocation existed anywhere before this (migration 034).
 router.post('/:id/receipts', staff, asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const { amount, receiptAccountCode, entryDate, description, allocations } = req.body;
+  const { amount, receiptAccountCode, entryDate, description, allocations, cashierId } = req.body;
   const amt = Number(amount);
   if (!amt || amt <= 0) throw new ApiError(400, 'مبلغ السند مطلوب ويجب أن يكون أكبر من صفر');
-  // '1010' (البنك) only for now — same reasoning as suppliers.js's payments: '1000' (النقدية)
-  // needs a specific cashbox entityId this generic action has no natural value for.
-  if (receiptAccountCode !== '1010') throw new ApiError(400, 'قبض العملاء متاح حالياً عبر حساب البنك (1010) فقط');
+  // '1000' (النقدية — طلب K، إدارة الأملاك: تحصيل إيجار نقداً) يحتاج cashierId كعنصر تحليلي؛
+  // '1010' (البنك) لا يحتاج شيئاً كالسابق.
+  if (!['1000', '1010'].includes(receiptAccountCode)) throw new ApiError(400, 'قبض العملاء متاح عبر حساب النقدية (1000) أو البنك (1010) فقط');
+  if (receiptAccountCode === '1000' && !cashierId) throw new ApiError(400, 'يرجى اختيار الصندوق/الكاشير المستلم للنقدية');
   if (!entryDate) throw new ApiError(400, 'تاريخ السند مطلوب');
   if (Array.isArray(allocations) && allocations.length > 0) {
     const allocTotal = allocations.reduce((s, a) => s + (Number(a.amount) || 0), 0);
@@ -152,14 +156,14 @@ router.post('/:id/receipts', staff, asyncHandler(async (req, res) => {
       sourceId: id,
       createdBy: req.user.id,
       lines: [
-        { accountId: payAccount.id, debit: amt, credit: 0 },
+        { accountId: payAccount.id, debit: amt, credit: 0, entityId: receiptAccountCode === '1000' ? cashierId : undefined },
         { accountId: arAccount.id, debit: 0, credit: amt, entityId: id },
       ],
     });
     if (Array.isArray(allocations)) {
       for (const a of allocations) {
         if (!a.invoiceId || !(Number(a.amount) > 0)) continue;
-        const { rows: invRows } = await client.query(`SELECT id FROM pos_invoices WHERE id = $1 AND customer_id = $2 AND doc_type = 'sale'`, [a.invoiceId, id]);
+        const { rows: invRows } = await client.query(`SELECT id FROM pos_invoices WHERE id = $1 AND customer_id = $2 AND doc_type = 'sale' AND (invoice_kind IS NULL OR invoice_kind <> 'reservation_deposit')`, [a.invoiceId, id]);
         if (!invRows[0]) throw new ApiError(400, 'إحدى الفواتير المخصَّصة لا تخص هذا العميل');
         await client.query('INSERT INTO customer_receipt_allocations (journal_entry_id, invoice_id, allocated_amount) VALUES ($1,$2,$3)', [entry.id, a.invoiceId, a.amount]);
       }
@@ -171,6 +175,12 @@ router.post('/:id/receipts', staff, asyncHandler(async (req, res) => {
 
 // Every posted sale invoice for this customer, minus any posted credit notes against it, minus
 // amounts already allocated from a receipt — mirrors suppliers.js's GET /:id/open-invoices.
+// Excludes invoice_kind='reservation_deposit' rows (deposits.js's recordAdvanceDeposit/
+// recordTrustDeposit/recordPackageDeposit/recordLeaseSecurityDeposit...): those are printable
+// receipt documents for cash already collected into a liability account (Dr cash / Cr 2200 or
+// 2300), never an AR debit, so they are never real open debt — found while building Request K
+// when a lease security-deposit invoice (a real tenant subledger entity, unlike most prior
+// deposit callers) surfaced in this list even though it was fully paid at signing.
 router.get('/:id/open-invoices', staff, asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { rows } = await pool.query(
@@ -178,7 +188,7 @@ router.get('/:id/open-invoices', staff, asyncHandler(async (req, res) => {
        COALESCE((SELECT SUM(cn.total) FROM pos_invoices cn WHERE cn.original_invoice_id = inv.id AND cn.doc_type = 'credit_note'), 0) AS returned_total,
        COALESCE((SELECT SUM(a.allocated_amount) FROM customer_receipt_allocations a WHERE a.invoice_id = inv.id), 0) AS allocated_total
      FROM pos_invoices inv
-     WHERE inv.customer_id = $1 AND inv.doc_type = 'sale'
+     WHERE inv.customer_id = $1 AND inv.doc_type = 'sale' AND (inv.invoice_kind IS NULL OR inv.invoice_kind <> 'reservation_deposit')
      ORDER BY inv.business_date`,
     [id]
   );

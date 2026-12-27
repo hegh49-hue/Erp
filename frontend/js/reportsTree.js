@@ -1526,6 +1526,98 @@ const REPORTS_TREE = [
     ],
   },
   {
+    id: 'property-management', label: 'تقارير إدارة الأملاك والإيجارات', bizTypes: ['property_management'], children: [
+      {
+        id: 'pm-rent-roll', label: 'قائمة العقود (Rent Roll)', render: () => renderGenericReport('rp-generic', {
+          title: 'قائمة العقود (Rent Roll)', description: 'كل عقود الإيجار بحالتها، وحداتها، إيجارها الأساسي ودوريته.',
+          filters: [],
+          load: async () => {
+            const rows = await Api.get('/reports/properties/rent-roll');
+            return {
+              columns: [{ key: 'lease_no', label: 'رقم العقد' }, { key: 'tenant_name', label: 'المستأجر' }, { key: 'units_label', label: 'الوحدات' }, { key: 'base_rent', label: 'الإيجار الأساسي', type: 'money' }, { key: 'period_type', label: 'الدورية' }, { key: 'start_date', label: 'البداية' }, { key: 'end_date', label: 'النهاية' }, { key: 'status', label: 'الحالة' }],
+              rows,
+            };
+          },
+        }),
+      },
+      {
+        id: 'pm-occupancy', label: 'الإشغال والشواغر', render: () => renderGenericReport('rp-generic', {
+          title: 'الإشغال والشواغر', description: 'عدد الوحدات المؤجَّرة والشاغرة وتحت الصيانة لكل ملك، ونسبة الإشغال الكلية.',
+          filters: [],
+          load: async () => {
+            const data = await Api.get('/reports/properties/occupancy');
+            return {
+              columns: [{ key: 'property_name', label: 'الملك' }, { key: 'total_units', label: 'إجمالي الوحدات' }, { key: 'leased_units', label: 'المؤجَّرة' }, { key: 'vacant_units', label: 'الشاغرة' }, { key: 'maintenance_units', label: 'تحت الصيانة' }, { key: 'occupancy_percent', label: 'نسبة الإشغال %' }],
+              rows: data.properties, totals: { label: `الإشغال الكلي: ${data.overallOccupancyPercent ?? '—'}%`, values: {} },
+            };
+          },
+        }),
+      },
+      {
+        id: 'pm-income-due-vs-collected', label: 'الإيراد المستحق مقابل المحصَّل', render: () => renderGenericReport('rp-generic', {
+          title: 'الإيراد المستحق مقابل المحصَّل', description: 'استحقاقات الإيجار (إيجار/غرامة/إيجار نسبي) خلال الفترة مقابل ما حُصِّل منها فعلياً.',
+          filters: [{ type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
+            const data = await Api.get(`/reports/properties/income-due-vs-collected?${params}`);
+            return {
+              columns: [{ key: 'lease_no', label: 'العقد' }, { key: 'tenant_name', label: 'المستأجر' }, { key: 'due_date', label: 'الاستحقاق' }, { key: 'amount', label: 'المبلغ', type: 'money' }, { key: 'status', label: 'الحالة' }, { key: 'collected', label: 'المحصَّل', type: 'money' }],
+              rows: data.rows, totals: { label: `مستحق: ${money(data.totalDue)} — محصَّل: ${money(data.totalCollected)} — متبقٍّ: ${money(data.totalOutstanding)}`, values: {} },
+            };
+          },
+        }),
+      },
+      {
+        id: 'pm-cheques-due', label: 'الشيكات المستحقة قريباً', render: () => renderGenericReport('rp-generic', {
+          title: 'الشيكات المستحقة قريباً', description: 'شيكات بحوزتنا أو مودَعة بالبنك لم تُحصَّل بعد، مستحقة خلال عدد الأيام المحدَّد.',
+          filters: [{ type: 'number', key: 'days', label: 'خلال كم يوماً', default: 30 }],
+          load: async (v) => {
+            const rows = await Api.get(`/reports/properties/cheques-due?days=${v.days || 30}`);
+            return { columns: [{ key: 'cheque_number', label: 'رقم الشيك' }, { key: 'tenant_name', label: 'المستأجر' }, { key: 'lease_no', label: 'العقد' }, { key: 'bank_name', label: 'البنك' }, { key: 'amount', label: 'المبلغ', type: 'money' }, { key: 'due_date', label: 'الاستحقاق' }, { key: 'days_left', label: 'الأيام المتبقية' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'pm-cheques-bounced', label: 'الشيكات المرتجعة', render: () => renderGenericReport('rp-generic', {
+          title: 'الشيكات المرتجعة', description: 'شيكات ارتجعت خلال الفترة.',
+          filters: [{ type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
+            const rows = await Api.get(`/reports/properties/cheques-bounced?${params}`);
+            return { columns: [{ key: 'cheque_number', label: 'رقم الشيك' }, { key: 'tenant_name', label: 'المستأجر' }, { key: 'lease_no', label: 'العقد' }, { key: 'bank_name', label: 'البنك' }, { key: 'amount', label: 'المبلغ', type: 'money' }, { key: 'updated_at', label: 'تاريخ الارتجاع' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'pm-expiring-soon', label: 'العقود المنتهية قريباً', render: () => renderGenericReport('rp-generic', {
+          title: 'العقود المنتهية قريباً', description: 'عقود نشِطة سينتهي أجلها خلال عدد الأيام المحدَّد.',
+          filters: [{ type: 'number', key: 'days', label: 'خلال كم يوماً', default: 90 }],
+          load: async (v) => {
+            const rows = await Api.get(`/reports/properties/expiring-soon?days=${v.days || 90}`);
+            return { columns: [{ key: 'lease_no', label: 'العقد' }, { key: 'tenant_name', label: 'المستأجر' }, { key: 'end_date', label: 'تاريخ الانتهاء' }, { key: 'days_left', label: 'الأيام المتبقية' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'pm-percentage-rent', label: 'الإيجار النسبي المستحق من المبيعات', render: () => renderGenericReport('rp-generic', {
+          title: 'الإيجار النسبي المستحق من المبيعات', description: 'كل استحقاقات الإيجار النسبي المسجَّلة خلال الفترة (مسودة أو معتمدة).',
+          filters: [{ type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
+            const rows = await Api.get(`/reports/properties/percentage-rent?${params}`);
+            return { columns: [{ key: 'lease_no', label: 'العقد' }, { key: 'tenant_name', label: 'المستأجر' }, { key: 'period_start', label: 'الفترة' }, { key: 'amount', label: 'المبلغ', type: 'money' }, { key: 'status', label: 'الحالة' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'pm-note-reused', label: 'ملاحظة: كشف حساب المستأجر وأعمار الديون وملخص ضريبة المخرجات', render: () => renderGenericReport('rp-generic', {
+          title: 'تقارير مُعاد استخدامها من شاشة العملاء', available: false,
+          unavailableReason: 'كشف حساب المستأجر، وأعمار ديونه، وملخص ضريبة المخرجات، تقارير عامة موجودة أصلاً في "تقارير العملاء" (المستأجر عميل عادي بنوع "مستأجر") — لا تكرار لها هنا؛ افتحها من هناك.',
+        }),
+      },
+    ],
+  },
+  {
     id: 'fuel-station', label: 'تقارير محطة الوقود', bizTypes: ['fuel_station'], children: [
       {
         id: 'fuel-sales-by-nozzle', label: 'المبيعات بحسب الطرمبة/المضخة/الخزان/الكاشير', render: () => renderGenericReport('rp-generic', {
