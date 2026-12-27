@@ -2,7 +2,7 @@ const express = require('express');
 const { pool, withTransaction } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { postJournalEntry, accountBalance } = require('../services/accounting');
-const { getAccountByCode, getInventoryControlAccount, getStockBalance, upsertStockBalance, receiveStock, issueStock } = require('../services/inventory');
+const { getAccountByCode, getInventoryControlAccount, getStockBalance, upsertStockBalance, receiveStock, issueStock, adjustStock } = require('../services/inventory');
 const { requireRole } = require('../middleware/auth');
 const recovery = require('../services/recovery');
 const backup = require('../services/backup');
@@ -324,47 +324,10 @@ router.post('/items/:id/adjust', adminOnly, asyncHandler(async (req, res) => {
   if (!itemRows[0]) throw new ApiError(404, 'صنف غير موجود');
   if (!itemRows[0].is_stock_tracked) throw new ApiError(400, 'هذا صنف خدمي ولا يُدار كمخزون');
   const result = await withTransaction(async (client) => {
-    const invAccount = await getInventoryControlAccount(client);
-    const varianceAccount = await getAccountByCode(client, '5900');
     const moveDate = date || new Date().toISOString().slice(0, 10);
     const factor = unitId ? await itemFactorToStock(client, itemRows[0], unitId) : 1;
     const delta = Number(qty) * factor;
-    const current = await getStockBalance(client, id, warehouseId);
-    let value;
-    if (delta > 0) {
-      value = delta * Number(current.avg_cost);
-      await upsertStockBalance(client, { itemId: id, warehouseId, qty: Number(current.qty) + delta, avgCost: current.avg_cost });
-      await client.query(
-        `INSERT INTO stock_moves (item_id, warehouse_id, move_type, qty, unit_cost, ref_type, move_date, note, created_by)
-         VALUES ($1,$2,'adjustment_in',$3,$4,'manual_adjustment',$5,$6,$7)`,
-        [id, warehouseId, delta, current.avg_cost, moveDate, note || null, req.user.id]
-      );
-    } else {
-      const outQty = -delta;
-      if (Number(current.qty) < outQty) throw new ApiError(400, 'الكمية المتوفرة غير كافية لهذه التسوية');
-      value = outQty * Number(current.avg_cost);
-      await upsertStockBalance(client, { itemId: id, warehouseId, qty: Number(current.qty) - outQty, avgCost: current.avg_cost });
-      await client.query(
-        `INSERT INTO stock_moves (item_id, warehouse_id, move_type, qty, unit_cost, ref_type, move_date, note, created_by)
-         VALUES ($1,$2,'adjustment_out',$3,$4,'manual_adjustment',$5,$6,$7)`,
-        [id, warehouseId, outQty, current.avg_cost, moveDate, note || null, req.user.id]
-      );
-    }
-    let entry = null;
-    if (value > 0) {
-      const lines = delta > 0
-        ? [{ accountId: invAccount.id, debit: value, credit: 0, entityId: warehouseId }, { accountId: varianceAccount.id, debit: 0, credit: value }]
-        : [{ accountId: varianceAccount.id, debit: value, credit: 0 }, { accountId: invAccount.id, debit: 0, credit: value, entityId: warehouseId }];
-      entry = await postJournalEntry(client, {
-        entryDate: moveDate,
-        description: note || 'تسوية مخزون يدوية',
-        sourceType: 'inventory_adjustment',
-        sourceId: id,
-        createdBy: req.user.id,
-        lines,
-      });
-    }
-    return { entry };
+    return adjustStock(client, { itemId: id, warehouseId, qty: delta, moveDate, note, createdBy: req.user.id, sourceType: 'inventory_adjustment', sourceId: id });
   });
   res.status(201).json(result);
 }));

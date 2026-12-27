@@ -9,6 +9,7 @@ async function initPosSell() {
   populatePosWarehouseSelect();
   populatePosPayMethod();
   populatePosSalespersonSelect();
+  await populatePosFuelNozzleCache();
   renderPosCategories();
   renderPosQuickSellRow();
   renderPosItemsGrid();
@@ -41,6 +42,9 @@ async function populatePosSalespersonSelect() {
 function posStaffOptionsHtml(selectedId) {
   return '<option value="">—</option>' + posSalonStaffCache.map((e) => `<option value="${e.id}" ${e.id === selectedId ? 'selected' : ''}>${escapeHtml(e.name)}</option>`).join('');
 }
+function posNozzleOptionsHtml(selectedId) {
+  return '<option value="">اختر الطرمبة...</option>' + posFuelOpenReadingsCache.map((r) => `<option value="${r.nozzle_id}" ${r.nozzle_id === selectedId ? 'selected' : ''}>${escapeHtml(r.pump_code)} / ${escapeHtml(r.nozzle_code)}</option>`).join('');
+}
 
 async function populateCashierSelect() {
   const sel = document.getElementById('posCashierSelect');
@@ -59,7 +63,23 @@ document.getElementById('posCashierSelect').addEventListener('change', async (e)
       populateCashierSelect();
     }
   }
+  await populatePosFuelNozzleCache();
+  renderPosCart();
 });
+// الطرمبات ذات قراءة عدّاد مفتوحة حالياً على شفت هذا الكاشير (طلب J، محطة الوقود) — فقط لهذا
+// النشاط. فارغة دوماً لغير محطات الوقود، فلا يظهر أي اختيار طرمبة في السلة إطلاقاً لهم.
+let posFuelOpenReadingsCache = [];
+async function populatePosFuelNozzleCache() {
+  posFuelOpenReadingsCache = [];
+  if (companyCache?.business_type !== 'fuel_station') return;
+  const cashierId = document.getElementById('posCashierSelect').value;
+  if (!cashierId || cashierId === '__new__') return;
+  try {
+    const shift = await Api.get(`/pos/shifts/open/${cashierId}`);
+    if (!shift) return;
+    posFuelOpenReadingsCache = await Api.get(`/fuel/nozzles/open-readings?cashierShiftId=${shift.id}`);
+  } catch { /* لا شفت مفتوح — لا طرمبات متاحة، ليس خطأً يستحق إزعاج الكاشير */ }
+}
 function populatePosWarehouseSelect() {
   const sel = document.getElementById('posWarehouseSelect');
   const cur = sel.value;
@@ -155,7 +175,7 @@ function addToPosCart(item, qty) {
     id: item.id, name: item.name, price: Number(item.price), taxable: item.taxable, qty: addQty,
     tracked: item.is_stock_tracked && !isBomItem, isBom: isBomItem, avail: item.totalQty,
     unitId: item.sell_unit_id || null, unitLabel: item.sell_unit_name || item.unit,
-    usesBatches: !!item.uses_batches, batchId: null, staffEntityId: null,
+    usesBatches: !!item.uses_batches, batchId: null, staffEntityId: null, nozzleId: null,
   });
   renderPosCart();
 }
@@ -291,9 +311,11 @@ function renderPosCart() {
       const row = document.createElement('div');
       row.className = 'cart-row';
       const isSalon = companyCache?.business_type === 'beauty_salon';
+      const isFuelStation = companyCache?.business_type === 'fuel_station';
       row.innerHTML = `<div style="flex:1;"><div class="cn">${escapeHtml(c.name)}</div><div class="mono" style="font-size:11px; color:var(--muted);">${money(c.price)}${c.unitLabel ? ' / ' + escapeHtml(c.unitLabel) : ''}</div>
           ${c.usesBatches ? `<div class="pos-batch-picker" data-item="${c.id}" style="margin-top:4px;"><select class="pos-batch-select" style="width:100%; font-size:11px;"><option value="">...جارِ تحميل الرولات/الدفعات</option></select></div>` : ''}
-          ${isSalon && posSalonStaffCache.length ? `<select class="pos-staff-select" style="width:100%; font-size:11px; margin-top:4px;">${posStaffOptionsHtml(c.staffEntityId)}</select>` : ''}</div>
+          ${isSalon && posSalonStaffCache.length ? `<select class="pos-staff-select" style="width:100%; font-size:11px; margin-top:4px;">${posStaffOptionsHtml(c.staffEntityId)}</select>` : ''}
+          ${isFuelStation && posFuelOpenReadingsCache.length ? `<select class="pos-nozzle-select" style="width:100%; font-size:11px; margin-top:4px;">${posNozzleOptionsHtml(c.nozzleId)}</select>` : ''}</div>
         <div class="qty-ctrl">
           <input type="number" min="0" step="0.001" value="${c.qty}" class="cart-qty-input" style="width:64px; text-align:center;">
           <button data-d="0.5">+0.5</button><button data-d="1">+1</button><button data-d="2">+2</button><button data-d="-1">−</button>
@@ -307,6 +329,8 @@ function renderPosCart() {
       }
       const staffSelect = row.querySelector('.pos-staff-select');
       if (staffSelect) staffSelect.onchange = (e) => { c.staffEntityId = e.target.value || null; };
+      const nozzleSelect = row.querySelector('.pos-nozzle-select');
+      if (nozzleSelect) nozzleSelect.onchange = (e) => { c.nozzleId = e.target.value || null; };
       list.appendChild(row);
     });
   }
@@ -346,7 +370,7 @@ document.getElementById('posCheckoutBtn').onclick = async () => {
     cashierId, warehouseId, payMethod, payEntityId, payMethodLabel,
     orderType: document.getElementById('posOrderType').value,
     orderSource: document.getElementById('posOrderSource').value,
-    items: posCart.map((c) => ({ itemId: c.id, qty: c.qty, unitId: c.unitId || undefined, batchId: c.batchId || undefined, manualDiscountPercent: parseFloat(document.getElementById('posManualDiscountPercent')?.value) || 0, staffEntityId: c.staffEntityId || undefined })),
+    items: posCart.map((c) => ({ itemId: c.id, qty: c.qty, unitId: c.unitId || undefined, batchId: c.batchId || undefined, manualDiscountPercent: parseFloat(document.getElementById('posManualDiscountPercent')?.value) || 0, staffEntityId: c.staffEntityId || undefined, nozzleId: c.nozzleId || undefined })),
     customerId: posSelectedCustomer?.id || null,
     loyaltyPointsToRedeem: redeemInput ? parseInt(redeemInput.value, 10) || 0 : 0,
     customerName: document.getElementById('posOrderCustomerName').value.trim(),
@@ -405,6 +429,11 @@ document.getElementById('posCheckoutBtn').onclick = async () => {
     // never a reason to undo the sale (fabric/tailoring — see services/posCheckout.js).
     if (invoice.dyeLotWarnings?.length) {
       alert('تنبيه: تم البيع من أكثر من دفعة/رول بأرقام دفعة صبغ مختلفة لنفس الصنف:\n' + invoice.dyeLotWarnings.map((w) => `${w.name}: ${w.lots.join(' / ')}`).join('\n'));
+    }
+    // تنبيه عدم تطابق سعر اللتر المباع مع سعر القراءة المفتوحة على الطرمبة (محطة وقود) — غير
+    // معطِّل للبيع، فقط تنبيه للمراجعة (نفس نمط belowCostWarnings أعلاه).
+    if (invoice.priceMismatchWarnings?.length) {
+      alert('تنبيه: سعر البيع يختلف عن السعر المعتمد على قراءة الطرمبة:\n' + invoice.priceMismatchWarnings.map((w) => `${w.name}: السعر المباع ${w.soldAt.toFixed(2)} / سعر القراءة المعتمد ${w.approvedAt.toFixed(2)}`).join('\n'));
     }
     // استخدام قسيمة/رصيد عميل على هذه الفاتورة (طلب E، مرحلة 2) — فقط للبيع الآجل (نفس قيد
     // تسوية الدفعة المقدمة لأمر بيع، انظر services/deposits.js's redeemVoucher لشرح السبب)؛
@@ -984,6 +1013,8 @@ async function renderCurrentShift(cashierId) {
       <h3 style="font-size:13px; margin:6px 0 8px 0;">1. رصيد العهدة النقدية (الافتتاحي)</h3>
       <div class="stat-cards"><div class="stat-card"><div class="label">مُدخل عند فتح الشفت — للعرض فقط، غير مُدرج في حساب الفارق أدناه</div><div class="value mono">${money(shift.opening_float)}</div></div></div>
 
+      <div id="shFuelReadings"></div>
+
       <h3 style="font-size:13px; margin:14px 0 8px 0;">2. عدّ النقدية حسب الفئة</h3>
       <div id="shDenomRows"></div>
       <div class="lines-total"><span>إجمالي المعدود نقداً</span><span class="mono" id="shDenomSum">0.00</span></div>
@@ -1057,6 +1088,10 @@ async function renderCurrentShift(cashierId) {
   document.getElementById('shNetworkCounted').addEventListener('input', updateTotals);
   document.getElementById('shTransfersAmount').addEventListener('input', updateTotals);
   updateTotals();
+
+  // قراءات عدّاد الطرمبات (طلب J، محطة الوقود) — فقط لهذا النشاط، بلا أي تغيير لغير محطات
+  // الوقود. يُفتح ويُغلَق على نفس الشفت (cashier_shifts) بلا أي مفهوم "شفت" مواز.
+  if (companyCache?.business_type === 'fuel_station') await renderShiftFuelReadings(shift);
 
   document.getElementById('shCloseBtn').onclick = async () => {
     const denomValues = {};
