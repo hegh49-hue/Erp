@@ -106,20 +106,20 @@ router.get('/transactions/:id', staff, asyncHandler(async (req, res) => {
 }));
 
 router.post('/transactions/:id/onbehalf-expenses', staff, asyncHandler(async (req, res) => {
-  const { customerEntityId, authority, amount, referenceNo, payMethodLabel, cashierId } = req.body;
+  const { customerEntityId, authority, amount, referenceNo, payMethodLabel, cashierId, businessDateOverride } = req.body;
   const result = await withTransaction((client) => gov.recordOnbehalfExpense(client, {
-    workOrderId: req.params.id, customerEntityId, authority, amount: Number(amount), referenceNo, payMethodLabel, cashierId, createdBy: req.user.id,
+    workOrderId: req.params.id, customerEntityId, authority, amount: Number(amount), referenceNo, payMethodLabel, cashierId, businessDateOverride, user: req.user,
   }));
   await recovery.logSecurityEvent(pool, { eventType: 'onbehalf_expense_recorded', userId: req.user.id, email: req.user.username, detail: `تسجيل مصروف نيابة عن عميل (${authority}) ${amount}` });
   res.status(201).json(result);
 }));
 
 router.post('/transactions/:id/invoice', staff, asyncHandler(async (req, res) => {
-  const { cashierId, payMethod, payEntityId, payMethodLabel, isFullTaxInvoice, drawFromTrustDepositId } = req.body;
+  const { cashierId, payMethod, payEntityId, payMethodLabel, isFullTaxInvoice, drawFromTrustDepositId, businessDateOverride } = req.body;
   const result = await withTransaction(async (client) => {
     const company = await getCompany(client);
     return gov.invoiceTransaction(client, {
-      workOrderId: req.params.id, cashierId, payMethod, payEntityId, payMethodLabel, isFullTaxInvoice, drawFromTrustDepositId, createdBy: req.user.id, company,
+      workOrderId: req.params.id, cashierId, payMethod, payEntityId, payMethodLabel, isFullTaxInvoice, drawFromTrustDepositId, businessDateOverride, user: req.user, company,
     });
   });
   await recovery.logSecurityEvent(pool, { eventType: 'govt_transaction_invoiced', userId: req.user.id, email: req.user.username, detail: `فوترة معاملة (${result.invoice.total})` });

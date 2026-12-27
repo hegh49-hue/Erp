@@ -10,7 +10,7 @@ const demoDataService = require('../services/demoData/demoDataService');
 const router = express.Router();
 router.use(requireRole('admin'));
 
-const AVAILABLE_TEMPLATES = ['retail', 'restaurant', 'apparel', 'produce', 'fabric_tailoring'];
+const AVAILABLE_TEMPLATES = ['retail', 'restaurant', 'apparel', 'produce', 'fabric_tailoring', 'govt_office'];
 
 router.get('/status', asyncHandler(async (req, res) => {
   const { pool } = require('../db/pool');

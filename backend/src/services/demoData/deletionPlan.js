@@ -23,6 +23,13 @@ const DELETION_PLAN = [
   { kind: 'deleteVia', table: 'reservation_payments', column: 'invoice_id', viaTable: 'pos_invoices' },
   { kind: 'deleteVia', table: 'supplier_payment_allocations', column: 'invoice_id', viaTable: 'purchase_invoices' },
 
+  // طلب G (مكتب الخدمات): onbehalf_expenses/document_custody يشيران إلى work_orders (قسم 5)
+  // وonbehalf_expenses أيضاً إلى pos_invoices (قسم 2) بلا CASCADE على أيٍّ منهما — كلاهما موسوم
+  // بعمود is_demo خاص به (مستند مستقل أنشأه القالب مباشرة، لا تابع)، فيُحذف بـ delete عادي هنا
+  // قبل كليهما، لا بـ deleteVia.
+  { kind: 'delete', table: 'onbehalf_expenses' },
+  { kind: 'delete', table: 'document_custody' },
+
   // ---------- 1) دورة المشتريات: المردود يشير لفاتورة الشراء RESTRICT، والفاتورة لأمر الشراء
   // RESTRICT، والأمر لطلب التسعير أو عرض المورّد RESTRICT، وعرض المورّد لطلب عرض الأسعار
   // RESTRICT. كل *_lines تابعة CASCADE من جذرها فلا تحتاج خطوة خاصة. ----------
@@ -78,6 +85,12 @@ const DELETION_PLAN = [
   { kind: 'delete', table: 'stock_counts' },
   { kind: 'delete', table: 'promotions' },
   { kind: 'delete', table: 'commission_rules' },
+  // طلب G: recurring_contracts (CASCADE إلى recurring_contract_runs الخاصة بها) وcustomer_
+  // documents مستقلان تماماً — لا تعارض مع أي مما سبق. govt_services (الكتالوج) آمن الآن فقط
+  // بعد حذف work_orders أعلاه (قسم 5)، التي تشير إليه RESTRICT عبر govt_service_id.
+  { kind: 'delete', table: 'recurring_contracts' },
+  { kind: 'delete', table: 'customer_documents' },
+  { kind: 'delete', table: 'govt_services' },
 
   // ---------- 7) حركات المخزون/الدفعات/الأرقام التسلسلية: تشير كلها لـitems RESTRICT
   // (وstock_moves أيضاً لـjournal_entries RESTRICT)، فيجب حذفها قبل الحسابين التاليين.

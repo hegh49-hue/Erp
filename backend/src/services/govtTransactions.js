@@ -72,17 +72,19 @@ async function createTransaction(client, { customerEntityId, govtServiceId, agen
 /** Records an expense paid on the client's behalf (a government authority fee, paid now, not
  * yet invoiced) as a receivable against account 1160 — never an expense of the facility's own,
  * since it will be recovered at cost from the customer. */
-async function recordOnbehalfExpense(client, { workOrderId, customerEntityId, authority, amount, referenceNo, payMethodLabel, cashierId, createdBy }) {
+async function recordOnbehalfExpense(client, { workOrderId, customerEntityId, authority, amount, referenceNo, payMethodLabel, cashierId, businessDateOverride, user, createdBy }) {
   if (!(Number(amount) > 0)) throw new ApiError(400, 'المبلغ يجب أن يكون أكبر من صفر');
   if (!authority) throw new ApiError(400, 'الجهة الحكومية مطلوبة');
   if (!customerEntityId) throw new ApiError(400, 'يرجى تحديد العميل');
   if (!cashierId) throw new ApiError(400, 'يرجى اختيار الصندوق/الكاشير الذي سدَّد المبلغ');
+  if (businessDateOverride && user?.role !== 'admin') throw new ApiError(403, 'تأريخ المصروف يدوياً صلاحية مدير فقط');
+  createdBy = createdBy || user?.id;
 
   const receivableAccount = await getAccountByCode(client, '1160');
   const cashAccount = await getAccountByCode(client, '1000');
 
   const entry = await postJournalEntry(client, {
-    entryDate: new Date().toISOString().slice(0, 10),
+    entryDate: businessDateOverride || new Date().toISOString().slice(0, 10),
     description: `مصروف نيابة عن عميل - ${authority}`,
     sourceType: 'onbehalf_expense',
     createdBy,
@@ -106,8 +108,12 @@ async function recordOnbehalfExpense(client, { workOrderId, customerEntityId, au
  * government fee to the SAME 1160 receivable it was originally debited to (clearing it, not a
  * second expense). Optionally draws down an open trust deposit against the same invoice
  * (drawdownTrustDeposit — unmodified, reused as-is). */
-async function invoiceTransaction(client, { workOrderId, cashierId, payMethod, payEntityId, payMethodLabel, isFullTaxInvoice, drawFromTrustDepositId, createdBy, company }) {
+async function invoiceTransaction(client, { workOrderId, cashierId, payMethod, payEntityId, payMethodLabel, isFullTaxInvoice, drawFromTrustDepositId, businessDateOverride, user, createdBy, company }) {
   if (!cashierId) throw new ApiError(400, 'يرجى اختيار الصندوق/الكاشير');
+  // businessDateOverride (طلب F، أداة البيانات التجريبية): نفس نمط تجاوز المدير فقط الموجود
+  // أصلاً في posCheckout.js — يسمح بتوزيع فواتير العرض التوضيحي على عدة أشهر بدل "اليوم" فقط.
+  if (businessDateOverride && user?.role !== 'admin') throw new ApiError(403, 'تأريخ الفاتورة يدوياً صلاحية مدير فقط');
+  createdBy = createdBy || user?.id;
   const { rows: woRows } = await client.query('SELECT * FROM work_orders WHERE id = $1', [workOrderId]);
   const workOrder = woRows[0];
   if (!workOrder) throw new ApiError(404, 'المعاملة غير موجودة');
@@ -152,9 +158,9 @@ async function invoiceTransaction(client, { workOrderId, cashierId, payMethod, p
   const vat = round2(components.reduce((s, c) => s + c.vat, 0));
   const total = round2(subtotal + vat);
 
-  const now = new Date();
+  const now = businessDateOverride ? new Date(`${businessDateOverride}T12:00:00.000Z`) : new Date();
   const isoTs = now.toISOString();
-  const businessDate = computeBusinessDate(now, company?.business_day_start_hour);
+  const businessDate = businessDateOverride || computeBusinessDate(now, company?.business_day_start_hour);
   const qrBase64 = buildZatcaQR(company?.name, company?.vat_number, isoTs, total, vat);
   const number = await nextInvoiceNumber(client);
 
