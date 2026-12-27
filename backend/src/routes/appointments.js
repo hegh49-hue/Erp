@@ -5,6 +5,8 @@ const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { requireRole } = require('../middleware/auth');
 const appt = require('../services/appointments');
 const recovery = require('../services/recovery');
+const { performCheckout } = require('../services/posCheckout');
+const { settleAdvanceDeposit } = require('../services/deposits');
 
 const router = express.Router();
 const staff = requireRole('admin', 'accountant', 'cashier');
