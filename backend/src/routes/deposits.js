@@ -165,4 +165,35 @@ router.post('/vouchers/redeem', staff, asyncHandler(async (req, res) => {
   res.json(result);
 }));
 
+// ---------- أموال الأمانة/العهدة (طلب G، مكتب الخدمات) — kind='trust' على نفس جدول
+// الدفعات، مرتبطة بالعميل لا بمستند واحد. انظر services/deposits.js للتفاصيل. ----------
+router.post('/trust', staff, asyncHandler(async (req, res) => {
+  const { customerEntityId, amount, payMethodLabel, cashierId, note } = req.body;
+  const result = await withTransaction(async (client) => {
+    const company = await getCompany(client);
+    return dep.recordTrustDeposit(client, { customerEntityId, amount: Number(amount), payMethodLabel, cashierId, note, company, createdBy: req.user.id });
+  });
+  await recovery.logSecurityEvent(pool, { eventType: 'deposit_trust_recorded', userId: req.user.id, email: req.user.username, detail: `تسجيل أمانة/عهدة عميل ${amount}` });
+  res.status(201).json(result);
+}));
+
+router.get('/trust/for-customer/:customerEntityId', staff, asyncHandler(async (req, res) => {
+  const { rows } = await pool.query(`SELECT * FROM deposits WHERE customer_entity_id = $1 AND kind = 'trust' ORDER BY created_at DESC`, [req.params.customerEntityId]);
+  res.json(rows);
+}));
+
+router.get('/trust/:id/statement', staff, asyncHandler(async (req, res) => {
+  const statement = await dep.trustFundStatement(pool, req.params.id);
+  res.json(statement);
+}));
+
+router.post('/trust/:id/refund', staff, asyncHandler(async (req, res) => {
+  const { amount, cashierId, reason } = req.body;
+  const result = await withTransaction((client) => dep.refundTrustDeposit(client, {
+    depositId: req.params.id, amount: amount != null ? Number(amount) : null, cashierId, reason, createdBy: req.user.id,
+  }));
+  await recovery.logSecurityEvent(pool, { eventType: 'deposit_trust_refunded', userId: req.user.id, email: req.user.username, detail: `استرداد رصيد أمانة ${req.params.id}` });
+  res.json(result);
+}));
+
 module.exports = router;

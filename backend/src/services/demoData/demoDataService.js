@@ -19,6 +19,8 @@ const DEMO_TABLES = [
   'customer_measurement_profiles', 'customer_fabric_bailments', 'bulk_orders', 'appointments',
   'cash_disbursements', 'promotions', 'commission_rules', 'waste_documents', 'item_batches',
   'item_serials', 'stock_moves',
+  // طلب G (مكتب الخدمات) — migration 050.
+  'govt_services', 'onbehalf_expenses', 'document_custody', 'customer_documents', 'recurring_contracts',
 ];
 
 // الجداول التي يكفي وجود صف حقيقي واحد فيها لاعتبار المنشأة "تعمل فعلياً" — فاتورة بيع أو شراء

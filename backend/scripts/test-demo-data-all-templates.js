@@ -39,19 +39,22 @@ async function run() {
     const token = login.data.token;
     await json('PUT', '/settings/company', { name: 'منشأة اختبار كل القوالب', vatNumber: '300000000000004', businessType: 'custom' }, token);
 
-    const templates = ['retail', 'restaurant', 'apparel', 'produce', 'fabric_tailoring'];
+    const templates = ['retail', 'restaurant', 'apparel', 'produce', 'fabric_tailoring', 'govt_office'];
     const load = await json('POST', '/demo-data/load', { templates, confirm: true }, token);
     assert.strictEqual(load.status, 200, JSON.stringify(load.data));
     for (const key of templates) {
       assert.ok(load.data.summaries[key], `يُتوقَّع ملخّص لقالب ${key}`);
     }
-    assert.ok(load.data.tagged.pos_invoices >= 30, `يُتوقَّع فواتير بيع من كل القوالب الخمسة، والفعلي ${load.data.tagged.pos_invoices}`);
+    assert.ok(load.data.tagged.pos_invoices >= 30, `يُتوقَّع فواتير بيع من كل القوالب، والفعلي ${load.data.tagged.pos_invoices}`);
     assert.ok(load.data.tagged.items >= 10, 'يُتوقَّع أصنافاً من كل القوالب');
-    assert.ok(load.data.tagged.work_orders >= 1, 'قالب الأقمشة يُنشئ أمر عمل تفصيل واحداً على الأقل');
+    assert.ok(load.data.tagged.work_orders >= 1, 'قالب الأقمشة/المكتب يُنشئان أمر عمل واحداً على الأقل');
     assert.ok(load.data.tagged.customer_measurement_profiles >= 1, 'قالب الأقمشة يُنشئ ملف قياس واحداً على الأقل');
+    assert.ok(load.data.tagged.govt_services >= 1, 'قالب المكتب يُنشئ خدمة كتالوج واحدة على الأقل');
+    assert.ok(load.data.tagged.onbehalf_expenses >= 1, 'قالب المكتب يُنشئ مصروفاً بالنيابة واحداً على الأقل');
+    assert.ok(load.data.tagged.recurring_contracts >= 1, 'قالب المكتب يُنشئ عقداً متكرراً واحداً على الأقل');
 
     const tb = await json('GET', '/reports/trial-balance', undefined, token);
-    assert.strictEqual(tb.data.balanced, true, 'ميزان المراجعة يجب أن يبقى متوازناً بعد تحميل الخمسة قوالب معاً');
+    assert.strictEqual(tb.data.balanced, true, 'ميزان المراجعة يجب أن يبقى متوازناً بعد تحميل كل القوالب معاً');
 
     const status = await json('GET', '/demo-data/status', undefined, token);
     assert.strictEqual(status.data.hasRealData, false);
