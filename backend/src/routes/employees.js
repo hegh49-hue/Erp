@@ -6,7 +6,8 @@ const express = require('express');
 const { pool, withTransaction } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { requireRole } = require('../middleware/auth');
-const { accountBalance } = require('../services/accounting');
+const { accountBalance, postJournalEntry } = require('../services/accounting');
+const { getAccountByCode } = require('../services/inventory');
 const recovery = require('../services/recovery');
 const backup = require('../services/backup');
 
@@ -251,6 +252,97 @@ router.get('/documents/expiring', requireRole('admin', 'accountant'), asyncHandl
      WHERE ed.expiry_date IS NOT NULL AND date(ed.expiry_date) <= date('now', '+' || $1 || ' days')
      ORDER BY ed.expiry_date`,
     [withinDays]
+  );
+  res.json(rows);
+}));
+
+/** "تسوية مستحقات موظف" — closes a gap that predates this phase: account 2250 (مستحقات
+ * للعاملين - أجور وعمولات) has been credited by work-order direct-labor accrual since
+ * common-foundations Phase 3, and will now also be credited by salon staff commissions/tips
+ * (services/commissions.js, services/posCheckout.js), but nothing anywhere has ever posted a
+ * debit against it — real money owed to real staff with no way to clear it in the UI. Not
+ * salon-specific; lives here because 2250 is already this module's own concern (see
+ * getEmployeeControlAccount's header).
+ *
+ * The 2250 journal lines themselves NEVER carry entityId: postJournalEntry rejects an entityId
+ * whose own control_account_id doesn't match the line's account (confirmed by reading
+ * services/accounting.js), and employee entities already belong to 1500 — exactly why 2250 was
+ * given has_subledger=false in the first place (migration 037's header). So the per-employee
+ * balance is computed the same way migration 037's own work_order_labor side table already
+ * does it — summing plain side tables keyed by employee_entity_id, entirely outside the GL's
+ * own entity-scoping: work_order_labor (wage accrual) + staff_payable_accruals (commission/tip
+ * accrual) minus employee_payouts (this screen's own payment log). */
+async function employeeWagesPayableBalance(client, employeeEntityId) {
+  const { rows: [{ accrued_labor }] } = await client.query(
+    `SELECT COALESCE(SUM(amount),0) AS accrued_labor FROM work_order_labor WHERE employee_entity_id = $1`, [employeeEntityId]
+  );
+  const { rows: [{ accrued_other }] } = await client.query(
+    `SELECT COALESCE(SUM(amount),0) AS accrued_other FROM staff_payable_accruals WHERE employee_entity_id = $1`, [employeeEntityId]
+  );
+  const { rows: [{ paid_out }] } = await client.query(
+    `SELECT COALESCE(SUM(amount),0) AS paid_out FROM employee_payouts WHERE employee_entity_id = $1`, [employeeEntityId]
+  );
+  return Math.round((Number(accrued_labor) + Number(accrued_other) - Number(paid_out)) * 100) / 100;
+}
+
+router.get('/:id/wages-payable', requireRole('admin', 'accountant'), asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const account = await getEmployeeControlAccount(pool);
+  const { rows } = await pool.query('SELECT * FROM subledger_entities WHERE id = $1 AND control_account_id = $2', [id, account.id]);
+  if (!rows[0]) throw new ApiError(404, 'الموظف غير موجود');
+  res.json({ employeeId: id, balance: await employeeWagesPayableBalance(pool, id) });
+}));
+
+router.post('/:id/payouts', requireRole('admin', 'accountant'), asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { amount, paymentAccountCode, entryDate, note, cashierId } = req.body;
+  const amt = Number(amount);
+  if (!amt || amt <= 0) throw new ApiError(400, 'مبلغ السداد مطلوب ويجب أن يكون أكبر من صفر');
+  if (!['1010', '1000'].includes(paymentAccountCode)) throw new ApiError(400, 'صرف مستحقات الموظفين متاح عبر حساب البنك (1010) أو النقدية (1000) فقط');
+  if (paymentAccountCode === '1000' && !cashierId) throw new ApiError(400, 'يرجى تحديد الصندوق/الكاشير الذي خرج منه الصرف');
+  if (!entryDate) throw new ApiError(400, 'تاريخ الصرف مطلوب');
+
+  const result = await withTransaction(async (client) => {
+    const account = await getEmployeeControlAccount(client);
+    const { rows: empRows } = await client.query('SELECT * FROM subledger_entities WHERE id = $1 AND control_account_id = $2', [id, account.id]);
+    if (!empRows[0]) throw new ApiError(404, 'الموظف غير موجود');
+
+    const balance = await employeeWagesPayableBalance(client, id);
+    if (amt > balance + 0.01) throw new ApiError(400, `المبلغ المطلوب صرفه (${amt}) أكبر من رصيد مستحقات الموظف (${balance.toFixed(2)})`);
+
+    const wagesAccount = await getAccountByCode(client, '2250');
+    const { rows: payAccountRows } = await client.query('SELECT * FROM accounts WHERE code = $1', [paymentAccountCode]);
+    const payAccount = payAccountRows[0];
+    const entry = await postJournalEntry(client, {
+      entryDate,
+      description: note || `صرف مستحقات إلى الموظف ${empRows[0].name}`,
+      sourceType: 'employee_payout',
+      sourceId: id,
+      createdBy: req.user.id,
+      lines: [
+        { accountId: wagesAccount.id, debit: amt, credit: 0 },
+        { accountId: payAccount.id, debit: 0, credit: amt, entityId: paymentAccountCode === '1000' ? cashierId : null },
+      ],
+    });
+
+    const { rows: payoutRows } = await client.query(
+      `INSERT INTO employee_payouts (employee_entity_id, amount, pay_account_id, cashier_id, note, journal_entry_id, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+      [id, amt, payAccount.id, paymentAccountCode === '1000' ? cashierId : null, note || null, entry.id, req.user.id]
+    );
+    await recovery.logSecurityEvent(client, { eventType: 'employee_payout_recorded', userId: req.user.id, email: req.user.username, detail: `صرف ${amt} إلى الموظف "${empRows[0].name}" (قيد #${entry.id})` });
+    return payoutRows[0];
+  });
+  res.status(201).json(result);
+}));
+
+router.get('/:id/payouts', requireRole('admin', 'accountant'), asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { rows } = await pool.query(
+    `SELECT ep.*, a.code AS pay_account_code, a.name AS pay_account_name
+     FROM employee_payouts ep LEFT JOIN accounts a ON a.id = ep.pay_account_id
+     WHERE ep.employee_entity_id = $1 ORDER BY ep.created_at DESC`,
+    [id]
   );
   res.json(rows);
 }));

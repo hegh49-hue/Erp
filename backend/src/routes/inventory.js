@@ -697,11 +697,18 @@ router.post('/boms', adminOnly, asyncHandler(async (req, res) => {
   if (!Array.isArray(lines) || lines.length === 0) throw new ApiError(400, 'أضف مكوّناً واحداً على الأقل للوصفة');
   const result = await withTransaction(async (client) => {
     const { rows: itemChecks } = await client.query(
-      `SELECT id, is_stock_tracked FROM items WHERE id = ANY($1::uuid[])`,
+      `SELECT id, is_stock_tracked, nature FROM items WHERE id = ANY($1::uuid[])`,
       [[outputItemId, ...lines.map((l) => l.componentItemId)]]
     );
     const trackedById = new Map(itemChecks.map((i) => [i.id, i.is_stock_tracked]));
-    if (!trackedById.get(outputItemId)) throw new ApiError(400, 'الصنف الناتج يجب أن يكون صنفاً سلعياً يخضع لتتبّع المخزون');
+    const natureById = new Map(itemChecks.map((i) => [i.id, i.nature]));
+    // A service output (طلب I، الصالون — خدمة تستهلك مكوّنات عند إتمامها، مثل أي صنف سلعي
+    // آخر له وصفة) لا يمكن أن يكون "صنفاً سلعياً يخضع لتتبّع المخزون" أصلاً — القيد الأصلي في
+    // migration 005 يمنع ذلك (الخدمة لا تُخزَّن). فالشرط الصحيح: سلعي متتبَّع، أو خدمي — وليس
+    // سلعياً غير متتبَّع (صنف سلعي non-stock لا معنى لإنتاجه عبر وصفة).
+    if (!trackedById.get(outputItemId) && natureById.get(outputItemId) !== 'service') {
+      throw new ApiError(400, 'الصنف الناتج يجب أن يكون صنفاً سلعياً يخضع لتتبّع المخزون أو صنفاً خدمياً');
+    }
     for (const line of lines) {
       if (!trackedById.get(line.componentItemId)) throw new ApiError(400, 'لا يمكن استخدام صنف خدمي كمكوّن في وصفة تصنيع');
     }

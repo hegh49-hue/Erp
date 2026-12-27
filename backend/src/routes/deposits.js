@@ -196,4 +196,42 @@ router.post('/trust/:id/refund', staff, asyncHandler(async (req, res) => {
   res.json(result);
 }));
 
+// ---------- Packages/subscriptions (beauty salon request) — see services/deposits.js's
+// header comment above recordPackageDeposit for the design rationale (customer-keyed like
+// trust, VAT split at collection like advance, coordinator-approved). ----------
+
+router.post('/package', staff, asyncHandler(async (req, res) => {
+  const { customerEntityId, amount, totalSessions, payMethodLabel, cashierId, note, expiresDays } = req.body;
+  const result = await withTransaction(async (client) => {
+    const company = await getCompany(client);
+    return dep.recordPackageDeposit(client, {
+      customerEntityId, amount: Number(amount), totalSessions: totalSessions != null ? Number(totalSessions) : null,
+      payMethodLabel, cashierId, note, expiresDays, company, createdBy: req.user.id,
+    });
+  });
+  await recovery.logSecurityEvent(pool, { eventType: 'deposit_package_recorded', userId: req.user.id, email: req.user.username, detail: `بيع باقة خدمات ${amount}` });
+  res.status(201).json(result);
+}));
+
+router.get('/package/for-customer/:customerEntityId', staff, asyncHandler(async (req, res) => {
+  res.json(await dep.getOpenPackagesForCustomer(pool, req.params.customerEntityId));
+}));
+
+router.get('/package/:id', staff, asyncHandler(async (req, res) => {
+  const status = await dep.packageStatus(pool, req.params.id);
+  if (!status) throw new ApiError(404, 'باقة غير موجودة');
+  res.json(status);
+}));
+
+router.post('/package/:id/drawdown', staff, asyncHandler(async (req, res) => {
+  const { customerEntityId, invoiceId, invoiceTotal, sessionsConsumed } = req.body;
+  const result = await withTransaction((client) => dep.drawdownPackageSession(client, {
+    depositId: req.params.id, customerEntityId, invoiceId, invoiceTotal: invoiceTotal != null ? Number(invoiceTotal) : null,
+    sessionsConsumed: sessionsConsumed != null ? Number(sessionsConsumed) : null, createdBy: req.user.id,
+  }));
+  if (!result) throw new ApiError(400, 'لا يوجد رصيد متاح في هذه الباقة لتسويته');
+  await recovery.logSecurityEvent(pool, { eventType: 'deposit_package_drawdown', userId: req.user.id, email: req.user.username, detail: `استهلاك باقة ${req.params.id}` });
+  res.json(result);
+}));
+
 module.exports = router;

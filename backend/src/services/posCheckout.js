@@ -16,7 +16,7 @@ const { resolvePrice, checkBelowCost } = require('./priceLists');
 const { assertAvailableForSale, consumeReservationForSale } = require('./stockReservations');
 const { getSellableSerial, markSerialSold, markSerialReturned } = require('./serials');
 const { prepareForCart, bestPromotionForLine } = require('./promotions');
-const { computeInvoiceCommission } = require('./commissions');
+const { computeInvoiceCommission, computeAndAccrueStaffCommissions } = require('./commissions');
 const { issueVoucherFromReturn } = require('./deposits');
 const { round2 } = require('./money');
 const { getPermissionCap } = require('../middleware/auth');
@@ -172,8 +172,15 @@ async function performCheckout(client, user, body) {
     const bom = bomByItem.get(item.id);
     if (bom) {
       let lineCost = 0;
+      // Actual-qty override (beauty salon request, point 1): a service's real consumption
+      // sometimes differs from its BOM's fixed ratio (e.g. extra dye used on long hair) — the
+      // cashier/stylist can override ONE component's qty for THIS sale only, via
+      // line.componentOverrides[componentItemId]; any component not named there keeps the
+      // normal BOM-ratio formula exactly as before (zero behaviour change when omitted).
+      const overrides = line.componentOverrides || {};
       for (const comp of bom.components) {
-        const componentQty = (comp.qty * stockQty) / bom.outputQty;
+        const override = overrides[comp.componentItemId];
+        const componentQty = override != null ? Number(override) : (comp.qty * stockQty) / bom.outputQty;
         const stock = await issueStock(client, {
           itemId: comp.componentItemId, warehouseId: effectiveWarehouseId, qty: componentQty,
           moveDate: new Date().toISOString().slice(0, 10), note: `استهلاك وصفة — بيع نقاط البيع`,
@@ -221,7 +228,11 @@ async function performCheckout(client, user, body) {
       const { belowCost } = checkBelowCost(effectiveUnitPrice, unitCost * factor);
       if (belowCost) belowCostWarnings.push({ itemId: item.id, name: item.name, unitPrice: effectiveUnitPrice, unitCost: unitCost * factor });
     }
-    lineDetails.push({ item, qty: stockQty, enteredQty: qty, unitId, batchId: resolvedBatchId, serialId, unitPrice: effectiveUnitPrice, taxable: effectiveTaxable, unitCost, priceListId: resolvedPriceListId, listPrice, promotionId, discountSource });
+    // staffEntityId (beauty salon request, point 2): per-LINE executing-staff attribution — a
+    // different stylist per service on one invoice. Deliberately NOT falling back to the
+    // invoice-level salespersonId (apparel's own field below) — the two stay independent so
+    // apparel invoices (which never set this) see zero change in commission behaviour.
+    lineDetails.push({ item, qty: stockQty, enteredQty: qty, unitId, batchId: resolvedBatchId, serialId, unitPrice: effectiveUnitPrice, taxable: effectiveTaxable, unitCost, priceListId: resolvedPriceListId, listPrice, promotionId, discountSource, staffEntityId: line.staffEntityId || null });
   }
 
   // Dye-lot (or any lot_number) mismatch warning — common-foundations-adjacent fabric work:
@@ -301,9 +312,24 @@ async function performCheckout(client, user, body) {
   const revenueAccount = await getAccountByCode(client, '4000');
   const vatAccount = await getAccountByCode(client, '2100');
 
-  const revenueLines = [{ accountId: payAccount.id, debit: total, credit: 0, entityId: payEntity }];
+  // Tip (beauty salon request, point 2): collected together with the bill but NOT revenue —
+  // it's a liability owed to the staff member who earned it (same 2250 account wages/
+  // commissions already use), so it's carved OUT of the revenue credit and added to what's
+  // collected instead. 0 for every existing caller (nothing before this phase ever sent
+  // tipAmount), so this is byte-identical to before when absent. The 2250 line carries NO
+  // entityId — see services/commissions.js's computeAndAccrueStaffCommissions for why
+  // (employee entities belong to control account 1500, not 2250); the per-staff amount is
+  // recorded in staff_payable_accruals instead, right after the entry posts below.
+  const tipAmount = round2(Number(body.tipAmount) || 0);
+  if (tipAmount > 0 && !body.tipStaffEntityId) throw new ApiError(400, 'يرجى تحديد الموظف المستفيد من الإكرامية');
+
+  const revenueLines = [{ accountId: payAccount.id, debit: total + tipAmount, credit: 0, entityId: payEntity }];
   revenueLines.push({ accountId: revenueAccount.id, debit: 0, credit: finalSubtotal });
   if (finalVat > 0) revenueLines.push({ accountId: vatAccount.id, debit: 0, credit: finalVat });
+  if (tipAmount > 0) {
+    const wagesPayableAccount = await getAccountByCode(client, '2250');
+    revenueLines.push({ accountId: wagesPayableAccount.id, debit: 0, credit: tipAmount });
+  }
 
   const { rows: seqRows } = await client.query(
     "UPDATE seq_counters SET value = value + 1 WHERE name = 'pos_invoice_seq' RETURNING value AS n"
@@ -378,12 +404,28 @@ async function performCheckout(client, user, body) {
   const invoice = invRows[0];
   for (const d of lineDetails) {
     const { rows: lineRows } = await client.query(
-      `INSERT INTO pos_invoice_lines (invoice_id, item_id, qty, unit_price, taxable, unit_cost, unit_id, entered_qty, batch_id, serial_id, price_list_id, list_price, promotion_id, discount_source)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
-      [invoice.id, d.item.id, d.qty, d.unitPrice, d.taxable, d.unitCost, d.unitId || null, d.enteredQty, d.batchId || null, d.serialId || null, d.priceListId || null, d.listPrice || null, d.promotionId || null, d.discountSource || null]
+      `INSERT INTO pos_invoice_lines (invoice_id, item_id, qty, unit_price, taxable, unit_cost, unit_id, entered_qty, batch_id, serial_id, price_list_id, list_price, promotion_id, discount_source, staff_entity_id)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`,
+      [invoice.id, d.item.id, d.qty, d.unitPrice, d.taxable, d.unitCost, d.unitId || null, d.enteredQty, d.batchId || null, d.serialId || null, d.priceListId || null, d.listPrice || null, d.promotionId || null, d.discountSource || null, d.staffEntityId || null]
     );
     if (d.serialId) await markSerialSold(client, d.serialId, lineRows[0].id);
   }
+
+  if (tipAmount > 0) {
+    await client.query(
+      `INSERT INTO staff_payable_accruals (employee_entity_id, kind, amount, source_type, source_id, journal_entry_id, created_by)
+       VALUES ($1,'tip',$2,'pos_invoice',$3,$4,$5)`,
+      [body.tipStaffEntityId, tipAmount, invoice.id, revenueEntry.id, user.id]
+    );
+  }
+
+  // Per-staff service commission (beauty salon request, point 3) — only when at least one
+  // line actually names an executing staff member; otherwise a no-op query-free skip, same as
+  // apparel's commissionAmount above.
+  if (lineDetails.some((d) => d.staffEntityId)) {
+    await computeAndAccrueStaffCommissions(client, { lineDetails, invoiceId: invoice.id, createdBy: user.id, entryDate: businessDate });
+  }
+
   return {
     ...invoice,
     lines: lineDetails.map((d) => ({ itemId: d.item.id, name: d.item.name, qty: d.enteredQty, price: d.unitPrice, unitId: d.unitId })),
