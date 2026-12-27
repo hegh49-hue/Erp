@@ -49,8 +49,19 @@ async function run() {
     const token = login.data.token;
     const adminUserId = login.data.user.id;
 
-    const { rows: jeBeforeRows } = await pool.query('SELECT id FROM journal_entries');
-    const jeIdsBefore = new Set(jeBeforeRows.map((r) => r.id));
+    await json('PUT', '/settings/company', { name: 'منشأة اختبار محرك الحذف', vatNumber: '300000000000004', businessType: 'retail' }, token);
+
+    // لقطة "قبل" لأي جدول تملؤه الخدمات الحالية تلقائياً كأثر جانبي (قيود محاسبية، حركات
+    // مخزون، دفعات) بلا أي نقطة API مباشرة لوسمه — الفرق بعد إنشاء كل الوثائق التجريبية هو ما
+    // يُعلَّم is_demo=true أدناه؛ ما يُنشَأ لاحقاً للبيانات "الحقيقية" يبقى خارج هذا الفرق فلا
+    // يُعلَّم بالخطأ.
+    const snapshotIds = async (table) => new Set((await pool.query(`SELECT id FROM ${table}`)).rows.map((r) => r.id));
+    const beforeSnapshots = {
+      journal_entries: await snapshotIds('journal_entries'),
+      stock_moves: await snapshotIds('stock_moves'),
+      item_batches: await snapshotIds('item_batches'),
+      item_serials: await snapshotIds('item_serials'),
+    };
 
     // -------- إنشاء وثائق تجريبية حقيقية عبر نفس الـAPI --------
     const wh = await json('POST', '/inventory/warehouses', { name: 'مستودع تجريبي للحذف' }, token);
@@ -80,7 +91,7 @@ async function run() {
     await json('POST', `/inventory/items/${itemNew.data.id}/receive`, { warehouseId, qty: 5, unitCost: 55 }, token);
 
     // سلسلة المشتريات الكاملة: طلب تسعير -> عرض مورّد -> أمر شراء -> فاتورة -> مردود.
-    const rfq = await json('POST', '/purchase-quote-requests', { requestDate: '2026-01-10', supplierEntityIds: [supplierId], lines: [{ itemId: purchItem.data.id, qty: 10 }] }, token);
+    const rfq = await json('POST', '/purchase-quote-requests', { requestDate: '2026-01-10', warehouseId, supplierEntityIds: [supplierId], lines: [{ itemId: purchItem.data.id, qty: 10 }] }, token);
     assert.strictEqual(rfq.status, 201, JSON.stringify(rfq.data));
     const quote = await json('POST', `/purchase-quote-requests/${rfq.data.id}/quotes`, { supplierEntityId: supplierId, quoteDate: '2026-01-10', lines: [{ itemId: purchItem.data.id, qty: 10, unitPrice: 20, taxStatus: 'subject' }] }, token);
     assert.strictEqual(quote.status, 201, JSON.stringify(quote.data));
@@ -92,7 +103,8 @@ async function run() {
     assert.strictEqual(pinv.status, 201, JSON.stringify(pinv.data));
     const pinvPosted = await json('POST', `/purchase-invoices/${pinv.data.id}/post`, undefined, token);
     assert.strictEqual(pinvPosted.status, 200, JSON.stringify(pinvPosted.data));
-    const pret = await json('POST', '/purchase-returns', { sourceInvoiceId: pinv.data.id, returnDate: '2026-01-11', reason: 'اختبار', lines: [{ itemId: purchItem.data.id, qty: 1, sourceInvoiceLineId: pinvPosted.data.lines[0].id }] }, token);
+    const pinvDetail = await json('GET', `/purchase-invoices/${pinv.data.id}`, undefined, token);
+    const pret = await json('POST', '/purchase-returns', { sourceInvoiceId: pinv.data.id, returnDate: '2026-01-11', reason: 'اختبار', lines: [{ itemId: purchItem.data.id, qty: 1, sourceInvoiceLineId: pinvDetail.data.lines[0].id }] }, token);
     assert.strictEqual(pret.status, 201, JSON.stringify(pret.data));
     const pretPosted = await json('POST', `/purchase-returns/${pret.data.id}/post`, undefined, token);
     assert.strictEqual(pretPosted.status, 200, JSON.stringify(pretPosted.data));
@@ -129,13 +141,17 @@ async function run() {
     const deliver = await json('POST', `/reservations/${reservationId}/deliver`, { cashierId }, token);
     assert.strictEqual(deliver.status, 200, JSON.stringify(deliver.data));
 
-    // -------- بيانات حقيقية منفصلة، تُنشأ الآن (لم تُعلَّم تجريبية) — يجب أن تبقى سليمة --------
-    const realItem = await json('POST', '/inventory/items', { name: 'صنف حقيقي (لا يُحذف)', unit: 'قطعة', price: 50, taxable: true, isSellable: true, isStockTracked: false }, token);
-    const realCustomer = await json('POST', '/customers', { name: 'عميل حقيقي (لا يُحذف)' }, token);
-    const realSale = await json('POST', '/pos/checkout', { cashierId, warehouseId, payMethod: 'cash', payMethodLabel: 'نقدي', items: [{ itemId: realItem.data.id, qty: 1 }] }, token);
-    assert.strictEqual(realSale.status, 201, JSON.stringify(realSale.data));
+    // لقطة "بعد" — الفرق عن لقطة "قبل" في كل من الجداول الأربعة أعلاه هو بالضبط ما أنشأته
+    // الوثائق التجريبية أعلاه (قيود محاسبية/حركات مخزون/دفعات/أرقام تسلسلية)، ويُعلَّم أدناه
+    // قبل إنشاء أي بيانات "حقيقية" لاحقة.
+    const markNewRowsAsDemo = async (table) => {
+      const afterIds = await snapshotIds(table);
+      const newIds = [...afterIds].filter((id) => !beforeSnapshots[table].has(id));
+      if (newIds.length > 0) await pool.query(`UPDATE ${table} SET is_demo = true WHERE id = ANY($1::uuid[])`, [newIds]);
+      return newIds;
+    };
 
-    // -------- تعليم كل ما سبق (باستثناء الحقيقي أعلاه) is_demo=true مباشرة عبر pool --------
+    // -------- تعليم كل ما سبق is_demo=true مباشرة عبر pool — قبل إنشاء أي بيانات حقيقية --------
     await pool.query('UPDATE items SET is_demo = true WHERE id = ANY($1::uuid[])', [demoItemIds]);
     await pool.query('UPDATE subledger_entities SET is_demo = true WHERE id = ANY($1::uuid[])', [[warehouseId, cashierId, supplierId, customerId, resCustomerId]]);
     await pool.query('UPDATE purchase_quote_requests SET is_demo = true WHERE id = $1', [rfq.data.id]);
@@ -149,9 +165,22 @@ async function run() {
     ]]);
     await pool.query('UPDATE deposits SET is_demo = true WHERE id = $1', [depositId]);
     await pool.query('UPDATE reservations SET is_demo = true WHERE id = $1', [reservationId]);
-    const { rows: jeAfterRows } = await pool.query('SELECT id FROM journal_entries');
-    const newJeIds = jeAfterRows.map((r) => r.id).filter((id) => !jeIdsBefore.has(id));
-    await pool.query('UPDATE journal_entries SET is_demo = true WHERE id = ANY($1::uuid[])', [newJeIds]);
+    await markNewRowsAsDemo('journal_entries');
+    await markNewRowsAsDemo('stock_moves');
+    await markNewRowsAsDemo('item_batches');
+    await markNewRowsAsDemo('item_serials');
+
+    // -------- بيانات حقيقية منفصلة، تُنشأ الآن (بعد التعليم) — يجب أن تبقى سليمة --------
+    // عمداً مستودع/كاشير جديدان غير مُعلَّمين تجريبيين، لا نفس مستودع/كاشير القسم التجريبي
+    // أعلاه — إعادة استخدام كيان تجريبي في مستند حقيقي لاحق تمنع حذف ذلك الكيان بحق (RESTRICT
+    // يحمي مستنداً حقيقياً يعتمد عليه فعلاً)، وهذا سيناريو تصميم مختلف تماماً (بيانات أساسية
+    // مشتركة بين تجريبي وحقيقي) لا يختبره هذا السكربت.
+    const realWarehouse = await json('POST', '/inventory/warehouses', { name: 'مستودع حقيقي (لا يُحذف)' }, token);
+    const realCashier = await json('POST', '/pos/cashiers', { name: 'كاشير حقيقي (لا يُحذف)' }, token);
+    const realItem = await json('POST', '/inventory/items', { name: 'صنف حقيقي (لا يُحذف)', unit: 'قطعة', price: 50, taxable: true, isSellable: true, isStockTracked: false }, token);
+    const realCustomer = await json('POST', '/customers', { name: 'عميل حقيقي (لا يُحذف)' }, token);
+    const realSale = await json('POST', '/pos/checkout', { cashierId: realCashier.data.id, warehouseId: realWarehouse.data.id, payMethod: 'cash', payMethodLabel: 'نقدي', items: [{ itemId: realItem.data.id, qty: 1 }] }, token);
+    assert.strictEqual(realSale.status, 201, JSON.stringify(realSale.data));
 
     const { countDemoRows, deleteDemoData } = require('../src/services/demoData/demoDataService');
     const before = await countDemoRows({ query: pool.query.bind(pool) });
