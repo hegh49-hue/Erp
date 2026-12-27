@@ -5,11 +5,16 @@ const express = require('express');
 const { pool } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { round2 } = require('../services/money');
+const { resolveRangeFromQuery } = require('../services/reportRanges');
 
 const router = express.Router();
 
-function dateRangeParams(req) {
-  const { from, to } = req.query;
+// يقبل periodId (فترة السنة المالية) أو from/to، عبر نفس المحلّل المشترك لبقية التقارير (كما في
+// routes/reportsOwners.js) — كانت هذه الدالة تقرأ from/to مباشرة فقط، فتُرفَض أي محاولة فتح
+// بفترة مالية (periodId) بخطأ 400، ولا تفتح الشاشة أصلاً من قائمة التقارير (التي تُرسِل periodId
+// فقط عند اختيار فترة). عُثر على هذا أثناء التحقق من ملاحظات طلب R.
+async function dateRangeParams(req) {
+  const { from, to } = await resolveRangeFromQuery(req.query);
   if (!from || !to) throw new ApiError(400, 'النطاق الزمني (from/to) مطلوب');
   return [from, to];
 }
@@ -45,7 +50,7 @@ router.get('/occupancy', asyncHandler(async (req, res) => {
 // 3) الإيراد المستحق مقابل المحصَّل خلال فترة (استحقاقات الإيجار من recurring_contract_runs —
 // ليست كل فاتورة مبيعات، إذ pos_invoices عام لكل القطاعات).
 router.get('/income-due-vs-collected', asyncHandler(async (req, res) => {
-  const [from, to] = dateRangeParams(req);
+  const [from, to] = await dateRangeParams(req);
   const { rows } = await pool.query(
     `SELECT r.due_date, r.amount, r.status, r.is_late_fee, r.is_percentage_rent, r.invoice_id, l.lease_no, c.name AS tenant_name,
        COALESCE((SELECT SUM(a.allocated_amount) FROM customer_receipt_allocations a WHERE a.invoice_id = r.invoice_id), 0) AS collected
@@ -53,7 +58,7 @@ router.get('/income-due-vs-collected', asyncHandler(async (req, res) => {
      JOIN recurring_contracts rc ON rc.id = r.contract_id
      JOIN leases l ON l.recurring_contract_id = rc.id
      JOIN subledger_entities c ON c.id = rc.customer_entity_id
-     WHERE r.due_date >= $1 AND r.due_date < $2`,
+     WHERE r.due_date >= $1 AND r.due_date <= $2`,
     [from, to]
   );
   const mapped = rows.map((r) => ({ ...r, amount: Number(r.amount), collected: round2(Number(r.collected)) }));
@@ -77,10 +82,10 @@ router.get('/cheques-due', asyncHandler(async (req, res) => {
 
 // 5) الشيكات المرتجعة.
 router.get('/cheques-bounced', asyncHandler(async (req, res) => {
-  const [from, to] = dateRangeParams(req);
+  const [from, to] = await dateRangeParams(req);
   const { rows } = await pool.query(
     `SELECT c.*, t.name AS tenant_name, l.lease_no FROM cheques c JOIN subledger_entities t ON t.id = c.customer_entity_id
-     LEFT JOIN leases l ON l.id = c.lease_id WHERE c.status = 'bounced' AND c.updated_at >= $1 AND c.updated_at < $2 ORDER BY c.updated_at DESC`,
+     LEFT JOIN leases l ON l.id = c.lease_id WHERE c.status = 'bounced' AND date(c.updated_at) >= $1 AND date(c.updated_at) <= $2 ORDER BY c.updated_at DESC`,
     [from, to]
   );
   res.json(rows);
@@ -101,12 +106,12 @@ router.get('/expiring-soon', asyncHandler(async (req, res) => {
 
 // 7) الإيجار النسبي المستحق من المبيعات.
 router.get('/percentage-rent', asyncHandler(async (req, res) => {
-  const [from, to] = dateRangeParams(req);
+  const [from, to] = await dateRangeParams(req);
   const { rows } = await pool.query(
     `SELECT r.*, l.lease_no, c.name AS tenant_name FROM recurring_contract_runs r
      JOIN recurring_contracts rc ON rc.id = r.contract_id JOIN leases l ON l.recurring_contract_id = rc.id
      JOIN subledger_entities c ON c.id = rc.customer_entity_id
-     WHERE r.is_percentage_rent = true AND r.period_start >= $1 AND r.period_start < $2 ORDER BY r.period_start DESC`,
+     WHERE r.is_percentage_rent = true AND r.period_start >= $1 AND r.period_start <= $2 ORDER BY r.period_start DESC`,
     [from, to]
   );
   res.json(rows.map((r) => ({ ...r, amount: Number(r.amount) })));
