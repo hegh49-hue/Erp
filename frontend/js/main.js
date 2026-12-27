@@ -48,9 +48,9 @@ function showVendorShell() {
 // Which top-level apps and POS sub-tabs each role may open — mirrors the
 // backend's requireRole() gates so the nav never dangles a link that 403s.
 const ROLE_APPS = {
-  admin: ['home', 'accounting', 'pos', 'inventory', 'branches', 'reports', 'settings'],
-  accountant: ['home', 'accounting', 'pos', 'reports'],
-  cashier: ['home', 'pos', 'branches'],
+  admin: ['home', 'accounting', 'pos', 'hotel', 'inventory', 'branches', 'reports', 'settings'],
+  accountant: ['home', 'accounting', 'pos', 'hotel', 'reports'],
+  cashier: ['home', 'pos', 'hotel', 'branches'],
 };
 const ROLE_POS_SUBTABS = {
   admin: null, // null = all
@@ -62,7 +62,8 @@ const ROLE_BRANCH_SUBTABS = {
   cashier: ['myorder'],
 };
 function applyRoleVisibility() {
-  const allowedApps = ROLE_APPS[currentUser.role] || ['home'];
+  // "الفندق" يظهر لنشاط الفندق فقط؛ لذلك تُعاد هذه الدالة بعد تحميل بيانات المنشأة (loadCompanyHeader).
+  const allowedApps = (ROLE_APPS[currentUser.role] || ['home']).filter((a) => a !== 'hotel' || hotelEnabled());
   document.querySelectorAll('#appNav button').forEach((b) => {
     b.style.display = allowedApps.includes(b.dataset.app) ? '' : 'none';
   });
@@ -223,6 +224,7 @@ document.getElementById('forcedChangeConfirm').addEventListener('keydown', (e) =
 async function loadCompanyHeader() {
   try {
     companyCache = await Api.get('/settings/company');
+    if (currentUser) applyRoleVisibility();
     // Same fallback convention as the login screen: show the product's own brand name
     // rather than the meaningless seeded placeholder "منشأتي" until a real name is set.
     const displayName = (companyCache?.name && companyCache.name !== 'منشأتي') ? companyCache.name : 'هشامكو';
@@ -247,6 +249,7 @@ function openApp(appKey) {
   document.getElementById('inventorySubnav').style.display = appKey === 'inventory' ? 'flex' : 'none';
   document.getElementById('posSubnav').style.display = appKey === 'pos' ? 'flex' : 'none';
   document.getElementById('branchesSubnav').style.display = appKey === 'branches' ? 'flex' : 'none';
+  document.getElementById('hotelSubnav').style.display = appKey === 'hotel' ? 'flex' : 'none';
 
   if (appKey === 'accounting') {
     const activeSub = document.querySelector('#view-accounting .subview.active');
@@ -272,6 +275,8 @@ function openApp(appKey) {
     const activeSub = document.querySelector('#view-branches .subview.active');
     const currentTab = activeSub ? activeSub.id.replace('branch-', '') : defaultTab;
     openBranchesSub(!allowedBranchTabs || allowedBranchTabs.includes(currentTab) ? currentTab : defaultTab);
+  } else if (appKey === 'hotel') {
+    openHotelSub(hotelView);
   } else if (appKey === 'reports') {
     initReportsTree();
   } else if (appKey === 'settings') {

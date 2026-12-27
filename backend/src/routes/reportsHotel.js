@@ -49,8 +49,10 @@ router.get('/occupancy', asyncHandler(async (req, res) => {
     `SELECT c.eff_date AS d, COUNT(DISTINCT CASE WHEN c.kind = 'room' AND c.sgn = 1 THEN c.stay_id END) AS sold, SUM(c.sgn * c.net_amount) AS net
      ${REVENUE_FROM} WHERE COALESCE(p.kind, c.kind) = 'room' AND c.eff_date >= $1 AND c.eff_date <= $2 GROUP BY c.eff_date`, [from, to])).map((r) => [r.d, r]));
   const stays = await rowsOf("SELECT arrival_date, departure_date, status FROM hotel_stays WHERE status IN ('checked_in','checked_out') AND arrival_date <= $2 AND (departure_date > $1 OR status = 'checked_in')", [from, to]);
+  // الأيام السابقة لبدء التشغيل لا تُحسب، وإلا خفّضت متوسطات الفترة بغرف لم تكن معروضة.
+  const [{ start }] = await rowsOf("SELECT MIN(d) AS start FROM (SELECT MIN(business_date) AS d FROM hotel_night_audits UNION ALL SELECT MIN(arrival_date) FROM hotel_stays WHERE status IN ('checked_in','checked_out'))");
   const days = [];
-  for (const date of nightsBetween(from, addDays(to, 1))) {
+  for (const date of start ? nightsBetween(from > start ? from : start, addDays(to, 1)) : []) {
     if (date > businessDate) break;
     const audit = audits.get(date);
     const total = audit ? audit.rooms_total : live.length;

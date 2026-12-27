@@ -170,9 +170,9 @@ async function renderCustomFieldsPanel() {
   };
   await renderCustomFieldsTable();
 }
-const CF_ENTITY_LABELS = { item: 'صنف', customer: 'عميل', supplier: 'مورد', employee: 'موظف' };
+const CF_ENTITY_LABELS = { item: 'صنف', customer: 'عميل', supplier: 'مورد', employee: 'موظف', hotel_guest: 'نزيل فندق', hotel_room: 'غرفة فندق', hotel_booking: 'حجز فندق' };
 async function renderCustomFieldsTable() {
-  const types = ['item', 'customer', 'supplier'];
+  const types = ['item', 'customer', 'supplier', 'hotel_guest', 'hotel_room', 'hotel_booking'];
   const all = (await Promise.all(types.map((t) => Api.get(`/custom-fields/${t}?bizType=custom`)))).flat();
   const body = document.getElementById('customFieldsBody');
   // applicable_biz_types يصل من الخادم مصفوفة جاهزة بالفعل (db/pool.js's tryParseJson يحلّل كل
