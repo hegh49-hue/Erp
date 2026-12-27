@@ -48,6 +48,16 @@ async function resolveManagedPropertyForInvoice(client, invoiceId) {
   return { propertyId: rows[0].property_id, leaseId: rows[0].lease_id, contract };
 }
 
+/** التوزيع على الملّاك يُعطي آخر مالك ما تبقّى من المبلغ (لامتصاص كسور التقريب) — وهذا صحيح فقط
+ * إن كان مجموع النِسَب 100% فعلاً؛ وإلا ابتلع آخر مالك حصة غير مسجَّلة. فيُرفَض أي توزيع قبل ذلك.
+ * السماح 0.01 يغطي 33.33% × 3. */
+function assertFullOwnership(ownersForProperty) {
+  const total = ownersForProperty.reduce((s, o) => s + Number(o.ownership_percent), 0);
+  if (round2(Math.abs(100 - total)) > 0.01) {
+    throw new ApiError(400, `هذا العقار لا يملك ملّاكاً مسجَّلين بنسبة 100% (المسجَّل حالياً: ${round2(total)}%)، يرجى إكمال نِسَب الملكية قبل التحصيل/الاحتساب`);
+  }
+}
+
 async function computeFee(contract, baseAmount) {
   if (!(Number(baseAmount) > 0)) return 0;
   if (contract.fee_percent != null) return round2(Number(baseAmount) * Number(contract.fee_percent) / 100);
@@ -82,7 +92,7 @@ async function settleCollectionToOwner(client, { invoiceId, collectedAmount, ent
 
   const ratio = Math.min(1, Number(collectedAmount) / Number(invoice.total));
   const ownersForProperty = await owners.getOwnersForProperty(client, propertyId);
-  if (ownersForProperty.length === 0) return null;
+  assertFullOwnership(ownersForProperty);
 
   const reclassLines = [];
   let totalNetCollected = 0;
@@ -113,18 +123,21 @@ async function settleCollectionToOwner(client, { invoiceId, collectedAmount, ent
   // ملاحظة: أساس "due" يُحتسَب هنا عند أول تحصيل فقط (لا عند مجرد اعتماد الفاتورة)، إذ أمانة
   // المالك نفسها لا تُقيَّد إلا عند التحصيل الفعلي (انظر تعليق الملف أعلاه) — قرار يحتاج تأكيد
   // المنسّق إن كان "due" يُقصَد به احتساب الأتعاب فور الفوترة بصرف النظر عن التحصيل.
-  // ولأن أساس "due" هو الفاتورة كاملةً، تُحتسَب أتعابه مرة واحدة فقط لكل فاتورة: تحصيل جزئي ثانٍ
-  // لنفس الفاتورة لا يُعيد احتسابها (تسوية سابقة معكوسة بارتجاع شيك لا تُحسَب).
-  let dueFeeAlreadyCharged = false;
-  if (contract.fee_basis === 'due') {
+  // كلا الأساسين صافٍ من الضريبة، فنفس النسبة تعطي نفس الأتعاب على فاتورة محصَّلة بالكامل.
+  // أتعاب "due" (الفاتورة كاملةً) والمبلغ الثابت (أياً كان الأساس) لا يتناسبان مع حجم الدفعة،
+  // فيُحتسَبان مرة واحدة فقط لكل فاتورة: تحصيل جزئي ثانٍ لا يُعيد احتسابهما (تسوية سابقة معكوسة
+  // بارتجاع شيك لا تُحسَب). النسبة من المُحصَّل وحدها تُحتسَب مع كل دفعة، إذ كل دفعة تنتج حصتها.
+  const feeOncePerInvoice = contract.fee_basis === 'due' || contract.fee_percent == null;
+  let feeAlreadyCharged = false;
+  if (feeOncePerInvoice) {
     const { rows: charged } = await client.query(
       `SELECT 1 FROM owner_collection_settlements WHERE invoice_id = $1 AND fee_journal_entry_id IS NOT NULL AND reversed = false LIMIT 1`,
       [invoiceId]
     );
-    dueFeeAlreadyCharged = charged.length > 0;
+    feeAlreadyCharged = charged.length > 0;
   }
-  const feeBase = contract.fee_basis === 'due' ? Number(invoice.total) : totalNetCollected;
-  const feeTotal = dueFeeAlreadyCharged ? 0 : await computeFee(contract, feeBase);
+  const feeBase = contract.fee_basis === 'due' ? Number(invoice.subtotal) : totalNetCollected;
+  const feeTotal = feeAlreadyCharged ? 0 : await computeFee(contract, feeBase);
   let feeEntry = null; let feeNet = 0; let feeVat = 0;
   if (feeTotal > 0) {
     const split = splitByTreatment(feeTotal, contract.fee_tax_treatment);
@@ -221,7 +234,7 @@ async function postLeasingCommission(client, { leaseId, kind, createdBy, entryDa
   if (!(commissionTotal > 0)) return null;
 
   const ownersForProperty = await owners.getOwnersForProperty(client, unitRows[0].property_id);
-  if (ownersForProperty.length === 0) return null;
+  assertFullOwnership(ownersForProperty);
   const ownerAccount = await owners.getOwnerControlAccount(client);
   const vatAccount = await getAccountByCode(client, '2100');
   const commissionAccount = await getAccountByCode(client, '4210');
@@ -280,15 +293,23 @@ async function postOwnerExpenseEntry(client, { expense, entryDate, createdBy }) 
     const { rows: invRows } = await client.query('SELECT * FROM purchase_invoices WHERE id = $1', [expense.purchase_invoice_id]);
     const inv = invRows[0];
     if (!inv || !inv.journal_entry_id) throw new ApiError(400, 'فاتورة المورّد غير مرحَّلة بعد');
+    // ضريبة المدخلات (1300) تبقى كاملةً قابلة للاسترداد للشركة — هي المشتري النظامي مهما كان من
+    // يتحمّل التكلفة؛ فلا يُحمَّل المالك إلا الصافي. لذا amount هنا هو الصافي المحمَّل على المالك،
+    // لا إجمالي الفاتورة شاملاً الضريبة، ولا يجوز أن يتجاوز صافي الفاتورة.
     const { rows: expenseLines } = await client.query(
-      `SELECT * FROM journal_lines WHERE entry_id = $1 AND debit > 0 AND account_id != (SELECT id FROM accounts WHERE code = '2100')`,
+      `SELECT * FROM journal_lines WHERE entry_id = $1 AND debit > 0 AND account_id NOT IN (SELECT id FROM accounts WHERE code IN ('2100', '1300'))`,
       [inv.journal_entry_id]
     );
-    const ratio = Math.min(1, Number(expense.amount) / Number(inv.total || expense.amount));
-    for (const l of expenseLines) {
-      const portion = round2(Number(l.debit) * ratio);
-      if (portion > 0) lines.push({ accountId: l.account_id, debit: 0, credit: portion });
+    const invoiceNet = round2(expenseLines.reduce((s, l) => s + Number(l.debit), 0));
+    if (Number(expense.amount) > invoiceNet + 0.005) {
+      throw new ApiError(400, `المبلغ المحمَّل على المالك يتجاوز صافي فاتورة المورّد بلا ضريبة (${invoiceNet}) — ضريبة المدخلات تبقى للشركة`);
     }
+    let remaining = round2(Number(expense.amount));
+    expenseLines.forEach((l, idx) => {
+      const portion = idx === expenseLines.length - 1 ? remaining : round2(Number(l.debit) * Number(expense.amount) / invoiceNet);
+      remaining = round2(remaining - portion);
+      if (portion > 0) lines.push({ accountId: l.account_id, debit: 0, credit: portion });
+    });
   } else {
     if (!expense.pay_account_id) throw new ApiError(400, 'حساب الدفع مطلوب');
     lines.push({ accountId: expense.pay_account_id, entityId: expense.pay_entity_id || undefined, debit: 0, credit: expense.amount });

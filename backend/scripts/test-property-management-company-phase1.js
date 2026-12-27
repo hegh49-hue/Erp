@@ -296,11 +296,11 @@ async function run() {
       return c.data;
     };
     await cheque('C-1', 575);
-    closeTo(await bal(oA), 231, 'شريك أ (60%): 300 صافي − 69 حصته من الأتعاب 115');
-    closeTo(await bal(oB), 154, 'شريك ب (40%): 200 صافي − 46');
+    closeTo(await bal(oA), 240, 'شريك أ (60%): 300 صافي − 60 حصته من الأتعاب 100 (10% من صافي الفاتورة 1000، لا من إجماليها 1150)');
+    closeTo(await bal(oB), 160, 'شريك ب (40%): 200 صافي − 40');
     const c2 = await cheque('C-2', 575);
-    closeTo(await bal(oA), 531, 'الدفعة الثانية لنفس الفاتورة: لا أتعاب ثانية على أساس "المستحق"');
-    closeTo(await bal(oB), 354, 'كذلك شريك ب');
+    closeTo(await bal(oA), 540, 'الدفعة الثانية لنفس الفاتورة: لا أتعاب ثانية على أساس "المستحق"');
+    closeTo(await bal(oB), 360, 'كذلك شريك ب');
 
     const byOwner = (await rep(`/collections-by-owner?from=${todayISO}&to=${todayISO}`)).data;
     closeTo(byOwner.find((r) => r.owner_name === 'شريك أ').collected, 690, 'المُحصَّل المنسوب لشريك أ = 60% من 1150');
@@ -310,8 +310,8 @@ async function run() {
 
     const bounce = await json('POST', `/leases/cheques/${c2.id}/status`, { status: 'bounced' }, token);
     assert.strictEqual(bounce.status, 200, JSON.stringify(bounce.data));
-    closeTo(await bal(oA), 231, 'ارتجاع الشيك الثاني يُعكَس مرة واحدة فقط لشريك أ');
-    closeTo(await bal(oB), 154, 'ارتجاع الشيك الثاني يُعكَس مرة واحدة فقط لشريك ب');
+    closeTo(await bal(oA), 240, 'ارتجاع الشيك الثاني يُعكَس مرة واحدة فقط لشريك أ');
+    closeTo(await bal(oB), 160, 'ارتجاع الشيك الثاني يُعكَس مرة واحدة فقط لشريك ب');
     const afterBounce = (await rep(`/collections-by-owner?from=${todayISO}&to=${todayISO}`)).data;
     closeTo(afterBounce.find((r) => r.owner_name === 'شريك أ').outstanding, 345, 'المتأخرات بعد الارتجاع: 60% من 575');
     const balancesNow = (await rep('/owners/balances')).data;
@@ -336,6 +336,85 @@ async function run() {
     assert.strictEqual(openAfter.length, 1, 'مصروفان على نفس الطلب لا يكرّران صفّه');
     closeTo(openAfter[0].total_cost, 25, 'تكلفة الطلب = مجموع مصروفاته');
     console.log('PART M (الصيانة المفتوحة: عقار ووحدة وتكلفة، بلا تكرار صفوف): نجح.');
+
+    // ================================================================================
+    // PART N: أتعاب بمبلغ ثابت على أساس "المُحصَّل" — مرة واحدة لكل فاتورة مهما تعدّدت الدفعات؛
+    // ونسبة على نفس الأساس تبقى متناسبة مع كل دفعة.
+    // PART O: ملكية غير مكتملة (60% فقط) — يُرفَض التحصيل والعمولة برسالة واضحة، بلا أي أثر جزئي.
+    // ================================================================================
+    const setup = async (code, percent, contractFields) => {
+      const pid = (await json('POST', '/properties', { code, name: `عقار ${code}` }, token)).data.id;
+      const uid = (await json('POST', `/properties/${pid}/units`, { code: 'A', areaSqm: 10 }, token)).data.id;
+      const oid = (await json('POST', '/owners', { name: `مالك ${code}` }, token)).data.id;
+      assert.strictEqual((await json('POST', `/properties/${pid}/owners`, { ownerEntityId: oid, ownershipPercent: percent }, token)).status, 201);
+      const mc = await json('POST', '/management-contracts', { propertyId: pid, ownerEntityId: oid, startDate: todayISO, feeBasis: 'collected', feeTaxTreatment: 'taxable', ...contractFields }, token);
+      assert.strictEqual(mc.status, 201, JSON.stringify(mc.data));
+      const createLease = () => json('POST', '/leases', { propertyUnitIds: [uid], tenantEntityId: tenant2, startDate: todayISO, endDate: leaseEndDate.toISOString().slice(0, 10), rentAmount: 1150, periodType: 'monthly', payTiming: 'advance', leaseNo: `LN-${code}`, taxTreatment: 'taxable' }, token);
+      return { pid, oid, createLease };
+    };
+    const invoiceFor = async (leaseRes) => {
+      assert.strictEqual(leaseRes.status, 201, JSON.stringify(leaseRes.data));
+      const run = (await json('GET', `/leases/${leaseRes.data.lease.id}`, undefined, token)).data.schedule[0];
+      return (await json('POST', `/leases/schedule-runs/${run.id}/approve`, { cashierId, payMethodLabel: 'آجل - عميل' }, token)).data;
+    };
+    const receive = (inv, amount) => json('POST', `/customers/${tenant2}/receipts`, { amount, receiptAccountCode: '1010', entryDate: todayISO, allocations: [{ invoiceId: inv.id, amount }] }, token);
+
+    const flat = await setup('FLT', 100, { feeAmount: 50 });
+    const flatInv = await invoiceFor(await flat.createLease());
+    assert.strictEqual((await receive(flatInv, 575)).status, 201);
+    closeTo(await bal(flat.oid), 450, 'مبلغ ثابت: 500 صافي − 50');
+    assert.strictEqual((await receive(flatInv, 575)).status, 201);
+    closeTo(await bal(flat.oid), 950, 'الدفعة الثانية لنفس الفاتورة: لا مبلغ ثابت ثانٍ');
+    const pct = await setup('PCT', 100, { feePercent: 10 });
+    const pctInv = await invoiceFor(await pct.createLease());
+    await receive(pctInv, 575); await receive(pctInv, 575);
+    closeTo(await bal(pct.oid), 900, 'نسبة من المُحصَّل: 50 مع كل دفعة = 100 — نفس أتعاب "المستحق" 10% على نفس الفاتورة (PART L)');
+    console.log('PART N (المبلغ الثابت مرة واحدة لكل فاتورة، وأساسا "المستحق" و"المُحصَّل" متكافئان): نجح.');
+
+    const part = await setup('PRT', 60, { feePercent: 10 });
+    const partInv = await invoiceFor(await part.createLease());
+    const refused = await receive(partInv, 1150);
+    assert.strictEqual(refused.status, 400, 'تحصيل على عقار بملكية 60% فقط يجب أن يُرفَض');
+    assert.ok(refused.data.error.includes('100%'), JSON.stringify(refused.data));
+    closeTo(await bal(part.oid), 0, 'لا يُقيَّد شيء للمالك');
+    const stillOpen = (await json('GET', `/customers/${tenant2}/open-invoices`, undefined, token)).data.find((i) => i.id === partInv.id);
+    closeTo(stillOpen.remaining, 1150, 'السند المرفوض لم يُسجَّل جزئياً (الفاتورة ما زالت مفتوحة كاملة)');
+    const oRest = (await json('POST', '/owners', { name: 'شريك مكمِّل' }, token)).data.id;
+    await json('POST', `/properties/${part.pid}/owners`, { ownerEntityId: oRest, ownershipPercent: 40 }, token);
+    assert.strictEqual((await receive(partInv, 1150)).status, 201, 'بعد إكمال النِسَب إلى 100% ينجح التحصيل');
+    closeTo(await bal(part.oid), 540, '60% من (1000 − 100)');
+    closeTo(await bal(oRest), 360, '40% من (1000 − 100)');
+    const comm = await setup('CMM', 60, { feePercent: 10, leasingCommissionPercent: 5 });
+    const refusedLease = await comm.createLease();
+    assert.strictEqual(refusedLease.status, 400, 'عمولة تأجير على ملكية غير مكتملة يجب أن تُرفَض');
+    assert.ok(refusedLease.data.error.includes('100%'));
+    console.log('PART O (ملكية أقل من 100% تُرفَض برسالة واضحة بلا أثر جزئي، وتنجح بعد الإكمال): نجح.');
+
+    // ================================================================================
+    // PART P: تحميل فاتورة مورّد حقيقية مُرحَّلة على مالك — الصافي فقط، وضريبة المدخلات (1300)
+    // تبقى كاملةً للشركة.
+    // ================================================================================
+    const accountNet = async (code) => { const r = (await json('GET', '/reports/trial-balance', undefined, token)).data.rows.find((x) => x.code === code); return Number(r.debit) - Number(r.credit); };
+    const supplier = await json('POST', '/suppliers', { name: 'مقاول صيانة' }, token);
+    assert.strictEqual(supplier.status, 201, JSON.stringify(supplier.data));
+    const service = await json('POST', '/inventory/items', { sku: 'SRV-FIX', name: 'خدمة صيانة', price: 0, unit: 'خدمة', isStockTracked: false, isPurchasable: true, isSellable: false }, token);
+    assert.strictEqual(service.status, 201, JSON.stringify(service.data));
+    const vatBefore = await accountNet('1300'); const costBefore = await accountNet('5100');
+    const pinv = await json('POST', '/purchase-invoices', { supplierEntityId: supplier.data.id, invoiceDate: todayISO, lines: [{ itemId: service.data.id, qty: 1, unitCost: 200, taxStatus: 'subject' }] }, token);
+    assert.strictEqual(pinv.status, 201, JSON.stringify(pinv.data));
+    const pposted = await json('POST', `/purchase-invoices/${pinv.data.id}/post`, undefined, token);
+    assert.strictEqual(pposted.status, 200, JSON.stringify(pposted.data));
+    closeTo(await accountNet('1300') - vatBefore, 30, 'ضريبة المدخلات عند الترحيل');
+    const chargeInvoice = (amount) => json('POST', '/owner-expenses', { propertyId: flat.pid, ownerEntityId: flat.oid, purchaseInvoiceId: pinv.data.id, amount, description: 'صيانة بفاتورة مورّد' }, token);
+    const gross = await chargeInvoice(230);
+    assert.strictEqual(gross.status, 400, 'الإجمالي شامل الضريبة لا يُحمَّل على المالك');
+    const charged = await chargeInvoice(200);
+    assert.strictEqual(charged.status, 201, JSON.stringify(charged.data));
+    closeTo(await bal(flat.oid), 750, 'المالك يتحمّل الصافي 200 فقط (950 − 200)');
+    closeTo(await accountNet('1300') - vatBefore, 30, 'ضريبة المدخلات لم تُمَس');
+    closeTo(await accountNet('5100') - costBefore, 0, 'التكلفة خرجت بالكامل من مصروف الشركة');
+    assert.strictEqual((await json('GET', '/reports/trial-balance', undefined, token)).data.balanced, true);
+    console.log('PART P (فاتورة مورّد على مالك: الصافي فقط، وضريبة المدخلات تبقى للشركة): نجح.');
 
     console.log('\nكل اختبارات شركة إدارة الأملاك للغير (المرحلة 1) نجحت.');
   } finally {
