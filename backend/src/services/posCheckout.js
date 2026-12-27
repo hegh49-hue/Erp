@@ -309,9 +309,15 @@ async function performCheckout(client, user, body) {
     "UPDATE seq_counters SET value = value + 1 WHERE name = 'pos_invoice_seq' RETURNING value AS n"
   );
   const number = String(seqRows[0].n).padStart(6, '0');
-  const now = new Date();
+  // businessDateOverride (طلب F، أداة البيانات التجريبية): نفس نمط تجاوزات المدير الموجودة
+  // أصلاً أعلاه (الدفعة المنتهية/الحجز) — بلا هذا لا توجد أي وسيلة لتأريخ فاتورة كاشير فعلياً
+  // بتاريخ سابق (performCheckout تستخدم "الآن" دائماً)، وبدونها يستحيل توزيع مبيعات البيانات
+  // التجريبية على أشهر السنة المالية كما طُلب. مقصور على admin صراحةً، ويُرفَض بوضوح لغيره
+  // بدل تجاهله بصمت — لا كاشير حقيقي يمكنه تأريخ بيع نقدي فعلي بتاريخ آخر.
+  if (body.businessDateOverride && user.role !== 'admin') throw new ApiError(403, 'تأريخ الفاتورة يدوياً صلاحية مدير فقط');
+  const now = body.businessDateOverride ? new Date(`${body.businessDateOverride}T12:00:00.000Z`) : new Date();
   const isoTs = now.toISOString();
-  const businessDate = computeBusinessDate(now, company.business_day_start_hour);
+  const businessDate = body.businessDateOverride || computeBusinessDate(now, company.business_day_start_hour);
   const qrBase64 = buildZatcaQR(company.name, company.vat_number, isoTs, total, finalVat);
   const dueDate = (payMethod === 'credit_customer' && customerEntity)
     ? dueDateFromTerms(businessDate, customerEntity.extra?.paymentTerms || 'cash')
@@ -421,7 +427,8 @@ async function remainingReturnableByItem(client, originalInvoiceId) {
  * fixed here rather than carried forward, since a Phase-1 simplified credit note needs a QR
  * exactly like its originating invoice does). */
 async function performReturn(client, user, originalInvoiceId, lines, reason, opts = {}) {
-  const { refundMode, voucherExpiresDays } = opts;
+  const { refundMode, voucherExpiresDays, businessDateOverride } = opts;
+  if (businessDateOverride && user.role !== 'admin') throw new ApiError(403, 'تأريخ المردود يدوياً صلاحية مدير فقط');
   const { rows: origRows } = await client.query('SELECT * FROM pos_invoices WHERE id = $1 FOR UPDATE', [originalInvoiceId]);
   const original = origRows[0];
   if (!original) throw new ApiError(404, 'فاتورة غير موجودة');
@@ -470,9 +477,9 @@ async function performReturn(client, user, originalInvoiceId, lines, reason, opt
 
   const { rows: companyRows } = await client.query('SELECT * FROM companies ORDER BY created_at LIMIT 1');
   const company = companyRows[0];
-  const now = new Date();
+  const now = businessDateOverride ? new Date(`${businessDateOverride}T12:00:00.000Z`) : new Date();
   const isoTs = now.toISOString();
-  const entryDate = computeBusinessDate(now, company?.business_day_start_hour ?? 6);
+  const entryDate = businessDateOverride || computeBusinessDate(now, company?.business_day_start_hour ?? 6);
 
   for (const d of lineDetails) {
     if (trackedById.get(d.itemId) && !bomOutputIds.has(d.itemId) && original.warehouse_id) {

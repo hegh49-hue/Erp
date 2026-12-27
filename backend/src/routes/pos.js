@@ -112,7 +112,7 @@ router.post('/invoices/:id/return', asyncHandler(async (req, res) => {
   const { lines } = req.body;
   if (!Array.isArray(lines) || lines.length === 0) throw new ApiError(400, 'اختر صنفاً واحداً على الأقل للإرجاع');
   const result = await withTransaction((client) => performReturn(client, req.user, id, lines, req.body.reason, {
-    refundMode: req.body.refundMode, voucherExpiresDays: req.body.voucherExpiresDays,
+    refundMode: req.body.refundMode, voucherExpiresDays: req.body.voucherExpiresDays, businessDateOverride: req.body.businessDateOverride,
   }));
   res.status(201).json(result);
 }));
