@@ -133,9 +133,12 @@ async function invoiceTransaction(client, { workOrderId, cashierId, payMethod, p
   const components = [];
   if (officeFeeRow) {
     const { netAmount, vatAmount } = splitByTreatment(Number(officeFeeRow.amount), officeFeeRow.tax_treatment);
+    // لم يحدِّد الكتالوج حساباً لرسم المكتب (اختياري في شاشة الكتالوج) — نفس الحساب الافتراضي
+    // (4000) الذي يستخدمه كل قطاع آخر في هذا التطبيق لم يُحدَّد له حساب إيراد خاص، وليس خطأً.
+    const officeAccountId = officeFeeRow.account_id || (await getAccountByCode(client, '4000')).id;
     components.push({
       kind: 'office_fee', label: 'رسوم المكتب', gross: Number(officeFeeRow.amount), net: netAmount, vat: vatAmount,
-      treatment: officeFeeRow.tax_treatment, accountId: officeFeeRow.account_id,
+      treatment: officeFeeRow.tax_treatment, accountId: officeAccountId,
     });
   }
   if (govtFeeTotal > 0) {

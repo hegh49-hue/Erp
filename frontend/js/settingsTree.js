@@ -135,6 +135,15 @@ const SETTINGS_TREE = [
     ],
   },
   {
+    id: 'govt-services-cat', label: 'مكتب خدمات وتعقيب معاملات', bizTypes: ['govt_office'], children: [
+      { id: 'govt-catalog', label: 'كتالوج الخدمات', roles: ['admin'], render: renderGovtCatalogPanel },
+      { id: 'govt-transactions', label: 'المعاملات', roles: ['admin', 'accountant'], render: renderGovtTransactionsPanel },
+      { id: 'govt-trust-funds', label: 'أموال الأمانة/العهدة', roles: ['admin', 'accountant'], render: renderGovtTrustFundsPanel },
+      { id: 'govt-customer-documents', label: 'عهدة ومستندات العملاء', roles: ['admin', 'accountant'], render: renderGovtCustomerDocumentsPanel },
+      { id: 'govt-recurring-contracts', label: 'العقود المتكررة', roles: ['admin', 'accountant'], render: renderGovtRecurringContractsPanel },
+    ],
+  },
+  {
     id: 'system', label: 'النظام', children: [
       { id: 'backup', label: 'النسخ الاحتياطي والاستعادة', render: renderBackupSection },
       { id: 'device', label: 'أداء الجهاز والدعم الفني', render: renderDevicePerformanceSection },

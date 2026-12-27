@@ -12,6 +12,7 @@ async function getReportAccountByCode(code) {
 
 async function fetchCustomerOptions() { return Api.get('/customers?customerType=regular'); }
 async function fetchSupplierOptions() { return Api.get('/suppliers'); }
+async function fetchAgentOptions() { return Api.get('/employees'); }
 async function fetchCashierOptions() {
   const cashboxAccount = await getReportAccountByCode('1000');
   if (!cashboxAccount) return [];
@@ -1284,6 +1285,115 @@ const REPORTS_TREE = [
               ],
               rows: rows.map((r) => ({ ...r, expired: r.expired ? 'نعم' : 'لا' })),
               totals: { label: 'الإجمالي', values: { remaining: rows.reduce((s, r) => s + r.remaining, 0) } },
+            };
+          },
+        }),
+      },
+    ],
+  },
+  {
+    id: 'govt-services', label: 'تقارير مكتب الخدمات', bizTypes: ['govt_office'], children: [
+      {
+        id: 'govt-transactions-by', label: 'المعاملات بحسب الحالة/المعقّب/العميل/نوع الخدمة', render: () => renderGenericReport('rp-generic', {
+          title: 'المعاملات', description: 'كل معاملات مكتب الخدمات، قابلة للتصفية بالحالة أو المعقّب أو العميل أو نوع الخدمة.',
+          filters: [
+            { type: 'select', key: 'status', label: 'الحالة', options: [{ value: '', label: 'الكل' }, { value: 'draft', label: 'مسودة' }, { value: 'approved', label: 'معتمد' }, { value: 'in_progress', label: 'قيد التنفيذ' }, { value: 'completed', label: 'مكتمل' }, { value: 'cancelled', label: 'ملغى' }] },
+            { type: 'entityPicker', key: 'agentId', label: 'المعقّب', fetchOptions: fetchAgentOptions },
+            { type: 'entityPicker', key: 'customerId', label: 'العميل', fetchOptions: fetchCustomerOptions },
+            { type: 'period' },
+          ],
+          load: async (v) => {
+            const params = new URLSearchParams();
+            if (v.status) params.set('status', v.status); if (v.agentId) params.set('agentId', v.agentId); if (v.customerId) params.set('customerId', v.customerId);
+            if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
+            const rows = await Api.get(`/reports/govt-services/transactions?${params}`);
+            return {
+              columns: [{ key: 'doc_no', label: 'الرقم' }, { key: 'service_name', label: 'الخدمة' }, { key: 'customer_name', label: 'العميل' }, { key: 'agent_name', label: 'المعقّب' }, { key: 'stage_label', label: 'المرحلة' }, { key: 'status', label: 'الحالة' }, { key: 'due_date', label: 'الاستحقاق' }],
+              rows,
+            };
+          },
+        }),
+      },
+      {
+        id: 'govt-overdue', label: 'المعاملات المتأخرة', render: () => renderGenericReport('rp-generic', {
+          title: 'المعاملات المتأخرة', description: 'معاملات تجاوزت موعد استحقاقها ولم تُنجَز أو تُلغَ بعد.',
+          filters: [],
+          load: async () => {
+            const rows = await Api.get('/reports/govt-services/overdue');
+            return { columns: [{ key: 'doc_no', label: 'الرقم' }, { key: 'customer_name', label: 'العميل' }, { key: 'agent_name', label: 'المعقّب' }, { key: 'service_name', label: 'الخدمة' }, { key: 'stage_label', label: 'المرحلة' }, { key: 'due_date', label: 'الاستحقاق' }, { key: 'days_overdue', label: 'أيام التأخير' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'govt-trust-balances', label: 'أرصدة أموال الأمانة/العهدة', render: () => renderGenericReport('rp-generic', {
+          title: 'أرصدة أموال الأمانة/العهدة', description: 'لكل أمانة: المُستلَم، والمسحوب لصالح معاملات العميل، والمتبقي.',
+          filters: [],
+          load: async () => {
+            const rows = await Api.get('/reports/govt-services/trust-balances');
+            return {
+              columns: [{ key: 'customer_name', label: 'العميل' }, { key: 'status', label: 'الحالة' }, { key: 'received', label: 'المُستلَم', type: 'money' }, { key: 'remaining', label: 'المتبقي', type: 'money' }, { key: 'transactions_count', label: 'عدد المعاملات المسحوب لها' }],
+              rows, totals: { label: 'الإجمالي', values: { received: rows.reduce((s, r) => s + r.received, 0), remaining: rows.reduce((s, r) => s + r.remaining, 0) } },
+            };
+          },
+        }),
+      },
+      {
+        id: 'govt-uninvoiced-expenses', label: 'مصروفات نيابة عن العملاء غير مفوتَرة', render: () => renderGenericReport('rp-generic', {
+          title: 'مصروفات نيابة عن العملاء غير مفوتَرة', description: 'مبالغ دُفعت فعلياً لجهات حكومية نيابة عن العملاء ولم تُفوتَر لهم بعد (ذمم على حساب 1160).',
+          filters: [],
+          load: async () => {
+            const data = await Api.get('/reports/govt-services/uninvoiced-expenses');
+            return {
+              columns: [{ key: 'customer_name', label: 'العميل' }, { key: 'authority', label: 'الجهة' }, { key: 'amount', label: 'المبلغ', type: 'money' }, { key: 'reference_no', label: 'رقم مرجعي' }, { key: 'doc_no', label: 'المعاملة' }, { key: 'paid_date', label: 'تاريخ الدفع' }],
+              rows: data.rows, totals: { label: 'الإجمالي', values: { amount: data.total } },
+            };
+          },
+        }),
+      },
+      {
+        id: 'govt-revenue-by-service', label: 'الإيراد بحسب نوع الخدمة', render: () => renderGenericReport('rp-generic', {
+          title: 'الإيراد بحسب نوع الخدمة', description: 'إيراد رسوم المكتب (دون رسوم الجهات الحكومية، إذ ليست إيراداً) مجمّعاً بحسب الخدمة.',
+          filters: [{ type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
+            const rows = await Api.get(`/reports/govt-services/revenue-by-service?${params}`);
+            return {
+              columns: [{ key: 'service_name', label: 'الخدمة' }, { key: 'invoice_count', label: 'عدد الفواتير' }, { key: 'net_revenue', label: 'الإيراد الصافي', type: 'money' }, { key: 'vat', label: 'الضريبة', type: 'money' }],
+              rows, totals: { label: 'الإجمالي', values: { net_revenue: rows.reduce((s, r) => s + r.net_revenue, 0), vat: rows.reduce((s, r) => s + r.vat, 0) } },
+            };
+          },
+        }),
+      },
+      {
+        id: 'govt-expiring-documents', label: 'مستندات العملاء المنتهية/القريبة من الانتهاء', render: () => renderGenericReport('rp-generic', {
+          title: 'مستندات العملاء المنتهية/القريبة من الانتهاء', description: 'قائمة قابلة للتصفية بعدد الأيام — تشمل المنتهية فعلاً (أيام سالبة).',
+          filters: [{ type: 'number', key: 'days', label: 'خلال كم يوماً', default: 30 }],
+          load: async (v) => {
+            const rows = await Api.get(`/govt-services/customer-documents/expiring?days=${v.days || 30}`);
+            return { columns: [{ key: 'customer_name', label: 'العميل' }, { key: 'doc_type', label: 'نوع المستند' }, { key: 'doc_number', label: 'الرقم' }, { key: 'expiry_date', label: 'تاريخ الانتهاء' }, { key: 'days_left', label: 'الأيام المتبقية (سالب = منتهٍ)' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'govt-recurring-due', label: 'العقود المتكررة المستحقة', render: () => renderGenericReport('rp-generic', {
+          title: 'العقود المتكررة المستحقة', description: 'عقود نشِطة سيحين موعد فوترتها التالي خلال عدد الأيام المحدد.',
+          filters: [{ type: 'number', key: 'days', label: 'خلال كم يوماً', default: 30 }],
+          load: async (v) => {
+            const rows = await Api.get(`/reports/govt-services/recurring-contracts-due?days=${v.days || 30}`);
+            return { columns: [{ key: 'customer_name', label: 'العميل' }, { key: 'description', label: 'الوصف' }, { key: 'period_type', label: 'الدورية' }, { key: 'amount', label: 'القيمة', type: 'money' }, { key: 'next_invoice_date', label: 'الاستحقاق التالي' }, { key: 'days_until_due', label: 'الأيام المتبقية' }], rows };
+          },
+        }),
+      },
+      {
+        id: 'govt-agent-commissions', label: 'إنتاجية وعمولات المعقّبين', render: () => renderGenericReport('rp-generic', {
+          title: 'إنتاجية وعمولات المعقّبين', description: 'عدد المعاملات المفوتَرة وإجمالي العمولة المستحقة لكل معقّب خلال الفترة.',
+          filters: [{ type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
+            const rows = await Api.get(`/reports/govt-services/agent-commissions?${params}`);
+            return {
+              columns: [{ key: 'agent_name', label: 'المعقّب' }, { key: 'transaction_count', label: 'عدد المعاملات' }, { key: 'total_billed', label: 'إجمالي المفوتَر', type: 'money' }, { key: 'total_commission', label: 'إجمالي العمولة', type: 'money' }],
+              rows, totals: { label: 'الإجمالي', values: { total_commission: rows.reduce((s, r) => s + r.total_commission, 0) } },
             };
           },
         }),
