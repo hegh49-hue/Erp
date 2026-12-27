@@ -237,13 +237,9 @@ async function recordTankerReceipt(client, {
   return rows[0];
 }
 
-async function markTankerReceiptPosted(client, receiptId) {
-  await client.query(`UPDATE fuel_tanker_receipts SET status = 'posted', posted_at = $1 WHERE id = $2`, [new Date(), receiptId]);
-}
-
 module.exports = {
   interpolateLiters, getTankCalibration, gaugeToLiters, parseCalibrationWorkbook,
   openNozzleReading, closeNozzleReading,
   computeDailyGaugeReconciliation, approveDailyGauge,
-  recordTankerReceipt, markTankerReceiptPosted,
+  recordTankerReceipt,
 };

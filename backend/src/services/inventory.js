@@ -65,9 +65,11 @@ async function issueStock(client, { itemId, warehouseId, qty, moveDate, note, re
 /** Manual +/- stock adjustment (damage, shrinkage found outside a formal count, a daily fuel-
  * tank gauge variance...) posted against the generic 5900 "فروقات وتسويات المخزون" variance
  * account. Extracted from routes/inventory.js's own POST /items/:id/adjust (unchanged
- * behavior there) so a second caller — the diesel-station daily gauge reconciliation,
- * services/fuelStation.js — shares this exact posting instead of a second copy. `qty` is
- * already in the item's stock unit (the caller converts, same as before). */
+ * behavior there — stock_moves.ref_type always stays the literal 'manual_adjustment', exactly
+ * as before; only the journal entry's own sourceType/sourceId vary by caller) so a second
+ * caller — the diesel-station daily gauge reconciliation, services/fuelStation.js — shares
+ * this exact posting instead of a second copy. `qty` is already in the item's stock unit (the
+ * caller converts, same as before). */
 async function adjustStock(client, { itemId, warehouseId, qty, moveDate, note, createdBy, sourceType, sourceId }) {
   if (!(Number(qty))) throw new ApiError(400, 'كمية التسوية يجب ألا تساوي صفر');
   const invAccount = await getInventoryControlAccount(client);
@@ -80,8 +82,8 @@ async function adjustStock(client, { itemId, warehouseId, qty, moveDate, note, c
     await upsertStockBalance(client, { itemId, warehouseId, qty: Number(current.qty) + delta, avgCost: current.avg_cost });
     await client.query(
       `INSERT INTO stock_moves (item_id, warehouse_id, move_type, qty, unit_cost, ref_type, move_date, note, created_by)
-       VALUES ($1,$2,'adjustment_in',$3,$4,$5,$6,$7,$8)`,
-      [itemId, warehouseId, delta, current.avg_cost, sourceType || 'manual_adjustment', moveDate, note || null, createdBy || null]
+       VALUES ($1,$2,'adjustment_in',$3,$4,'manual_adjustment',$5,$6,$7)`,
+      [itemId, warehouseId, delta, current.avg_cost, moveDate, note || null, createdBy || null]
     );
   } else {
     const outQty = -delta;
@@ -90,8 +92,8 @@ async function adjustStock(client, { itemId, warehouseId, qty, moveDate, note, c
     await upsertStockBalance(client, { itemId, warehouseId, qty: Number(current.qty) - outQty, avgCost: current.avg_cost });
     await client.query(
       `INSERT INTO stock_moves (item_id, warehouse_id, move_type, qty, unit_cost, ref_type, move_date, note, created_by)
-       VALUES ($1,$2,'adjustment_out',$3,$4,$5,$6,$7,$8)`,
-      [itemId, warehouseId, outQty, current.avg_cost, sourceType || 'manual_adjustment', moveDate, note || null, createdBy || null]
+       VALUES ($1,$2,'adjustment_out',$3,$4,'manual_adjustment',$5,$6,$7)`,
+      [itemId, warehouseId, outQty, current.avg_cost, moveDate, note || null, createdBy || null]
     );
   }
   let entry = null;

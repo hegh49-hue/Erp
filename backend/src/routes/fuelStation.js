@@ -261,12 +261,4 @@ router.get('/tanker-receipts', staff, asyncHandler(async (req, res) => {
   res.json(rows);
 }));
 
-// يُستدعى بعد POST /purchase-invoices/:id/post (التي تستهلك received_qty_override/
-// received_unit_cost_override المضبوطَين أعلاه تلقائياً بلا أي تعديل عليها) — فقط لتعليم
-// سجل الاستلام نفسه "مُرحَّل" لعرضه في التقارير.
-router.post('/tanker-receipts/:id/mark-posted', requireRole('admin', 'accountant'), asyncHandler(async (req, res) => {
-  await fuel.markTankerReceiptPosted(pool, req.params.id);
-  res.status(204).end();
-}));
-
 module.exports = router;
