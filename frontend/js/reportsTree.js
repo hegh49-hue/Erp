@@ -1557,7 +1557,7 @@ const REPORTS_TREE = [
       {
         id: 'pm-income-due-vs-collected', label: 'الإيراد المستحق مقابل المحصَّل', render: () => renderGenericReport('rp-generic', {
           title: 'الإيراد المستحق مقابل المحصَّل', description: 'استحقاقات الإيجار (إيجار/غرامة/إيجار نسبي) خلال الفترة مقابل ما حُصِّل منها فعلياً.',
-          filters: [{ type: 'period' }],
+          filters: [{ type: 'period', requireDefault: true }],
           load: async (v) => {
             const params = new URLSearchParams(); if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
             const data = await Api.get(`/reports/properties/income-due-vs-collected?${params}`);
@@ -1581,7 +1581,7 @@ const REPORTS_TREE = [
       {
         id: 'pm-cheques-bounced', label: 'الشيكات المرتجعة', render: () => renderGenericReport('rp-generic', {
           title: 'الشيكات المرتجعة', description: 'شيكات ارتجعت خلال الفترة.',
-          filters: [{ type: 'period' }],
+          filters: [{ type: 'period', requireDefault: true }],
           load: async (v) => {
             const params = new URLSearchParams(); if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
             const rows = await Api.get(`/reports/properties/cheques-bounced?${params}`);
@@ -1602,7 +1602,7 @@ const REPORTS_TREE = [
       {
         id: 'pm-percentage-rent', label: 'الإيجار النسبي المستحق من المبيعات', render: () => renderGenericReport('rp-generic', {
           title: 'الإيجار النسبي المستحق من المبيعات', description: 'كل استحقاقات الإيجار النسبي المسجَّلة خلال الفترة (مسودة أو معتمدة).',
-          filters: [{ type: 'period' }],
+          filters: [{ type: 'period', requireDefault: true }],
           load: async (v) => {
             const params = new URLSearchParams(); if (v.periodId) params.set('periodId', v.periodId); else { if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to); }
             const rows = await Api.get(`/reports/properties/percentage-rent?${params}`);
