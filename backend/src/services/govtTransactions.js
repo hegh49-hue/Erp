@@ -277,7 +277,7 @@ async function generateDueRecurringRuns(client, { asOfDate }) {
 /** Approves a draft run into a real tax invoice — same manual pos_invoices/QR construction as
  * invoiceTransaction, but with a single component (no office-fee/government-fee split, since a
  * recurring contract has no such distinction). */
-async function approveRecurringRun(client, { runId, cashierId, payMethodLabel, createdBy, company }) {
+async function approveRecurringRun(client, { runId, cashierId, payMethodLabel, isFullTaxInvoice, createdBy, company }) {
   if (!cashierId) throw new ApiError(400, 'يرجى اختيار الصندوق/الكاشير');
   const { rows: runRows } = await client.query('SELECT * FROM recurring_contract_runs WHERE id = $1 AND status = $2', [runId, 'draft']);
   const run = runRows[0];
@@ -299,10 +299,10 @@ async function approveRecurringRun(client, { runId, cashierId, payMethodLabel, c
 
   const { rows: invRows } = await client.query(
     `INSERT INTO pos_invoices (number, issued_at, business_date, cashier_id, pay_method_label, pay_account_id, pay_entity_id,
-       subtotal, vat, total, qr_base64, created_by, invoice_kind, customer_id)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'sale',$13) RETURNING *`,
+       subtotal, vat, total, qr_base64, created_by, invoice_kind, customer_id, is_full_tax_invoice)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'sale',$13,$14) RETURNING *`,
     [number, isoTs, businessDate, cashierId, payMethodLabel || 'آجل - عميل', arAccount.id, contract.customer_entity_id,
-      netAmount, vatAmount, total, qrBase64, createdBy, contract.customer_entity_id]
+      netAmount, vatAmount, total, qrBase64, createdBy, contract.customer_entity_id, !!isFullTaxInvoice]
   );
   const invoice = invRows[0];
 

@@ -227,10 +227,10 @@ router.get('/recurring-contract-runs', staff, asyncHandler(async (req, res) => {
 }));
 
 router.post('/recurring-contract-runs/:id/approve', staff, asyncHandler(async (req, res) => {
-  const { cashierId, payMethodLabel } = req.body;
+  const { cashierId, payMethodLabel, isFullTaxInvoice } = req.body;
   const result = await withTransaction(async (client) => {
     const company = await getCompany(client);
-    return gov.approveRecurringRun(client, { runId: req.params.id, cashierId, payMethodLabel, createdBy: req.user.id, company });
+    return gov.approveRecurringRun(client, { runId: req.params.id, cashierId, payMethodLabel, isFullTaxInvoice, createdBy: req.user.id, company });
   });
   await recovery.logSecurityEvent(pool, { eventType: 'recurring_contract_run_approved', userId: req.user.id, email: req.user.username, detail: `اعتماد دورة فوترة عقد متكرر (${result.total})` });
   res.status(201).json(result);
