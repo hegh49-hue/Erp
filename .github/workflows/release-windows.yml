@@ -23,6 +23,14 @@ jobs:
   # بناء فاشل.
   e2e-tests:
     runs-on: ubuntu-latest
+    # JWT_SECRET: every test script sets its own throwaway SQLITE_PATH/PORT/HOST but none set
+    # this — they've only ever worked locally because a gitignored, never-committed backend/.env
+    # happens to define it in dev sandboxes. A real checkout here has no such file, so every
+    # login (and everything downstream of it) fails with "secretOrPrivateKey must have a value"
+    # without this. Value is CI-only, thrown away every run, never used by a real installation
+    # (the packaged app generates and persists its own — see electron/main.js).
+    env:
+      JWT_SECRET: ci-e2e-tests-only-not-a-real-secret
     steps:
       - uses: actions/checkout@v4
 
