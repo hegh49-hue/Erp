@@ -28,6 +28,15 @@ const PERMISSION_DEFS = [
   // lease_financial_adjustment_approve أعلاه): اعتماد مصروف نيابة عن مالك تجاوز سقف عقد الإدارة،
   // واعتماد سند صرف دوري للمالك قبل ترحيله.
   { key: 'owner_financial_approval', label: 'اعتماد مصروف متجاوز للسقف أو صرف لمالك' },
+  // الفنادق والشقق المفروشة — رابع استخدام لنمط "إخفاء حقول حساسة": رقم الهوية/الإقامة/الجواز
+  // وتاريخ الميلاد وصورة الوثيقة. ثم مفتاح مستقل لكل تدخل مالي نصّت عليه المواصفة بصلاحية.
+  { key: 'view_guest_identity_info', label: 'فندق: عرض بيانات هوية النزيل وصورة وثيقته' },
+  { key: 'hotel_rate_override', label: 'فندق: تعديل سعر الليلة يدوياً ومنح خصم على حساب النزيل' },
+  { key: 'hotel_cancellation_override', label: 'فندق: تجاوز سياسة الإلغاء/عدم الحضور عند رد العربون' },
+  { key: 'hotel_folio_credit_transfer', label: 'فندق: إغلاق حساب برصيد وتحويله لحساب آجل' },
+  { key: 'hotel_credit_limit_override', label: 'فندق: تجاوز الحد الائتماني لشركة' },
+  { key: 'hotel_night_audit', label: 'فندق: تنفيذ التدقيق الليلي وإقفال اليوم' },
+  { key: 'hotel_closed_day_edit', label: 'فندق: تعديل حركة تخص يوماً مُقفلاً' },
 ];
 
 const PERMISSION_KEYS = PERMISSION_DEFS.map((p) => p.key);

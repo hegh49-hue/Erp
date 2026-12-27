@@ -1,10 +1,10 @@
 const express = require('express');
 const { pool, withTransaction } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
-const { accountBalance, postJournalEntry } = require('../services/accounting');
+const { accountBalance } = require('../services/accounting');
 const { requireRole, hasPermission } = require('../middleware/auth');
 const { round2 } = require('../services/money');
-const ownerTrust = require('../services/ownerTrust');
+const { recordCustomerReceipt } = require('../services/customerReceipts');
 
 const router = express.Router();
 const staff = requireRole('admin', 'accountant');
@@ -67,7 +67,7 @@ router.post('/', asyncHandler(async (req, res) => {
   // 'tenant' (طلب K، إدارة الأملاك) — مستأجر وحدة/عقار، يُبنى على بطاقة العميل نفسها بلا أي حقل
   // سريري/قطاعي إضافي (نفس ما تحتاجه بطاقة العميل أصلاً: اسم النشاط/الرقم الضريبي/السجل
   // التجاري/العنوان، كلها موجودة أدناه).
-  const finalType = customerType === 'delivery_rider' ? 'delivery_rider' : customerType === 'tenant' ? 'tenant' : 'regular';
+  const finalType = ['delivery_rider', 'tenant', 'guest'].includes(customerType) ? customerType : 'regular';
   const account = await getCustomerControlAccount(pool);
   const { rows: countRows } = await pool.query('SELECT COUNT(*)::int AS n FROM subledger_entities WHERE control_account_id = $1', [account.id]);
   const code = `CUST-${countRows[0].n + 1}`;
@@ -96,7 +96,7 @@ router.put('/:id', asyncHandler(async (req, res) => {
   const account = await getCustomerControlAccount(pool);
   const { rows: existing } = await pool.query('SELECT * FROM subledger_entities WHERE id = $1 AND control_account_id = $2', [id, account.id]);
   if (!existing[0]) throw new ApiError(404, 'عميل غير موجود');
-  const finalType = customerType === 'delivery_rider' ? 'delivery_rider' : customerType === 'tenant' ? 'tenant' : 'regular';
+  const finalType = ['delivery_rider', 'tenant', 'guest'].includes(customerType) ? customerType : 'regular';
   // Only overwritten when the caller holds the view permission too — otherwise a redacted
   // GET-then-PUT round trip (the frontend edit form) would silently wipe the real notes with
   // the null placeholder redactSensitiveCustomerFields sends to unprivileged viewers.
@@ -130,51 +130,10 @@ router.put('/:id', asyncHandler(async (req, res) => {
 // instead of purchase_invoices/supplier_payment_allocations — no invoice-level receipt
 // allocation existed anywhere before this (migration 034).
 router.post('/:id/receipts', staff, asyncHandler(async (req, res) => {
-  const { id } = req.params;
   const { amount, receiptAccountCode, entryDate, description, allocations, cashierId } = req.body;
-  const amt = Number(amount);
-  if (!amt || amt <= 0) throw new ApiError(400, 'مبلغ السند مطلوب ويجب أن يكون أكبر من صفر');
-  // '1000' (النقدية — طلب K، إدارة الأملاك: تحصيل إيجار نقداً) يحتاج cashierId كعنصر تحليلي؛
-  // '1010' (البنك) لا يحتاج شيئاً كالسابق.
-  if (!['1000', '1010'].includes(receiptAccountCode)) throw new ApiError(400, 'قبض العملاء متاح عبر حساب النقدية (1000) أو البنك (1010) فقط');
-  if (receiptAccountCode === '1000' && !cashierId) throw new ApiError(400, 'يرجى اختيار الصندوق/الكاشير المستلم للنقدية');
-  if (!entryDate) throw new ApiError(400, 'تاريخ السند مطلوب');
-  if (Array.isArray(allocations) && allocations.length > 0) {
-    const allocTotal = allocations.reduce((s, a) => s + (Number(a.amount) || 0), 0);
-    if (Math.abs(allocTotal - amt) > 0.01) throw new ApiError(400, 'مجموع التخصيص على الفواتير يجب أن يساوي مبلغ السند بالضبط');
-  }
-
-  const result = await withTransaction(async (client) => {
-    const arAccount = await getCustomerControlAccount(client);
-    const { rows: custRows } = await client.query('SELECT * FROM subledger_entities WHERE id = $1 AND control_account_id = $2', [id, arAccount.id]);
-    if (!custRows[0]) throw new ApiError(404, 'العميل غير موجود');
-    const { rows: payAccountRows } = await client.query('SELECT * FROM accounts WHERE code = $1', [receiptAccountCode]);
-    const payAccount = payAccountRows[0];
-    const entry = await postJournalEntry(client, {
-      entryDate,
-      description: description || `سند قبض من العميل ${custRows[0].name}`,
-      sourceType: 'customer_receipt',
-      sourceId: id,
-      createdBy: req.user.id,
-      lines: [
-        { accountId: payAccount.id, debit: amt, credit: 0, entityId: receiptAccountCode === '1000' ? cashierId : undefined },
-        { accountId: arAccount.id, debit: 0, credit: amt, entityId: id },
-      ],
-    });
-    if (Array.isArray(allocations)) {
-      for (const a of allocations) {
-        if (!a.invoiceId || !(Number(a.amount) > 0)) continue;
-        const { rows: invRows } = await client.query(`SELECT id FROM pos_invoices WHERE id = $1 AND customer_id = $2 AND doc_type = 'sale' AND (invoice_kind IS NULL OR invoice_kind <> 'reservation_deposit')`, [a.invoiceId, id]);
-        if (!invRows[0]) throw new ApiError(400, 'إحدى الفواتير المخصَّصة لا تخص هذا العميل');
-        await client.query('INSERT INTO customer_receipt_allocations (journal_entry_id, invoice_id, allocated_amount) VALUES ($1,$2,$3)', [entry.id, a.invoiceId, a.amount]);
-        // طلب R (شركة إدارة أملاك للغير) — إن كانت هذه الفاتورة فاتورة إيجار لعقار تحت عقد إدارة
-        // فعّال، يُعاد تصنيف المُحصَّل لأمانة المالك وتُحتسَب أتعاب الإدارة تلقائياً؛ لا تأثير
-        // على أي فاتورة أخرى (ownerTrust.js's resolveManagedPropertyForInvoice تُرجِع null فوراً).
-        await ownerTrust.settleCollectionToOwner(client, { invoiceId: a.invoiceId, collectedAmount: a.amount, entryDate, createdBy: req.user.id, receiptJournalEntryId: entry.id });
-      }
-    }
-    return entry;
-  });
+  const result = await withTransaction((client) => recordCustomerReceipt(client, {
+    customerId: req.params.id, amount, receiptAccountCode, entryDate, description, allocations, cashierId, createdBy: req.user.id,
+  }));
   res.status(201).json(result);
 }));
 
