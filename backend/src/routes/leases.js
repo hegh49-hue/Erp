@@ -22,6 +22,24 @@ const adminOnly = requireRole('admin');
 
 router.get('/', staff, asyncHandler(async (req, res) => res.json(await leases.listLeases(pool, { status: req.query.status, tenantId: req.query.tenantId }))));
 
+// يجب تعريف هذين المسارين الثابتين قبل '/:id' أدناه، وإلا التقطهما Express كمعرِّف عقد
+// ("utility-charge-types" يصبح :id) فيعيد 404 (عُثر على هذا فعلياً أثناء اختبار المتصفح الحي).
+router.get('/utility-charge-types', staff, asyncHandler(async (req, res) => {
+  const { rows } = await pool.query('SELECT * FROM utility_charge_types WHERE is_active ORDER BY name');
+  res.json(rows);
+}));
+
+router.post('/utility-charge-types', adminOnly, asyncHandler(async (req, res) => {
+  const { code, name, billingMode, unitPrice, revenueAccountId, taxTreatment } = req.body;
+  if (!code || !name || !billingMode) throw new ApiError(400, 'الرمز والاسم ونمط الفوترة مطلوبة');
+  const { rows } = await pool.query(
+    `INSERT INTO utility_charge_types (code, name, billing_mode, unit_price, revenue_account_id, tax_treatment, created_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+    [code, name, billingMode, unitPrice || null, revenueAccountId || null, taxTreatment || 'taxable', req.user.id]
+  );
+  res.status(201).json(rows[0]);
+}));
+
 router.get('/:id', staff, asyncHandler(async (req, res) => {
   const lease = await leases.getLease(pool, req.params.id);
   const customFieldValues = await customFields.getValues(pool, 'lease', req.params.id);
@@ -129,22 +147,6 @@ router.post('/:id/renew', adminOnly, asyncHandler(async (req, res) => {
 }));
 
 // ---------- رسوم المرافق ----------
-router.get('/utility-charge-types', staff, asyncHandler(async (req, res) => {
-  const { rows } = await pool.query('SELECT * FROM utility_charge_types WHERE is_active ORDER BY name');
-  res.json(rows);
-}));
-
-router.post('/utility-charge-types', adminOnly, asyncHandler(async (req, res) => {
-  const { code, name, billingMode, unitPrice, revenueAccountId, taxTreatment } = req.body;
-  if (!code || !name || !billingMode) throw new ApiError(400, 'الرمز والاسم ونمط الفوترة مطلوبة');
-  const { rows } = await pool.query(
-    `INSERT INTO utility_charge_types (code, name, billing_mode, unit_price, revenue_account_id, tax_treatment, created_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
-    [code, name, billingMode, unitPrice || null, revenueAccountId || null, taxTreatment || 'taxable', req.user.id]
-  );
-  res.status(201).json(rows[0]);
-}));
-
 router.post('/:id/utility-charges', staff, asyncHandler(async (req, res) => {
   const { chargeTypeId, periodStart, periodEnd, previousReading, currentReading, fixedAmount } = req.body;
   const { rows: typeRows } = await pool.query('SELECT * FROM utility_charge_types WHERE id = $1', [chargeTypeId]);
