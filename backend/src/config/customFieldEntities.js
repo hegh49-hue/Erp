@@ -6,6 +6,7 @@ const CUSTOM_FIELD_ENTITY_TYPES = [
   'item', 'customer', 'supplier', 'employee',
   'purchase_order', 'purchase_invoice', 'sales_order', 'sales_invoice',
   'measurement_profile', 'work_order',
+  'property', 'property_unit', 'lease',
 ];
 
 module.exports = { CUSTOM_FIELD_ENTITY_TYPES };

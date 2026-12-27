@@ -76,6 +76,16 @@ async function getOpenAdvanceDeposit(client, refType, refId) {
   return rows[0] || null;
 }
 
+/** Same lookup as getOpenAdvanceDeposit but for any kind — used by the lease-security functions
+ * below (kind='lease_security'), which otherwise need the exact same ref_type/ref_id lookup. */
+async function getOpenDepositByRefAndKind(client, refType, refId, kind) {
+  const { rows } = await client.query(
+    `SELECT * FROM deposits WHERE ref_type = $1 AND ref_id = $2 AND kind = $3 AND status = 'open'`,
+    [refType, refId, kind]
+  );
+  return rows[0] || null;
+}
+
 async function sumDepositPayments(client, depositId) {
   const { rows } = await client.query(
     `SELECT COALESCE(SUM(net_amount),0) AS net, COALESCE(SUM(vat_amount),0) AS vat, COALESCE(SUM(amount),0) AS total FROM deposit_payments WHERE deposit_id = $1`,
@@ -195,7 +205,7 @@ async function settleAdvanceDeposit(client, { refType, refId, invoiceId, invoice
  * verbatim out of settleAdvanceDeposit (no behaviour change for existing callers — they still
  * get the exact same journal/table writes) so redeemVoucher doesn't duplicate this arithmetic.
  */
-async function settleDepositCore(client, { deposit, invoiceId, invoiceTotal, createdBy, description, sourceType }) {
+async function settleDepositCore(client, { deposit, invoiceId, invoiceTotal, createdBy, description, sourceType, liabilityAccountCode }) {
   const remaining = await remainingAdvanceBalance(client, deposit.id);
   if (remaining.total <= 0.004) return null;
 
@@ -206,7 +216,10 @@ async function settleDepositCore(client, { deposit, invoiceId, invoiceTotal, cre
   const settledVat = round2(cap - settledNet);
   const settledTotal = round2(settledNet + settledVat);
 
-  const liabilityAccount = await getAccountByCode(client, '2200');
+  // لكل الأنواع الثلاثة الحالية (advance/trust/package) الحساب هو 2200؛ طلب K (إدارة الأملاك)
+  // أضاف kind='lease_security' الذي يُحصَّل على حساب 2300 (نفس حساب kind='security' المبني
+  // على أصول مادية) بدل 2200 — معامل اختياري بدل تكرار هذه الدالة بالكامل لأجل حساب مختلف.
+  const liabilityAccount = await getAccountByCode(client, liabilityAccountCode || '2200');
   const vatAccount = await getAccountByCode(client, '2100');
   const arAccount = await getAccountByCode(client, '1100');
 
@@ -642,6 +655,115 @@ async function refundTrustDeposit(client, { depositId, customerEntityId, amount,
   return { refundAmount, remainingAfter: stillRemaining, entry };
 }
 
+// ---------- Lease security deposits (طلب K، إدارة الأملاك) — kind='lease_security' على نفس
+// جدول deposits، مربوط بـref_type='lease'/ref_id=lease.id (بخلاف 'trust' أعلاه). محاسبياً نفس
+// فكرة kind='security' (حساب 2300، تأمين مسترد) لكن مبلغ نقدي واحد بلا deposit_assets — يُخصَم
+// منه مبلغ تحكيمي (متأخرات/أضرار) عند الإخلاء عبر settleDepositCore نفسها (بمعامل
+// liabilityAccountCode='2300')، ويُرَد الباقي بدالة تماثل refundTrustDeposit تماماً. ----------
+
+async function recordLeaseSecurityDeposit(client, { refType, refId, customerEntityId, amount, payMethodLabel, cashierId, createdBy, company, note }) {
+  if (!(amount > 0)) throw new ApiError(400, 'قيمة التأمين يجب أن تكون أكبر من صفر');
+  if (!cashierId) throw new ApiError(400, 'يرجى اختيار الصندوق/الكاشير المستلم للتأمين');
+  if (!refType || !refId) throw new ApiError(400, 'المرجع (العقد) مطلوب');
+  if (!customerEntityId) throw new ApiError(400, 'يرجى تحديد المستأجر');
+
+  const { rows } = await client.query(
+    `INSERT INTO deposits (kind, ref_type, ref_id, customer_entity_id, note, created_by) VALUES ('lease_security',$1,$2,$3,$4,$5) RETURNING *`,
+    [refType, refId, customerEntityId, note || null, createdBy]
+  );
+  const deposit = rows[0];
+
+  const netAmount = round2(amount);
+  const vatAmount = 0;
+  const cashAccount = await getAccountByCode(client, '1000');
+  const liabilityAccount = await getAccountByCode(client, '2300');
+
+  const now = new Date();
+  const isoTs = now.toISOString();
+  const businessDate = computeBusinessDate(now, company?.business_day_start_hour);
+  const qrBase64 = buildZatcaQR(company?.name, company?.vat_number, isoTs, amount, vatAmount);
+
+  const entry = await postJournalEntry(client, {
+    entryDate: businessDate,
+    description: `تأمين عقد إيجار مسترد - ${refType} ${refId}`,
+    sourceType: 'deposit_lease_security',
+    sourceId: deposit.id,
+    createdBy,
+    lines: [
+      { accountId: cashAccount.id, debit: amount, credit: 0, entityId: cashierId },
+      { accountId: liabilityAccount.id, debit: 0, credit: netAmount },
+    ],
+  });
+
+  const number = await nextInvoiceNumber(client);
+  const { rows: invRows } = await client.query(
+    `INSERT INTO pos_invoices (number, issued_at, business_date, cashier_id, pay_method_label, pay_account_id, pay_entity_id,
+       subtotal, vat, total, qr_base64, journal_entry_id, created_by, invoice_kind, customer_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'reservation_deposit',$14) RETURNING *`,
+    [number, isoTs, businessDate, cashierId, payMethodLabel || 'نقدي', cashAccount.id, cashierId,
+      netAmount, vatAmount, amount, qrBase64, entry.id, createdBy, customerEntityId]
+  );
+  const invoice = invRows[0];
+
+  const { rows: payRows } = await client.query(
+    `INSERT INTO deposit_payments (deposit_id, amount, net_amount, vat_amount, pay_method_label, pay_account_id, pay_entity_id, invoice_id, journal_entry_id, created_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+    [deposit.id, amount, netAmount, vatAmount, payMethodLabel || 'نقدي', cashAccount.id, cashierId, invoice.id, entry.id, createdBy]
+  );
+
+  return { deposit, payment: payRows[0], invoice };
+}
+
+/** Deducts whatever is owed (unpaid rent, damages, cleaning...) at move-out against a real
+ * settlement invoice — thin wrapper over settleDepositCore, same as drawdownTrustDeposit, just
+ * on the 2300 liability instead of 2200. */
+async function settleLeaseSecurityDeposit(client, { refType, refId, invoiceId, invoiceTotal, createdBy }) {
+  const deposit = await getOpenDepositByRefAndKind(client, refType, refId, 'lease_security');
+  if (!deposit) return null;
+  return settleDepositCore(client, {
+    deposit, invoiceId, invoiceTotal, createdBy, liabilityAccountCode: '2300',
+    description: `تسوية تأمين عقد إيجار عند الإخلاء - ${refType} ${refId}`, sourceType: 'deposit_lease_security_settlement',
+  });
+}
+
+/** Refunds whatever remains of the security deposit after settleLeaseSecurityDeposit (or in
+ * full, if nothing was owed) — identical to refundTrustDeposit, just the 2300 liability. */
+async function refundLeaseSecurityDeposit(client, { refType, refId, amount, cashierId, createdBy, reason }) {
+  const deposit = await getOpenDepositByRefAndKind(client, refType, refId, 'lease_security');
+  if (!deposit) throw new ApiError(404, 'لا يوجد تأمين مفتوح لهذا العقد');
+  if (!cashierId) throw new ApiError(400, 'يرجى اختيار الصندوق/الكاشير لصرف الاسترداد');
+
+  const remaining = await remainingAdvanceBalance(client, deposit.id);
+  const refundAmount = amount != null ? Math.min(Number(amount), remaining.total) : remaining.total;
+  if (!(refundAmount > 0.004)) throw new ApiError(400, 'لا يوجد رصيد متاح لاسترداده من هذا التأمين');
+
+  const liabilityAccount = await getAccountByCode(client, '2300');
+  const cashAccount = await getAccountByCode(client, '1000');
+
+  const entry = await postJournalEntry(client, {
+    entryDate: new Date().toISOString().slice(0, 10),
+    description: `استرداد تأمين عقد إيجار${reason ? ' - ' + reason : ''}`,
+    sourceType: 'deposit_lease_security_refund',
+    sourceId: deposit.id,
+    createdBy,
+    lines: [
+      { accountId: liabilityAccount.id, debit: refundAmount, credit: 0 },
+      { accountId: cashAccount.id, debit: 0, credit: refundAmount, entityId: cashierId },
+    ],
+  });
+
+  await client.query(
+    `INSERT INTO deposit_cancellations (deposit_id, policy_applied, deposits_total, refund_amount, forfeited_amount, reason, refund_pay_account_id, refund_pay_entity_id, journal_entry_id, created_by)
+     VALUES ($1,'full_refund',$2,$3,0,$4,$5,$6,$7,$8)`,
+    [deposit.id, remaining.total, refundAmount, reason || null, cashAccount.id, cashierId, entry.id, createdBy]
+  );
+
+  const stillRemaining = round2(remaining.total - refundAmount);
+  await client.query(`UPDATE deposits SET status = $1, updated_at = now() WHERE id = $2`, [stillRemaining <= 0.01 ? 'refunded' : 'open', deposit.id]);
+
+  return { refundAmount, remainingAfter: stillRemaining, entry };
+}
+
 /** "Transaction settlement statement": received / drawn-per-transaction / remaining for one
  * trust deposit. Per-transaction breakdown needs no new allocation table — every settlement's
  * invoice already carries source_work_order_id (migration 040), so grouping by it is enough. */
@@ -798,4 +920,7 @@ module.exports = {
   getOpenPackagesForCustomer,
   drawdownPackageSession,
   packageStatus,
+  recordLeaseSecurityDeposit,
+  settleLeaseSecurityDeposit,
+  refundLeaseSecurityDeposit,
 };

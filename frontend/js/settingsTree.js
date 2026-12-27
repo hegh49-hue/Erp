@@ -139,6 +139,14 @@ const SETTINGS_TREE = [
     ],
   },
   {
+    id: 'property-management-cat', label: 'إدارة الأملاك والإيجارات', bizTypes: ['property_management'], children: [
+      { id: 'properties', label: 'الأملاك والوحدات', roles: ['admin', 'accountant'], render: renderPropertiesPanel },
+      { id: 'leases', label: 'عقود الإيجار', roles: ['admin', 'accountant'], render: renderLeasesPanel },
+      { id: 'lease-cheques', label: 'سجل الشيكات', roles: ['admin', 'accountant'], render: renderLeaseChequesPanel },
+      { id: 'utility-charge-types', label: 'كتالوج رسوم المرافق', roles: ['admin'], render: renderUtilityChargeTypesPanel },
+    ],
+  },
+  {
     id: 'fabric-tailoring-cat', label: 'متجر الأقمشة والتفصيل', bizTypes: ['fabric_tailoring'], children: [
       { id: 'measurement-profiles', label: 'ملفات مقاسات العملاء', roles: ['admin', 'accountant', 'cashier'], render: renderMeasurementProfilesPanel },
       { id: 'bulk-orders', label: 'أوامر التجميع (مدارس/مصانع)', roles: ['admin', 'accountant'], render: renderBulkOrdersPanel },

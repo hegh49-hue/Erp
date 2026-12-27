@@ -84,7 +84,13 @@ router.get('/payments', asyncHandler(async (req, res) => {
 // reportsSuppliers.js's /invoice-aging; covers only credit-customer pos_invoices (doc_type='sale'
 // with a customer_id) since those are the only ones with a real due_date (migration 034). The
 // existing /aging above stays as the simplified last-movement approximation for balance that
-// predates this feature.
+// predates this feature. Excludes invoice_kind='reservation_deposit' rows (deposits.js's
+// recordAdvanceDeposit/recordTrustDeposit/recordPackageDeposit/recordLeaseSecurityDeposit...):
+// those never debit AR (Dr cash / Cr liability only), so they were never real open debt — found
+// while building Request K, where a lease security-deposit invoice against a real tenant
+// subledger entity surfaced here as a false 100%-overdue balance despite being fully paid at
+// signing; the same false positive applies to every prior deposit kind whose customerEntityId is
+// a genuine AR customer, not just leases.
 router.get('/invoice-aging', asyncHandler(async (req, res) => {
   const asOf = (await resolveAsOfFromQuery(req.query)) || new Date().toISOString().slice(0, 10);
   const { rows } = await pool.query(
@@ -92,7 +98,7 @@ router.get('/invoice-aging', asyncHandler(async (req, res) => {
        COALESCE((SELECT SUM(cn.total) FROM pos_invoices cn WHERE cn.original_invoice_id = inv.id AND cn.doc_type = 'credit_note'), 0) AS returned_total,
        COALESCE((SELECT SUM(a.allocated_amount) FROM customer_receipt_allocations a WHERE a.invoice_id = inv.id), 0) AS allocated_total
      FROM pos_invoices inv JOIN subledger_entities se ON se.id = inv.customer_id
-     WHERE inv.doc_type = 'sale' AND inv.customer_id IS NOT NULL`
+     WHERE inv.doc_type = 'sale' AND inv.customer_id IS NOT NULL AND (inv.invoice_kind IS NULL OR inv.invoice_kind <> 'reservation_deposit')`
   );
   const asOfDate = new Date(`${asOf}T00:00:00Z`);
   const buckets = { current: 0, '0-30': 0, '31-60': 0, '61-90': 0, '91-120': 0, '120+': 0 };

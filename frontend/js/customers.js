@@ -1,4 +1,4 @@
-const CUSTOMER_TYPE_LABELS = { regular: 'عميل عادي', delivery_rider: 'مندوب توصيل' };
+const CUSTOMER_TYPE_LABELS = { regular: 'عميل عادي', delivery_rider: 'مندوب توصيل', tenant: 'مستأجر' };
 
 // ---------- Reusable customer/rider management panel ----------
 // Renders into any container; defaultType pre-fills the "نوع العميل" field
@@ -17,6 +17,7 @@ async function renderCustomerPanel(containerId, defaultType) {
           <select id="${containerId}_type">
             <option value="regular" ${defaultType === 'regular' ? 'selected' : ''}>عميل عادي</option>
             <option value="delivery_rider" ${defaultType === 'delivery_rider' ? 'selected' : ''}>مندوب توصيل</option>
+            <option value="tenant" ${defaultType === 'tenant' ? 'selected' : ''}>مستأجر</option>
           </select>
         </div>
         <div class="field" id="${containerId}_vehicleWrap" style="display:${defaultType === 'delivery_rider' ? 'block' : 'none'};"><label>نوع المركبة</label><input id="${containerId}_vehicle" placeholder="دراجة نارية / سيارة"></div>
