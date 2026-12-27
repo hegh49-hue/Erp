@@ -1,10 +1,11 @@
-// قواعد عمولة البائعين — إدارة (طلب E، مرحلة 2؛ وطلب G أضاف نطاق 'transaction_type' فوق نفس
-// الجدول/المحرّك — migration 049). انظر services/commissions.js للتطبيق عند الدفع؛ هذا
+// قواعد عمولة البائعين — إدارة (طلب E، مرحلة 2؛ طلب G أضاف 'transaction_type' — migration 049؛
+// طلب I أضاف 'staff' — migration 051). انظر services/commissions.js للتطبيق عند الدفع؛ هذا
 // admin-only فقط. قاعدة واحدة عالمية (scope_type='global') وأي عدد من قواعد الأقسام
-// (scope_type='department') أو أنواع المعاملات (scope_type='transaction_type') — لا قيد فريد
-// على القيمة هنا عمداً؛ لو تكررت قاعدتان لنفس القيمة services/commissions.js's
-// resolveRuleForDepartment/resolveRuleForTransactionType يختار أول تطابق (Array.find) فقط،
-// فالمدير مسؤول عن عدم ترك أكثر من قاعدة نشطة لنفس القيمة تفادياً للالتباس — لا يستحق قيداً بنيوياً.
+// (scope_type='department')، أنواع المعاملات (scope_type='transaction_type')، أو الموظفين
+// (scope_type='staff'، scope_value = معرّف الموظف) — لا قيد فريد على القيمة هنا عمداً؛ لو
+// تكررت قاعدتان لنفس القيمة services/commissions.js's resolveRule يختار أول تطابق
+// (Array.find) فقط، فالمدير مسؤول عن عدم ترك أكثر من قاعدة نشطة لنفس القيمة تفادياً للالتباس
+// — لا يستحق قيداً بنيوياً.
 const express = require('express');
 const { pool } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
@@ -20,9 +21,10 @@ router.get('/', adminOnly, asyncHandler(async (req, res) => {
 
 function validate(body) {
   const { scopeType, scopeValue, ratePercent, fixedAmount } = body;
-  if (!['global', 'department', 'transaction_type'].includes(scopeType)) throw new ApiError(400, 'نطاق غير صحيح');
+  if (!['global', 'department', 'transaction_type', 'staff'].includes(scopeType)) throw new ApiError(400, 'نطاق غير صحيح');
   if (scopeType === 'department' && !scopeValue) throw new ApiError(400, 'يرجى إدخال اسم القسم');
   if (scopeType === 'transaction_type' && !scopeValue) throw new ApiError(400, 'يرجى إدخال رمز نوع المعاملة/الخدمة');
+  if (scopeType === 'staff' && !scopeValue) throw new ApiError(400, 'يرجى تحديد الموظف');
   if (!(Number(ratePercent) > 0) && !(Number(fixedAmount) > 0)) throw new ApiError(400, 'أدخل نسبة العمولة أو مبلغاً ثابتاً لكل وحدة');
 }
 

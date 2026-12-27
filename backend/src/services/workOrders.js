@@ -188,7 +188,15 @@ async function consumeComponents(client, { workOrderId, items, stageId, createdB
 
 /** Records a worker's wage/commission against a work order as an immediate accrual (IAS 2:
  * direct labor capitalizes into WIP same as materials) — settled later via an ordinary payment
- * voucher against account 2250, exactly like any other staff-payable balance. */
+ * voucher against account 2250, exactly like any other staff-payable balance. The 2250 credit
+ * line deliberately carries NO entityId: postJournalEntry rejects an entityId whose own
+ * control_account_id doesn't match the line's account (confirmed by reading
+ * services/accounting.js's validation), and employee entities already belong to control
+ * account 1500 (migration 032) — exactly why 2250 was given has_subledger=false in the first
+ * place (see migration 037's header). The new "تسوية مستحقات موظف" payout screen (routes/
+ * employees.js) instead tracks the per-employee breakdown the same way this table already
+ * does — a side table (work_order_labor.employee_entity_id, already existed) outside the
+ * journal's own entity system, same convention as onbehalf_expenses/waste_qty. */
 async function recordLabor(client, { workOrderId, employeeEntityId, stageId, label, hours, rate, amount, createdBy }) {
   const { rows: woRows } = await client.query('SELECT * FROM work_orders WHERE id = $1 FOR UPDATE', [workOrderId]);
   const wo = woRows[0];

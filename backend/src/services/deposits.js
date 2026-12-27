@@ -664,6 +664,115 @@ async function trustFundStatement(client, depositId) {
   return { deposit, received: totals.total, remaining: remaining.total, byTransaction };
 }
 
+// ---------- Packages/subscriptions (beauty salon request) — a prepaid bundle of N sessions
+// paid upfront. Coordinator-approved design: the SHAPE of 'trust' (customer-keyed, not tied to
+// one document — a package is drawn down session-by-session over many future visits, each its
+// own invoice), but the TAX TREATMENT of 'advance' (VAT split at collection via
+// splitVatInclusive, NOT VAT-free like trust funds — unlike G's trust funds, this money IS
+// consideration for an already-identified bundle of services, just not yet consumed). A
+// customer can hold several distinct open packages at once (e.g. a hair package AND a nails
+// package), so — unlike recordTrustDeposit — this always opens a NEW deposit row rather than
+// topping up an existing open one; the caller picks which package to draw from by its id,
+// exactly like a voucher. expires_at (already used by 'voucher') is reused directly for
+// package validity — no new column needed there. ----------
+
+/** `totalSessions` is nullable — a package can be money-only (no session cap, drawn down
+ * purely by remaining balance) or session-counted; either way `consumed_sessions` starts at 0. */
+async function recordPackageDeposit(client, { customerEntityId, amount, totalSessions, payMethodLabel, cashierId, createdBy, company, note, expiresDays }) {
+  if (!(amount > 0)) throw new ApiError(400, 'قيمة الباقة يجب أن تكون أكبر من صفر');
+  if (!cashierId) throw new ApiError(400, 'يرجى اختيار الصندوق/الكاشير المستلم للمبلغ');
+  if (!customerEntityId) throw new ApiError(400, 'يرجى تحديد العميل');
+  if (totalSessions != null && !(Number(totalSessions) > 0)) throw new ApiError(400, 'عدد الجلسات يجب أن يكون أكبر من صفر إن أُدخل');
+
+  const { netAmount, vatAmount } = splitVatInclusive(amount);
+  const cashAccount = await getAccountByCode(client, '1000');
+  const liabilityAccount = await getAccountByCode(client, '2200');
+  const vatAccount = await getAccountByCode(client, '2100');
+
+  const { rows } = await client.query(
+    `INSERT INTO deposits (kind, ref_type, ref_id, customer_entity_id, note, expires_at, total_sessions, consumed_sessions, created_by)
+     VALUES ('package',NULL,NULL,$1,$2,$3,$4,0,$5) RETURNING *`,
+    [customerEntityId, note || null, expiresDays ? new Date(Date.now() + expiresDays * 86400000).toISOString() : null, totalSessions || null, createdBy]
+  );
+  const deposit = rows[0];
+
+  const now = new Date();
+  const isoTs = now.toISOString();
+  const businessDate = computeBusinessDate(now, company?.business_day_start_hour);
+  const qrBase64 = buildZatcaQR(company?.name, company?.vat_number, isoTs, amount, vatAmount);
+
+  const entry = await postJournalEntry(client, {
+    entryDate: businessDate,
+    description: `بيع باقة خدمات مسبقة الدفع - ${customerEntityId}`,
+    sourceType: 'deposit_package',
+    sourceId: deposit.id,
+    createdBy,
+    lines: [
+      { accountId: cashAccount.id, debit: amount, credit: 0, entityId: cashierId },
+      { accountId: liabilityAccount.id, debit: 0, credit: netAmount },
+      { accountId: vatAccount.id, debit: 0, credit: vatAmount },
+    ],
+  });
+
+  const number = await nextInvoiceNumber(client);
+  const { rows: invRows } = await client.query(
+    `INSERT INTO pos_invoices (number, issued_at, business_date, cashier_id, pay_method_label, pay_account_id, pay_entity_id,
+       subtotal, vat, total, qr_base64, journal_entry_id, created_by, invoice_kind, customer_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'reservation_deposit',$14) RETURNING *`,
+    [number, isoTs, businessDate, cashierId, payMethodLabel || 'نقدي', cashAccount.id, cashierId,
+      netAmount, vatAmount, amount, qrBase64, entry.id, createdBy, customerEntityId]
+  );
+  const invoice = invRows[0];
+
+  const { rows: payRows } = await client.query(
+    `INSERT INTO deposit_payments (deposit_id, amount, net_amount, vat_amount, pay_method_label, pay_account_id, pay_entity_id, invoice_id, journal_entry_id, created_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+    [deposit.id, amount, netAmount, vatAmount, payMethodLabel || 'نقدي', cashAccount.id, cashierId, invoice.id, entry.id, createdBy]
+  );
+
+  return { deposit, payment: payRows[0], invoice };
+}
+
+async function getOpenPackagesForCustomer(client, customerEntityId) {
+  const { rows } = await client.query(`SELECT * FROM deposits WHERE customer_entity_id = $1 AND kind = 'package' AND status = 'open' ORDER BY created_at`, [customerEntityId]);
+  return rows;
+}
+
+/** Draws a package down against a just-issued invoice, by deposit id — same money mechanics
+ * as drawdownTrustDeposit (thin wrapper over the unmodified settleDepositCore), PLUS session
+ * counting: increments consumed_sessions by `sessionsConsumed` (default 1), capped at
+ * total_sessions when one is set. Blocks a package past its expires_at, same convention
+ * getVoucherStatus already uses for vouchers. */
+async function drawdownPackageSession(client, { depositId, customerEntityId, invoiceId, invoiceTotal, sessionsConsumed, createdBy }) {
+  const { rows } = await client.query(`SELECT * FROM deposits WHERE id = $1 AND kind = 'package' AND status = 'open'`, [depositId]);
+  const deposit = rows[0];
+  if (!deposit) throw new ApiError(404, 'لا توجد باقة مفتوحة بهذا المعرّف');
+  if (customerEntityId && deposit.customer_entity_id !== customerEntityId) throw new ApiError(400, 'هذه الباقة مسجّلة لعميل آخر');
+  if (deposit.expires_at && new Date(deposit.expires_at) < new Date()) throw new ApiError(400, 'انتهت صلاحية هذه الباقة');
+
+  const sessions = sessionsConsumed != null ? Number(sessionsConsumed) : 1;
+  if (!(sessions > 0)) throw new ApiError(400, 'عدد الجلسات المستهلَكة يجب أن يكون أكبر من صفر');
+  if (deposit.total_sessions != null && deposit.consumed_sessions + sessions > deposit.total_sessions) {
+    throw new ApiError(400, `هذه الباقة بها ${deposit.total_sessions - deposit.consumed_sessions} جلسة متبقّية فقط`);
+  }
+
+  const result = await settleDepositCore(client, { deposit, invoiceId, invoiceTotal, createdBy, description: 'استهلاك باقة خدمات مسبقة الدفع مقابل فاتورة', sourceType: 'deposit_package_drawdown' });
+  await client.query(`UPDATE deposits SET consumed_sessions = consumed_sessions + $1 WHERE id = $2`, [sessions, depositId]);
+  return { ...result, sessionsConsumed: sessions };
+}
+
+/** Remaining money balance + remaining sessions + expiry status for one package — same shape
+ * as getVoucherStatus, for the booking/invoicing picker and customer-facing balance check. */
+async function packageStatus(client, depositId) {
+  const { rows } = await client.query(`SELECT * FROM deposits WHERE id = $1 AND kind = 'package'`, [depositId]);
+  const deposit = rows[0];
+  if (!deposit) return null;
+  const remaining = await remainingAdvanceBalance(client, depositId);
+  const expired = deposit.expires_at && new Date(deposit.expires_at) < new Date();
+  const remainingSessions = deposit.total_sessions != null ? deposit.total_sessions - deposit.consumed_sessions : null;
+  return { ...deposit, remaining, remainingSessions, expired };
+}
+
 module.exports = {
   splitVatInclusive,
   cancellationRefundRatio,
@@ -685,4 +794,8 @@ module.exports = {
   drawdownTrustDeposit,
   refundTrustDeposit,
   trustFundStatement,
+  recordPackageDeposit,
+  getOpenPackagesForCustomer,
+  drawdownPackageSession,
+  packageStatus,
 };

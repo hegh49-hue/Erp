@@ -19,7 +19,11 @@ function warehouseOptionsHtml(selectedId) {
   return cachedWarehouses.map((w) => `<option value="${w.id}" ${w.id === selectedId ? 'selected' : ''}>${escapeHtml(w.code)} - ${escapeHtml(w.name)}</option>`).join('') || '<option value="">لا توجد مستودعات — أضف واحداً أولاً</option>';
 }
 function itemOptionsHtml(selectedId, onlyStockTracked) {
-  const list = onlyStockTracked ? cachedItems.filter((i) => i.is_stock_tracked) : cachedItems;
+  // onlyStockTracked === 'bomOutput' (طلب I، الصالون): مُخرَج وصفة قد يكون سلعياً متتبَّعاً أو
+  // خدمياً الآن (routes/inventory.js's /boms POST يقبل كلاهما) — لا يزال مكوّن الوصفة نفسه
+  // سلعياً متتبَّعاً فقط (true، دون تغيير).
+  const list = onlyStockTracked === 'bomOutput' ? cachedItems.filter((i) => i.is_stock_tracked || i.nature === 'service')
+    : onlyStockTracked ? cachedItems.filter((i) => i.is_stock_tracked) : cachedItems;
   return '<option value="">اختر الصنف</option>' + list.map((i) => `<option value="${i.id}" ${i.id === selectedId ? 'selected' : ''}>${escapeHtml(i.name)} (${escapeHtml(i.unit)})</option>`).join('');
 }
 
@@ -116,6 +120,7 @@ function resetItemForm() {
   document.getElementById('itBorrowable').checked = false; document.getElementById('itBorrowDeposit').value = '0';
   document.getElementById('itImageInput').value = ''; document.getElementById('itImagePreview').style.display = 'none'; document.getElementById('itImagePreview').src = '';
   document.getElementById('itShowInQuickSell').checked = false; document.getElementById('itDefaultTareWeight').value = '0'; document.getElementById('itPurchaseLossPercent').value = '0';
+  document.getElementById('itDurationMinutes').value = '';
   pendingItemImage = null;
   document.getElementById('addItemBtn').textContent = 'إضافة صنف';
   document.getElementById('cancelEditItemBtn').style.display = 'none';
@@ -158,12 +163,14 @@ document.getElementById('addItemBtn').onclick = async () => {
   const showInQuickSell = document.getElementById('itShowInQuickSell').checked;
   const defaultTareWeight = parseFloat(document.getElementById('itDefaultTareWeight').value) || 0;
   const purchaseLossPercent = parseFloat(document.getElementById('itPurchaseLossPercent').value) || 0;
+  const durationRaw = document.getElementById('itDurationMinutes').value;
+  const defaultDurationMinutes = durationRaw === '' ? null : parseInt(durationRaw, 10);
   const customFieldValues = collectCustomFieldValues();
   if (!name) { alert('يرجى إدخال اسم الصنف'); return; }
   const body = {
     name, nature, category, itemType, unit, price, taxable, isSellable, isStockTracked: nature !== 'service', isBorrowable, borrowDepositAmount,
     barcode, parentItemId, usesBatches, tracksSerials, expiryAlertDays, stockUnitId, purchaseUnitId, sellUnitId, customFieldValues,
-    showInQuickSell, defaultTareWeight, purchaseLossPercent, image: pendingItemImage,
+    showInQuickSell, defaultTareWeight, purchaseLossPercent, defaultDurationMinutes, image: pendingItemImage,
   };
   try {
     if (editingId) await Api.put(`/inventory/items/${editingId}`, body);
@@ -243,6 +250,7 @@ document.getElementById('itemsBody').addEventListener('click', async (e) => {
     document.getElementById('itNature').value = it.nature;
     document.getElementById('itNature').dispatchEvent(new Event('change'));
     document.getElementById('itCategory').value = it.category;
+    document.getElementById('itDurationMinutes').value = it.default_duration_minutes != null ? it.default_duration_minutes : '';
     document.getElementById('itType').value = it.item_type;
     document.getElementById('itUnit').value = it.unit;
     document.getElementById('itPrice').value = it.price;
@@ -675,7 +683,7 @@ document.getElementById('bomSubmitBtn').onclick = async () => {
 };
 async function renderBoms() {
   await loadItems();
-  document.getElementById('bomOutputItem').innerHTML = itemOptionsHtml(document.getElementById('bomOutputItem').value, true);
+  document.getElementById('bomOutputItem').innerHTML = itemOptionsHtml(document.getElementById('bomOutputItem').value, 'bomOutput');
   if (bomLines.length === 0) { bomLines = [bomNewLine()]; renderBomLines(); }
   renderBomLaborLines();
 

@@ -95,7 +95,7 @@ router.post('/items', adminOnly, asyncHandler(async (req, res) => {
   const {
     sku, name, category, nature, itemType, unit, price, taxable, isSellable, isStockTracked, reorderPoint, isBorrowable, borrowDepositAmount,
     barcode, parentItemId, stockUnitId, purchaseUnitId, sellUnitId, usesBatches, tracksSerials, expiryAlertDays, customFieldValues,
-    image, showInQuickSell, defaultTareWeight, purchaseLossPercent,
+    image, showInQuickSell, defaultTareWeight, purchaseLossPercent, defaultDurationMinutes,
   } = req.body;
   if (!name) throw new ApiError(400, 'اسم الصنف مطلوب');
   const finalNature = nature === 'service' ? 'service' : 'goods';
@@ -105,13 +105,14 @@ router.post('/items', adminOnly, asyncHandler(async (req, res) => {
       const { rows } = await client.query(
         `INSERT INTO items (sku, name, category, nature, item_type, unit, price, taxable, is_sellable, is_stock_tracked, reorder_point, is_borrowable, borrow_deposit_amount,
             barcode, parent_item_id, stock_unit_id, purchase_unit_id, sell_unit_id, uses_batches, tracks_serials, expiry_alert_days,
-            image, show_in_quick_sell, default_tare_weight, purchase_loss_percent)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25) RETURNING *`,
+            image, show_in_quick_sell, default_tare_weight, purchase_loss_percent, default_duration_minutes)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26) RETURNING *`,
         [sku || null, name, category || 'عام', finalNature, itemType || 'finished', unit || 'قطعة', Number(price) || 0,
           taxable !== false, isSellable !== false, finalStockTracked, Number(reorderPoint) || 0, !!isBorrowable, Number(borrowDepositAmount) || 0,
           barcode || null, parentItemId || null, stockUnitId || null, purchaseUnitId || null, sellUnitId || null, !!usesBatches,
           !!tracksSerials, expiryAlertDays != null ? Number(expiryAlertDays) : null,
-          image || null, !!showInQuickSell, Number(defaultTareWeight) || 0, Number(purchaseLossPercent) || 0]
+          image || null, !!showInQuickSell, Number(defaultTareWeight) || 0, Number(purchaseLossPercent) || 0,
+          defaultDurationMinutes != null && defaultDurationMinutes !== '' ? Number(defaultDurationMinutes) : null]
       );
       if (customFieldValues) await customFields.setValues(client, 'item', rows[0].id, customFieldValues);
       return rows[0];
@@ -128,7 +129,7 @@ router.put('/items/:id', adminOnly, asyncHandler(async (req, res) => {
   const {
     name, category, nature, itemType, unit, price, taxable, isSellable, isStockTracked, reorderPoint,
     barcode, parentItemId, stockUnitId, purchaseUnitId, sellUnitId, usesBatches, tracksSerials, expiryAlertDays, customFieldValues,
-    image, showInQuickSell, defaultTareWeight, purchaseLossPercent,
+    image, showInQuickSell, defaultTareWeight, purchaseLossPercent, defaultDurationMinutes,
   } = req.body;
   const finalNature = nature === 'service' ? 'service' : 'goods';
   const finalStockTracked = finalNature === 'service' ? false : !!isStockTracked;
@@ -138,12 +139,13 @@ router.put('/items/:id', adminOnly, asyncHandler(async (req, res) => {
       const { rows } = await client.query(
         `UPDATE items SET name=$1, category=$2, nature=$3, item_type=$4, unit=$5, price=$6, taxable=$7, is_sellable=$8, is_stock_tracked=$9, reorder_point=$10,
             barcode=$11, parent_item_id=$12, stock_unit_id=$13, purchase_unit_id=$14, sell_unit_id=$15, uses_batches=$16, tracks_serials=$17, expiry_alert_days=$18,
-            image=$19, show_in_quick_sell=$20, default_tare_weight=$21, purchase_loss_percent=$22, updated_at=now()
-         WHERE id=$23 RETURNING *`,
+            image=$19, show_in_quick_sell=$20, default_tare_weight=$21, purchase_loss_percent=$22, default_duration_minutes=$23, updated_at=now()
+         WHERE id=$24 RETURNING *`,
         [name, category, finalNature, itemType, unit, Number(price) || 0, !!taxable, !!isSellable, finalStockTracked, Number(reorderPoint) || 0,
           barcode || null, parentItemId || null, stockUnitId || null, purchaseUnitId || null, sellUnitId || null, !!usesBatches,
           !!tracksSerials, expiryAlertDays != null ? Number(expiryAlertDays) : null,
-          image || null, !!showInQuickSell, Number(defaultTareWeight) || 0, Number(purchaseLossPercent) || 0, id]
+          image || null, !!showInQuickSell, Number(defaultTareWeight) || 0, Number(purchaseLossPercent) || 0,
+          defaultDurationMinutes != null && defaultDurationMinutes !== '' ? Number(defaultDurationMinutes) : null, id]
       );
       if (!rows[0]) throw new ApiError(404, 'صنف غير موجود');
       if (beforeRows[0] && Number(beforeRows[0].price) !== Number(rows[0].price)) {
@@ -697,11 +699,18 @@ router.post('/boms', adminOnly, asyncHandler(async (req, res) => {
   if (!Array.isArray(lines) || lines.length === 0) throw new ApiError(400, 'أضف مكوّناً واحداً على الأقل للوصفة');
   const result = await withTransaction(async (client) => {
     const { rows: itemChecks } = await client.query(
-      `SELECT id, is_stock_tracked FROM items WHERE id = ANY($1::uuid[])`,
+      `SELECT id, is_stock_tracked, nature FROM items WHERE id = ANY($1::uuid[])`,
       [[outputItemId, ...lines.map((l) => l.componentItemId)]]
     );
     const trackedById = new Map(itemChecks.map((i) => [i.id, i.is_stock_tracked]));
-    if (!trackedById.get(outputItemId)) throw new ApiError(400, 'الصنف الناتج يجب أن يكون صنفاً سلعياً يخضع لتتبّع المخزون');
+    const natureById = new Map(itemChecks.map((i) => [i.id, i.nature]));
+    // A service output (طلب I، الصالون — خدمة تستهلك مكوّنات عند إتمامها، مثل أي صنف سلعي
+    // آخر له وصفة) لا يمكن أن يكون "صنفاً سلعياً يخضع لتتبّع المخزون" أصلاً — القيد الأصلي في
+    // migration 005 يمنع ذلك (الخدمة لا تُخزَّن). فالشرط الصحيح: سلعي متتبَّع، أو خدمي — وليس
+    // سلعياً غير متتبَّع (صنف سلعي non-stock لا معنى لإنتاجه عبر وصفة).
+    if (!trackedById.get(outputItemId) && natureById.get(outputItemId) !== 'service') {
+      throw new ApiError(400, 'الصنف الناتج يجب أن يكون صنفاً سلعياً يخضع لتتبّع المخزون أو صنفاً خدمياً');
+    }
     for (const line of lines) {
       if (!trackedById.get(line.componentItemId)) throw new ApiError(400, 'لا يمكن استخدام صنف خدمي كمكوّن في وصفة تصنيع');
     }

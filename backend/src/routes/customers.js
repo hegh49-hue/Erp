@@ -2,11 +2,26 @@ const express = require('express');
 const { pool, withTransaction } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
 const { accountBalance, postJournalEntry } = require('../services/accounting');
-const { requireRole } = require('../middleware/auth');
+const { requireRole, hasPermission } = require('../middleware/auth');
 const { round2 } = require('../services/money');
 
 const router = express.Router();
 const staff = requireRole('admin', 'accountant');
+
+/** Redacts extra.salonSensitiveNotes (dye formula/allergy notes — طلب I، الصالون) from a
+ * customer row unless the requesting user holds 'view_salon_sensitive_notes' — same
+ * "hide a sensitive field unless the special permission is held" pattern already proven by
+ * 'view_customer_measurements' (طلب H), just applied to a plain subledger_entities.extra key
+ * instead of a whole separate table. Every other `extra` field stays visible to everyone,
+ * exactly as before this phase. */
+async function redactSensitiveCustomerFields(req, rows) {
+  if (await hasPermission(pool, req.user, 'view_salon_sensitive_notes')) return rows;
+  const list = Array.isArray(rows) ? rows : [rows];
+  for (const r of list) {
+    if (r?.extra?.salonSensitiveNotes) r.extra = { ...r.extra, salonSensitiveNotes: null, salonSensitiveNotesHidden: true };
+  }
+  return rows;
+}
 
 async function getCustomerControlAccount(client) {
   const { rows } = await client.query("SELECT * FROM accounts WHERE code = '1100'");
@@ -31,7 +46,7 @@ router.get('/', asyncHandler(async (req, res) => {
     `SELECT * FROM subledger_entities WHERE ${where} ORDER BY name LIMIT 50`,
     params
   );
-  res.json(rows);
+  res.json(await redactSensitiveCustomerFields(req, rows));
 }));
 
 router.get('/:id', asyncHandler(async (req, res) => {
@@ -41,11 +56,12 @@ router.get('/:id', asyncHandler(async (req, res) => {
   const customer = rows[0];
   if (!customer) throw new ApiError(404, 'عميل غير موجود');
   const { debit, credit } = await accountBalance(pool, { accountId: account.id, entityId: id });
-  res.json({ ...customer, balance: debit - credit });
+  const [redacted] = await redactSensitiveCustomerFields(req, [customer]);
+  res.json({ ...redacted, balance: debit - credit });
 }));
 
 router.post('/', asyncHandler(async (req, res) => {
-  const { name, phone, notes, customerType, vehicleType, tradeName, vatNumber, crNumber, address } = req.body;
+  const { name, phone, notes, customerType, vehicleType, tradeName, vatNumber, crNumber, address, salonSensitiveNotes } = req.body;
   if (!name) throw new ApiError(400, 'اسم العميل مطلوب');
   const finalType = customerType === 'delivery_rider' ? 'delivery_rider' : 'regular';
   const account = await getCustomerControlAccount(pool);
@@ -59,6 +75,9 @@ router.post('/', asyncHandler(async (req, res) => {
     vatNumber: vatNumber || null,
     crNumber: crNumber || null,
     address: address ? { city: address.city || null, district: address.district || null, street: address.street || null, postalCode: address.postalCode || null } : null,
+    // طلب I، الصالون — صيغة صبغة/حساسية معروفة، تُعرَض كتحذير عند الحجز/الفوترة لمن يملك
+    // صلاحية view_salon_sensitive_notes فقط (انظر redactSensitiveCustomerFields أعلاه).
+    salonSensitiveNotes: salonSensitiveNotes || null,
   };
   const { rows } = await pool.query(
     `INSERT INTO subledger_entities (control_account_id, code, name, extra) VALUES ($1,$2,$3,$4) RETURNING *`,
@@ -69,11 +88,15 @@ router.post('/', asyncHandler(async (req, res) => {
 
 router.put('/:id', asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const { name, phone, notes, customerType, vehicleType, tradeName, vatNumber, crNumber, address, defaultPriceListId } = req.body;
+  const { name, phone, notes, customerType, vehicleType, tradeName, vatNumber, crNumber, address, defaultPriceListId, salonSensitiveNotes } = req.body;
   const account = await getCustomerControlAccount(pool);
   const { rows: existing } = await pool.query('SELECT * FROM subledger_entities WHERE id = $1 AND control_account_id = $2', [id, account.id]);
   if (!existing[0]) throw new ApiError(404, 'عميل غير موجود');
   const finalType = customerType === 'delivery_rider' ? 'delivery_rider' : 'regular';
+  // Only overwritten when the caller holds the view permission too — otherwise a redacted
+  // GET-then-PUT round trip (the frontend edit form) would silently wipe the real notes with
+  // the null placeholder redactSensitiveCustomerFields sends to unprivileged viewers.
+  const canSeeSensitive = await hasPermission(pool, req.user, 'view_salon_sensitive_notes');
   const extra = {
     ...existing[0].extra,
     phone: phone ?? existing[0].extra.phone,
@@ -88,6 +111,7 @@ router.put('/:id', asyncHandler(async (req, res) => {
     // default — see services/priceLists.js resolvePrice(). null/omitted means "use whichever
     // price list is flagged is_default" (the plain retail list, out of the box).
     defaultPriceListId: defaultPriceListId !== undefined ? (defaultPriceListId || null) : (existing[0].extra.defaultPriceListId ?? null),
+    salonSensitiveNotes: canSeeSensitive && salonSensitiveNotes !== undefined ? (salonSensitiveNotes || null) : (existing[0].extra.salonSensitiveNotes ?? null),
   };
   const { rows } = await pool.query(
     `UPDATE subledger_entities SET name = $1, extra = $2 WHERE id = $3 RETURNING *`,

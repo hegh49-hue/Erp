@@ -37,6 +37,7 @@ const commissionRulesRoutes = require('./routes/commissionRules');
 const appointmentsRoutes = require('./routes/appointments');
 const reportsDepositsRoutes = require('./routes/reportsDeposits');
 const reportsGovtServicesRoutes = require('./routes/reportsGovtServices');
+const reportsSalonRoutes = require('./routes/reportsSalon');
 const reportsApparelRoutes = require('./routes/reportsApparel');
 const demoDataRoutes = require('./routes/demoData');
 const posRoutes = require('./routes/pos');
@@ -101,6 +102,7 @@ app.use('/api/reports/inventory', requireAuth, requireRole('admin', 'accountant'
 app.use('/api/reports/work-orders', requireAuth, requireRole('admin', 'accountant'), reportsWorkOrdersRoutes);
 app.use('/api/reports/deposits', requireAuth, requireRole('admin', 'accountant'), reportsDepositsRoutes);
 app.use('/api/reports/govt-services', requireAuth, requireRole('admin', 'accountant'), reportsGovtServicesRoutes);
+app.use('/api/reports/salon', requireAuth, requireRole('admin', 'accountant'), reportsSalonRoutes);
 app.use('/api/reports/apparel', requireAuth, requireRole('admin', 'accountant'), reportsApparelRoutes);
 app.use('/api/demo-data', requireAuth, demoDataRoutes);
 app.use('/api/reports/sales', requireAuth, requireRole('admin', 'accountant'), reportsSalesRoutes);
