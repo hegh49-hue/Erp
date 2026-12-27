@@ -112,10 +112,28 @@ const SETTINGS_TREE = [
     ],
   },
   {
+    // بلا bizTypes على الفئة نفسها (خلافاً لـ fabric-tailoring-cat أدناه) لأن appointments
+    // مشتركة بين نشاطين الآن (مشغل نسائي وصالون) — القيد هنا على المواعيد نفسها عبر bizTypes
+    // الموجود على العنصر، لا على الفئة، وإلا اختفت كل عناصر الفئة لمن ليس نشاطه الأول في القائمة.
+    id: 'appointments-cat', label: 'المواعيد', children: [
+      { id: 'appointments', label: 'المواعيد', bizTypes: ['fabric_tailoring', 'beauty_salon'], roles: ['admin', 'accountant', 'cashier'], render: renderAppointmentsPanel },
+    ],
+  },
+  {
+    id: 'salon-cat', label: 'الصالون', bizTypes: ['beauty_salon'], children: [
+      { id: 'salon-packages', label: 'الباقات مسبقة الدفع', roles: ['admin', 'accountant', 'cashier'], render: renderSalonPackagesPanel },
+      { id: 'resource-schedules', label: 'ساعات العمل والإجازات', roles: ['admin', 'accountant'], render: renderResourceSchedulesPanel },
+    ],
+  },
+  {
+    id: 'employee-payouts-cat', label: 'مستحقات الموظفين', children: [
+      { id: 'employee-payouts', label: 'تسوية مستحقات موظف', roles: ['admin', 'accountant'], render: renderEmployeePayoutsPanel },
+    ],
+  },
+  {
     id: 'fabric-tailoring-cat', label: 'متجر الأقمشة والتفصيل', bizTypes: ['fabric_tailoring'], children: [
       { id: 'measurement-profiles', label: 'ملفات مقاسات العملاء', roles: ['admin', 'accountant', 'cashier'], render: renderMeasurementProfilesPanel },
       { id: 'bulk-orders', label: 'أوامر التجميع (مدارس/مصانع)', roles: ['admin', 'accountant'], render: renderBulkOrdersPanel },
-      { id: 'appointments', label: 'المواعيد (قياس/تجربة/تسليم)', roles: ['admin', 'accountant', 'cashier'], render: renderAppointmentsPanel },
       { id: 'tailoring-settings', label: 'إعدادات المشغل', roles: ['admin'], render: renderTailoringSettings },
     ],
   },

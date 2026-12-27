@@ -10,6 +10,7 @@ async function initPosSell() {
   populatePosPayMethod();
   populatePosSalespersonSelect();
   renderPosCategories();
+  renderPosQuickSellRow();
   renderPosItemsGrid();
   renderPosCart();
 }
@@ -102,6 +103,31 @@ function posItemIsWeightBased(item) {
   const code = item.sell_unit_code || item.stock_unit_code;
   return code === 'kg' || code === 'g';
 }
+// أزرار الإدخال السريع (طلب I، الصالون — وتعمّم لأي قطاع): تعتمد على العلم العام
+// show_in_quick_sell المخزَّن أصلاً على الصنف منذ طلب D (نموذج الصنف)، ولم يكن يُستهلَك
+// فعلياً في شاشة الكاشير — هذا يسدّ تلك الفجوة بلا أي عمود/حقل جديد.
+function renderPosQuickSellRow() {
+  const row = document.getElementById('posQuickSellRow');
+  const quick = cachedItems.filter((i) => i.is_sellable && i.show_in_quick_sell);
+  if (!quick.length) { row.innerHTML = ''; row.style.display = 'none'; return; }
+  row.style.display = 'flex';
+  row.innerHTML = '<div style="width:100%; font-size:12px; color:#888;">⚡ إدخال سريع</div>' + quick.map((item) => `
+    <button type="button" class="btn btn-outline pos-quick-btn" data-item="${item.id}" style="padding:10px 14px;">
+      ${escapeHtml(item.name)}<br><span class="mono" style="font-size:12px;">${money(item.price)}</span>
+    </button>`).join('');
+  row.querySelectorAll('.pos-quick-btn').forEach((btn) => {
+    btn.onclick = () => {
+      const item = cachedItems.find((i) => i.id === btn.dataset.item);
+      if (!item) return;
+      posHandleItemClick(item);
+    };
+  });
+}
+function posHandleItemClick(item) {
+  const isBomItem = posBomOutputItemIds.has(item.id);
+  if (!isBomItem && item.is_stock_tracked && item.totalQty <= 0) { alert('الكمية غير متوفرة بالمخزون'); return; }
+  if (posItemIsWeightBased(item)) openPosWeightModal(item); else addToPosCart(item, 1);
+}
 function renderPosItemsGrid() {
   const grid = document.getElementById('posItemsGrid');
   grid.innerHTML = '';
@@ -115,10 +141,7 @@ function renderPosItemsGrid() {
     const availLine = isBomItem ? '<div class="pc">وصفة تصنيع</div>' : (item.is_stock_tracked ? `<div class="pc">متوفر ${item.totalQty}</div>` : '<div class="pc">خدمي</div>');
     const imgHtml = item.image ? `<img src="${item.image}" style="width:100%; height:64px; object-fit:cover; border-radius:6px; margin-bottom:4px;">` : '';
     card.innerHTML = `${imgHtml}<div class="pn">${escapeHtml(item.name)}</div>${availLine}<div class="pp">${money(item.price)}</div>`;
-    card.onclick = () => {
-      if (!isBomItem && item.is_stock_tracked && item.totalQty <= 0) { alert('الكمية غير متوفرة بالمخزون'); return; }
-      if (posItemIsWeightBased(item)) openPosWeightModal(item); else addToPosCart(item, 1);
-    };
+    card.onclick = () => posHandleItemClick(item);
     grid.appendChild(card);
   });
 }
@@ -394,6 +417,25 @@ document.getElementById('posCheckoutBtn').onclick = async () => {
           alert(`✓ تم استخدام ${redeemRes.settledTotal.toFixed(2)} ر.س من القسيمة — المتبقي على الفاتورة بعد ذلك: ${(invoice.total - redeemRes.settledTotal).toFixed(2)} ر.س`);
         } catch (err) { alert('تعذّر استخدام القسيمة: ' + err.message); }
       }
+    }
+    // استهلاك من باقة مسبقة الدفع (طلب I، الصالون) — نفس نمط القسيمة أعلاه تماماً: خطوة ثانية
+    // اختيارية بعد إصدار الفاتورة، آجل فقط لنفس السبب (settleDepositCore ينتهي بتسوية ضد 1100).
+    if (body.payMethod === 'credit_customer' && body.customerId) {
+      try {
+        const openPackages = await Api.get(`/deposits/package/for-customer/${body.customerId}`);
+        if (openPackages.length) {
+          const options = openPackages.map((p, i) => `${i + 1}) ${p.total_sessions != null ? `${p.total_sessions - p.consumed_sessions} جلسة متبقّية` : 'باقة'} — ${p.id.slice(0, 8)}`).join('\n');
+          const pick = prompt(`استهلاك باقة على هذه الفاتورة؟ اكتب رقم الباقة أو اتركه فارغاً:\n${options}`, '');
+          const idx = parseInt(pick, 10) - 1;
+          if (pick && openPackages[idx]) {
+            const sessions = parseFloat(prompt('عدد الجلسات المُستهلَكة لهذه الزيارة:', '1')) || 1;
+            const dd = await Api.post(`/deposits/package/${openPackages[idx].id}/drawdown`, {
+              customerEntityId: body.customerId, invoiceId: invoice.id, invoiceTotal: invoice.total, sessionsConsumed: sessions,
+            });
+            alert(`✓ تم استهلاك ${sessions} جلسة من الباقة — المتبقي على الفاتورة بعد ذلك: ${(invoice.total - dd.settledTotal).toFixed(2)} ر.س`);
+          }
+        }
+      } catch (err) { alert('تعذّر استهلاك الباقة: ' + err.message); }
     }
   } catch (err) { alert(err.message); }
 };

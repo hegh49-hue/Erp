@@ -830,6 +830,7 @@
           <input id="posBarcodeInput" placeholder="امسح الباركود هنا..." style="flex:1;" autocomplete="off">
           <button class="btn btn-outline" id="posModelSearchBtn" type="button" title="بحث بالموديل — عرض كل المقاسات/الألوان المتاحة لصنف وسعرها">بحث بالموديل</button>
         </div>
+        <div id="posQuickSellRow" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;"></div>
         <div id="posCatTabs" style="padding:0 0 14px 0; display:flex; gap:8px; flex-wrap:wrap;"></div>
         <div id="posItemsGrid" style="display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:12px;"></div>
       </div>
@@ -1248,6 +1249,9 @@
           <div class="settings-panel" id="sp-work-orders"></div>
           <div class="settings-panel" id="sp-work-orders-board"></div>
           <div class="settings-panel" id="sp-deposits"></div>
+          <div class="settings-panel" id="sp-salon-packages"></div>
+          <div class="settings-panel" id="sp-resource-schedules"></div>
+          <div class="settings-panel" id="sp-employee-payouts"></div>
 
           <!-- متجر الأقمشة والتفصيل — المرحلة الثانية: ملفات مقاسات العملاء، أوامر التجميع -->
           <div class="settings-panel" id="sp-measurement-profiles"></div>
@@ -1986,6 +1990,7 @@
 <script src="js/apparel.js"></script>
 <script src="js/demoData.js"></script>
 <script src="js/govtServices.js"></script>
+<script src="js/salon.js"></script>
 <script src="js/pos.js"></script>
 <script src="js/settings.js"></script>
 <script src="js/disbursements.js"></script>
