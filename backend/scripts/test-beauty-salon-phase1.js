@@ -231,6 +231,40 @@ async function run() {
 
     console.log('PART E (خصوصية ملاحظات العميل الحساسة): نجح.');
 
+    // ================================================================================
+    // PART F: the 9-report set (phase 2) — smoke test that each endpoint returns 200 with
+    // the shape the frontend reportsTree.js entries expect, using the data already created
+    // above (commission, tip, package/voucher-style liability, service sale, product-less).
+    // ================================================================================
+    const reportChecks = [
+      ['services-by-staff-category', {}],
+      ['commissions-by-staff', {}],
+      ['appointments-cancelled-no-show', {}],
+      ['consumable-actual-vs-planned', {}],
+      ['service-profitability', {}],
+      ['package-voucher-balances', {}],
+      ['product-sales', {}],
+      ['top-customers', {}],
+      ['lapsed-customers', { withinDays: 0 }],
+    ];
+    for (const [path, extraParams] of reportChecks) {
+      const params = new URLSearchParams(extraParams);
+      const r = await json('GET', `/reports/salon/${path}${params.toString() ? '?' + params : ''}`, undefined, token);
+      assert.strictEqual(r.status, 200, `توقع: تقرير ${path} يعمل دون خطأ (الفعلي: ${JSON.stringify(r.data)})`);
+      assert.ok(Array.isArray(r.data), `توقع: تقرير ${path} يُرجع مصفوفة`);
+    }
+    const commissionReport = await json('GET', '/reports/salon/commissions-by-staff', undefined, token);
+    const stylistRow = commissionReport.data.find((r) => r.staff_name && r.staff_name.includes('اختبار'));
+    assert.ok(stylistRow, 'توقع: تقرير العمولات يتضمّن المصففة التي أنشأناها');
+    closeTo(stylistRow.total_commission, 10, 'توقع: عمولة المصففة المُقرَّرة في PART A = 10');
+
+    const profitabilityReport = await json('GET', '/reports/salon/service-profitability', undefined, token);
+    const haircutRow = profitabilityReport.data.find((r) => r.service_name === haircutService.data.name);
+    assert.ok(haircutRow, 'توقع: تقرير الربحية يتضمّن خدمة الصبغة');
+    assert.ok(haircutRow.times_sold >= 2, 'توقع: خدمة الصبغة بيعت مرتين على الأقل في هذا الاختبار');
+
+    console.log('PART F (مجموعة التقارير التسعة): نجح.');
+
     console.log('كل اختبارات صالون التجميل (المرحلة 1) نجحت.');
   } finally {
     server.close();

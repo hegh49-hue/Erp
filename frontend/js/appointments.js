@@ -73,6 +73,7 @@ async function openApptNewForm(employees) {
       <div class="field"><label>المورد (العاملة المسؤولة)</label><select id="apptResource">${woEmployeeOptionsHtml(employees)}</select></div>
       <div class="field"><label>العميلة (اختياري)</label><select id="apptCustomer">${scCustomerOptionsHtml(customers)}</select></div>
     </div>
+    <div id="apptSensitiveWarning"></div>
     <div class="field-row">
       <div class="field"><label>من</label><input type="datetime-local" id="apptStartsAt" value="${apptToLocalInputValue(now)}"></div>
       <div class="field"><label>إلى</label><input type="datetime-local" id="apptEndsAt" value="${apptToLocalInputValue(inOneHour)}"></div>
@@ -81,6 +82,17 @@ async function openApptNewForm(employees) {
     <div style="margin-top:12px; display:flex; gap:8px;"><button class="btn btn-blue" id="apptSaveBtn">حفظ</button><button class="btn" id="apptCancelFormBtn">إغلاق</button></div>
     <div id="apptFormMsg" class="msg" style="display:none; margin-top:8px;"></div>`;
   document.getElementById('apptCancelFormBtn').onclick = () => { card.style.display = 'none'; card.innerHTML = ''; };
+  // تحذير الملاحظة الحساسة عند الحجز (طلب I، الصالون) — نفس مبدأ pos العميلة: لا يظهر شيء
+  // إطلاقاً لمن لا يملك صلاحية view_salon_sensitive_notes (الخادم نفسه يُخفيه).
+  document.getElementById('apptCustomer').addEventListener('change', async (e) => {
+    const warn = document.getElementById('apptSensitiveWarning');
+    warn.innerHTML = '';
+    if (!e.target.value) return;
+    try {
+      const c = await Api.get(`/customers/${e.target.value}`);
+      if (c.extra?.salonSensitiveNotes) warn.innerHTML = `<div class="msg err" style="display:block; margin-top:6px;">⚠ ملاحظة حساسة: ${escapeHtml(c.extra.salonSensitiveNotes)}</div>`;
+    } catch { /* ignore — not critical to booking */ }
+  });
   const submit = async (allowConflict) => {
     const msg = document.getElementById('apptFormMsg');
     const resourceId = document.getElementById('apptResource').value;

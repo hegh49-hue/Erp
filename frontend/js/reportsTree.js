@@ -1401,6 +1401,131 @@ const REPORTS_TREE = [
     ],
   },
   {
+    id: 'salon', label: 'تقارير الصالون', bizTypes: ['beauty_salon'], children: [
+      {
+        id: 'salon-services-by-staff', label: 'الخدمات بحسب الموظف/الفئة/الفترة', render: () => renderGenericReport('rp-generic', {
+          title: 'الخدمات بحسب الموظف/الفئة', description: 'عدد الخدمات وإيرادها مجمّعاً حسب الموظفة المنفِّذة وفئة الخدمة خلال الفترة.',
+          filters: [{ type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
+            const rows = await Api.get(`/reports/salon/services-by-staff-category?${params}`);
+            return {
+              columns: [{ key: 'staff_name', label: 'الموظفة' }, { key: 'category', label: 'الفئة' }, { key: 'service_count', label: 'عدد الخدمات' }, { key: 'revenue', label: 'الإيراد', type: 'money' }],
+              rows, totals: { label: 'الإجمالي', values: { revenue: rows.reduce((s, r) => s + r.revenue, 0) } },
+            };
+          },
+        }),
+      },
+      {
+        id: 'salon-commissions', label: 'عمولات الموظفين', render: () => renderGenericReport('rp-generic', {
+          title: 'عمولات الموظفين', description: 'إجمالي العمولة المُستحقَّة لكل موظفة خلال الفترة (تُرحَّل فعلياً لحساب 2250 — انظر "تسوية مستحقات موظف").',
+          filters: [{ type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
+            const rows = await Api.get(`/reports/salon/commissions-by-staff?${params}`);
+            return {
+              columns: [{ key: 'staff_name', label: 'الموظفة' }, { key: 'invoice_count', label: 'عدد الفواتير' }, { key: 'total_commission', label: 'إجمالي العمولة', type: 'money' }],
+              rows, totals: { label: 'الإجمالي', values: { total_commission: rows.reduce((s, r) => s + r.total_commission, 0) } },
+            };
+          },
+        }),
+      },
+      {
+        id: 'salon-appointments-cancelled', label: 'المواعيد الملغاة/لم تحضر', render: () => renderGenericReport('rp-generic', {
+          title: 'المواعيد الملغاة/لم تحضر', description: 'كل موعد بحالة ملغى أو لم يحضر خلال الفترة.',
+          filters: [{ type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
+            const rows = await Api.get(`/reports/salon/appointments-cancelled-no-show?${params}`);
+            return {
+              columns: [{ key: 'appointment_type', label: 'نوع الموعد' }, { key: 'resource_name', label: 'الموظفة' }, { key: 'customer_name', label: 'العميلة' }, { key: 'starts_at', label: 'الوقت' }, { key: 'status', label: 'الحالة' }],
+              rows,
+            };
+          },
+        }),
+      },
+      {
+        id: 'salon-consumable-variance', label: 'استهلاك المكوّنات: الفعلي مقابل المخطط', render: () => renderGenericReport('rp-generic', {
+          title: 'استهلاك المكوّنات: الفعلي مقابل المخطط', description: 'المخطط محسوب من وصفة (BOM) الخدمة الحالية × الكمية المُباعة؛ الفعلي من حركات المخزون المسجَّلة (قد يشمل تجاوزات الكمية اليدوية). ملاحظة: المخطط يُعاد حسابه من الوصفة الحالية وقت التقرير لا من الوصفة وقت البيع.',
+          filters: [{ type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
+            const rows = await Api.get(`/reports/salon/consumable-actual-vs-planned?${params}`);
+            return {
+              columns: [{ key: 'service_name', label: 'الخدمة' }, { key: 'component_name', label: 'المكوّن' }, { key: 'business_date', label: 'التاريخ' }, { key: 'planned_qty', label: 'المخطط (لكل سطر)' }],
+              rows,
+            };
+          },
+        }),
+      },
+      {
+        id: 'salon-service-profitability', label: 'ربحية الخدمات', render: () => renderGenericReport('rp-generic', {
+          title: 'ربحية الخدمات', description: 'الإيراد الصافي ناقص تكلفة المكوّنات المُستهلَكة فعلياً لكل خدمة.',
+          filters: [{ type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
+            const rows = await Api.get(`/reports/salon/service-profitability?${params}`);
+            return {
+              columns: [{ key: 'service_name', label: 'الخدمة' }, { key: 'category', label: 'الفئة' }, { key: 'times_sold', label: 'عدد مرات البيع' }, { key: 'net_revenue', label: 'الإيراد الصافي', type: 'money' }, { key: 'cost', label: 'التكلفة', type: 'money' }, { key: 'profit', label: 'الربح', type: 'money' }],
+              rows, totals: { label: 'الإجمالي', values: { net_revenue: rows.reduce((s, r) => s + r.net_revenue, 0), cost: rows.reduce((s, r) => s + r.cost, 0), profit: rows.reduce((s, r) => s + r.profit, 0) } },
+            };
+          },
+        }),
+      },
+      {
+        id: 'salon-package-voucher-balances', label: 'أرصدة الباقات والقسائم', render: () => renderGenericReport('rp-generic', {
+          title: 'أرصدة التزامات الباقات والقسائم', description: 'كل باقة مسبقة الدفع أو قسيمة قائمة، بما تبقّى من مبلغها وجلساتها.',
+          filters: [],
+          load: async () => {
+            const rows = await Api.get('/reports/salon/package-voucher-balances');
+            return {
+              columns: [{ key: 'kind', label: 'النوع' }, { key: 'customer_name', label: 'العميلة' }, { key: 'voucher_code', label: 'كود القسيمة' }, { key: 'remaining', label: 'الرصيد المتبقي', type: 'money' }, { key: 'remaining_sessions', label: 'الجلسات المتبقية' }, { key: 'expires_at', label: 'تاريخ الانتهاء' }],
+              rows, totals: { label: 'الإجمالي', values: { remaining: rows.reduce((s, r) => s + r.remaining, 0) } },
+            };
+          },
+        }),
+      },
+      {
+        id: 'salon-product-sales', label: 'مبيعات المنتجات', render: () => renderGenericReport('rp-generic', {
+          title: 'مبيعات المنتجات', description: 'الأصناف السلعية (غير الخدمية) المباعة بجانب الخدمات خلال الفترة.',
+          filters: [{ type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
+            const rows = await Api.get(`/reports/salon/product-sales?${params}`);
+            return {
+              columns: [{ key: 'item_name', label: 'الصنف' }, { key: 'category', label: 'الفئة' }, { key: 'qty_sold', label: 'الكمية المباعة' }, { key: 'revenue', label: 'الإيراد', type: 'money' }],
+              rows, totals: { label: 'الإجمالي', values: { revenue: rows.reduce((s, r) => s + r.revenue, 0) } },
+            };
+          },
+        }),
+      },
+      {
+        id: 'salon-top-customers', label: 'أفضل العملاء بالزيارات/الإنفاق', render: () => renderGenericReport('rp-generic', {
+          title: 'أفضل العملاء بالزيارات/الإنفاق', description: 'العميلات الأعلى إنفاقاً خلال الفترة، مع عدد زياراتهنّ.',
+          filters: [{ type: 'period' }],
+          load: async (v) => {
+            const params = new URLSearchParams(); if (v.from) params.set('from', v.from); if (v.to) params.set('to', v.to);
+            const rows = await Api.get(`/reports/salon/top-customers?${params}`);
+            return {
+              columns: [{ key: 'customer_name', label: 'العميلة' }, { key: 'visit_count', label: 'عدد الزيارات' }, { key: 'total_spend', label: 'إجمالي الإنفاق', type: 'money' }],
+              rows,
+            };
+          },
+        }),
+      },
+      {
+        id: 'salon-lapsed-customers', label: 'العملاء المتراجعون', render: () => renderGenericReport('rp-generic', {
+          title: 'العملاء المتراجعون', description: 'عميلات لم تُسجَّل لهنّ زيارة خلال عدد الأيام المحدَّد، ولديهنّ زيارة واحدة على الأقل قبل ذلك.',
+          filters: [{ type: 'number', key: 'withinDays', label: 'بلا زيارة منذ (يوماً)', default: 60 }],
+          load: async (v) => {
+            const rows = await Api.get(`/reports/salon/lapsed-customers?withinDays=${v.withinDays || 60}`);
+            return { columns: [{ key: 'customer_name', label: 'العميلة' }, { key: 'phone', label: 'الجوال' }, { key: 'last_visit', label: 'آخر زيارة' }, { key: 'total_visits', label: 'إجمالي الزيارات' }], rows };
+          },
+        }),
+      },
+    ],
+  },
+  {
     id: 'management', label: 'تقارير الإدارة', children: [
       {
         id: 'mgmt-expenses', label: 'المصروفات', render: () => renderGenericReport('rp-generic', {

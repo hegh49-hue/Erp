@@ -17,15 +17,28 @@ async function initPosSell() {
 // البائع المرتبط بالفاتورة لحساب العمولة (طلب E، مرحلة 2) — اختياري بالكامل؛ تركه فارغاً لا
 // يغيّر شيئاً (commission_amount يبقى صفراً كما كان قبل هذه المرحلة). الموظفون subledger_
 // entities تحت حساب 1500 الموجود أصلاً — إعادة استخدام GET /employees بلا أي نداء جديد.
+let posSalonStaffCache = [];
 async function populatePosSalespersonSelect() {
   const field = document.getElementById('posSalespersonField');
   const sel = document.getElementById('posSalespersonSelect');
   try {
     const employees = await Api.get('/employees/salespersons');
-    if (!employees.length) { field.style.display = 'none'; return; }
-    sel.innerHTML = '<option value="">بلا بائع</option>' + employees.map((e) => `<option value="${e.id}">${escapeHtml(e.name)}</option>`).join('');
-    field.style.display = 'block';
+    posSalonStaffCache = employees;
+    if (!employees.length) { field.style.display = 'none'; } else {
+      sel.innerHTML = '<option value="">بلا بائع</option>' + employees.map((e) => `<option value="${e.id}">${escapeHtml(e.name)}</option>`).join('');
+      field.style.display = 'block';
+    }
   } catch { field.style.display = 'none'; }
+  // إكرامية/موظفة منفّذة لكل سطر (طلب I، الصالون) — فقط لهذا النشاط، ونفس قائمة الموظفين
+  // بلا نداء ثانٍ. تختفي كلياً لغير الصالون فلا يتغيّر شيء لبقية الأنشطة.
+  const isSalon = companyCache?.business_type === 'beauty_salon';
+  const tipField = document.getElementById('posTipField');
+  tipField.style.display = isSalon && posSalonStaffCache.length ? 'block' : 'none';
+  document.getElementById('posTipStaffSelect').innerHTML = '<option value="">اختر الموظفة المستفيدة</option>'
+    + posSalonStaffCache.map((e) => `<option value="${e.id}">${escapeHtml(e.name)}</option>`).join('');
+}
+function posStaffOptionsHtml(selectedId) {
+  return '<option value="">—</option>' + posSalonStaffCache.map((e) => `<option value="${e.id}" ${e.id === selectedId ? 'selected' : ''}>${escapeHtml(e.name)}</option>`).join('');
 }
 
 async function populateCashierSelect() {
@@ -119,7 +132,7 @@ function addToPosCart(item, qty) {
     id: item.id, name: item.name, price: Number(item.price), taxable: item.taxable, qty: addQty,
     tracked: item.is_stock_tracked && !isBomItem, isBom: isBomItem, avail: item.totalQty,
     unitId: item.sell_unit_id || null, unitLabel: item.sell_unit_name || item.unit,
-    usesBatches: !!item.uses_batches, batchId: null,
+    usesBatches: !!item.uses_batches, batchId: null, staffEntityId: null,
   });
   renderPosCart();
 }
@@ -254,8 +267,10 @@ function renderPosCart() {
     posCart.forEach((c) => {
       const row = document.createElement('div');
       row.className = 'cart-row';
+      const isSalon = companyCache?.business_type === 'beauty_salon';
       row.innerHTML = `<div style="flex:1;"><div class="cn">${escapeHtml(c.name)}</div><div class="mono" style="font-size:11px; color:var(--muted);">${money(c.price)}${c.unitLabel ? ' / ' + escapeHtml(c.unitLabel) : ''}</div>
-          ${c.usesBatches ? `<div class="pos-batch-picker" data-item="${c.id}" style="margin-top:4px;"><select class="pos-batch-select" style="width:100%; font-size:11px;"><option value="">...جارِ تحميل الرولات/الدفعات</option></select></div>` : ''}</div>
+          ${c.usesBatches ? `<div class="pos-batch-picker" data-item="${c.id}" style="margin-top:4px;"><select class="pos-batch-select" style="width:100%; font-size:11px;"><option value="">...جارِ تحميل الرولات/الدفعات</option></select></div>` : ''}
+          ${isSalon && posSalonStaffCache.length ? `<select class="pos-staff-select" style="width:100%; font-size:11px; margin-top:4px;">${posStaffOptionsHtml(c.staffEntityId)}</select>` : ''}</div>
         <div class="qty-ctrl">
           <input type="number" min="0" step="0.001" value="${c.qty}" class="cart-qty-input" style="width:64px; text-align:center;">
           <button data-d="0.5">+0.5</button><button data-d="1">+1</button><button data-d="2">+2</button><button data-d="-1">−</button>
@@ -267,6 +282,8 @@ function renderPosCart() {
         row.querySelector('.pos-sell-whole-roll-btn').onclick = () => sellWholePosCartRoll(c.id);
         populatePosCartBatchSelect(c, row.querySelector('.pos-batch-select'));
       }
+      const staffSelect = row.querySelector('.pos-staff-select');
+      if (staffSelect) staffSelect.onchange = (e) => { c.staffEntityId = e.target.value || null; };
       list.appendChild(row);
     });
   }
@@ -306,7 +323,7 @@ document.getElementById('posCheckoutBtn').onclick = async () => {
     cashierId, warehouseId, payMethod, payEntityId, payMethodLabel,
     orderType: document.getElementById('posOrderType').value,
     orderSource: document.getElementById('posOrderSource').value,
-    items: posCart.map((c) => ({ itemId: c.id, qty: c.qty, unitId: c.unitId || undefined, batchId: c.batchId || undefined, manualDiscountPercent: parseFloat(document.getElementById('posManualDiscountPercent')?.value) || 0 })),
+    items: posCart.map((c) => ({ itemId: c.id, qty: c.qty, unitId: c.unitId || undefined, batchId: c.batchId || undefined, manualDiscountPercent: parseFloat(document.getElementById('posManualDiscountPercent')?.value) || 0, staffEntityId: c.staffEntityId || undefined })),
     customerId: posSelectedCustomer?.id || null,
     loyaltyPointsToRedeem: redeemInput ? parseInt(redeemInput.value, 10) || 0 : 0,
     customerName: document.getElementById('posOrderCustomerName').value.trim(),
@@ -315,6 +332,8 @@ document.getElementById('posCheckoutBtn').onclick = async () => {
     orderNote: document.getElementById('posOrderNote').value.trim(),
     isFullTaxInvoice: fullTaxCheckbox ? fullTaxCheckbox.checked : false,
     salespersonId: document.getElementById('posSalespersonSelect')?.value || null,
+    tipAmount: parseFloat(document.getElementById('posTipAmount')?.value) || 0,
+    tipStaffEntityId: document.getElementById('posTipStaffSelect')?.value || undefined,
   };
   // Silent printing (electron/main.js's print:html) has no popup to block, so a window only
   // needs pre-opening here as a fallback for whichever copy *won't* go through it — otherwise
@@ -336,6 +355,10 @@ document.getElementById('posCheckoutBtn').onclick = async () => {
     }
     posCart = [];
     renderPosCart();
+    const tipAmountInput = document.getElementById('posTipAmount');
+    if (tipAmountInput) tipAmountInput.value = '0';
+    const tipStaffSelect = document.getElementById('posTipStaffSelect');
+    if (tipStaffSelect) tipStaffSelect.value = '';
     await loadItems();
     renderPosItemsGrid();
     posSelectedCustomer = null;

@@ -22,6 +22,7 @@ async function renderCustomerPanel(containerId, defaultType) {
         <div class="field" id="${containerId}_vehicleWrap" style="display:${defaultType === 'delivery_rider' ? 'block' : 'none'};"><label>نوع المركبة</label><input id="${containerId}_vehicle" placeholder="دراجة نارية / سيارة"></div>
       </div>
       <div class="field"><label>ملاحظات</label><input id="${containerId}_notes"></div>
+      <div class="field"><label>ملاحظات حساسة (صيغة صبغة/حساسية معروفة — طلب I، تظهر كتحذير عند الحجز/الفوترة لمن يملك صلاحية "view_salon_sensitive_notes" فقط)</label><input id="${containerId}_salonSensitiveNotes"></div>
 
       <label style="display:block; font-size:12.5px; font-weight:800; margin:14px 0 4px 0; color:var(--muted);">بيانات الفاتورة الضريبية المتكاملة (اختياري — لعملاء الشركات)</label>
       <div class="field-row">
@@ -55,6 +56,7 @@ async function renderCustomerPanel(containerId, defaultType) {
     const customerType = document.getElementById(`${containerId}_type`).value;
     const vehicleType = document.getElementById(`${containerId}_vehicle`)?.value.trim();
     const notes = document.getElementById(`${containerId}_notes`).value.trim();
+    const salonSensitiveNotes = document.getElementById(`${containerId}_salonSensitiveNotes`).value.trim();
     const tradeName = document.getElementById(`${containerId}_tradeName`).value.trim();
     const vatNumber = document.getElementById(`${containerId}_vatNumber`).value.trim();
     const crNumber = document.getElementById(`${containerId}_crNumber`).value.trim();
@@ -67,10 +69,10 @@ async function renderCustomerPanel(containerId, defaultType) {
     if (!name) { alert('يرجى إدخال الاسم'); return; }
     try {
       await Api.post('/customers', {
-        name, phone, customerType, vehicleType, notes, tradeName, vatNumber, crNumber,
+        name, phone, customerType, vehicleType, notes, salonSensitiveNotes, tradeName, vatNumber, crNumber,
         address: hasAddress ? { city, district, street, postalCode } : null,
       });
-      [`${containerId}_name`, `${containerId}_phone`, `${containerId}_notes`, `${containerId}_tradeName`, `${containerId}_vatNumber`,
+      [`${containerId}_name`, `${containerId}_phone`, `${containerId}_notes`, `${containerId}_salonSensitiveNotes`, `${containerId}_tradeName`, `${containerId}_vatNumber`,
         `${containerId}_crNumber`, `${containerId}_city`, `${containerId}_district`, `${containerId}_street`, `${containerId}_postalCode`]
         .forEach((id) => { document.getElementById(id).value = ''; });
       msg.className = 'msg ok'; msg.textContent = '✓ تمت الإضافة'; msg.style.display = 'block';
@@ -132,13 +134,19 @@ function selectPosCustomer(customer) {
       ? `<div class="field" style="margin-top:6px; margin-bottom:0;"><label><input type="checkbox" id="posFullTaxInvoice" checked style="width:auto; display:inline-block;"> إصدار كفاتورة ضريبية متكاملة (العميل له رقم ضريبي مسجّل)</label></div>`
       : `<div class="msg err" style="display:block; margin-top:6px;">العميل له رقم ضريبي لكن عنوانه الوطني غير مكتمل — أكمل المدينة/الحي/الشارع في بياناته لتفعيل الفاتورة المتكاملة</div>`;
   }
+  // تحذير الملاحظة الحساسة (طلب I، الصالون) — تظهر هنا فقط إن أرجعها الخادم فعلياً (أي لمن
+  // يملك صلاحية view_salon_sensitive_notes)؛ وإن كانت مخفية (salonSensitiveNotesHidden)
+  // فلا شيء يُعرض إطلاقاً، لا حتى تنبيه "توجد ملاحظة" — نفس مبدأ الإخفاء الكامل المطلوب.
+  const sensitiveNote = customer.extra?.salonSensitiveNotes;
+  const sensitiveWarningHtml = sensitiveNote
+    ? `<div class="msg err" style="display:block; margin-top:6px;">⚠ ملاحظة حساسة: ${escapeHtml(sensitiveNote)}</div>` : '';
   slot.innerHTML = `
     <div class="stock-pill" style="display:flex; justify-content:space-between; align-items:center; padding:8px 10px;">
       <span>${escapeHtml(customer.name)} <span class="badge">${CUSTOMER_TYPE_LABELS[customer.extra?.customerType] || ''}</span> — نقاط: ${points}</span>
       <button class="del-entry" id="posCustomerClearBtn">إزالة</button>
     </div>
     <div class="field" style="margin-top:6px; margin-bottom:0;"><label>نقاط لاستبدالها كخصم (المتاح: ${points})</label><input id="posLoyaltyRedeem" type="number" min="0" max="${points}" value="0"></div>
-    ${fullTaxHtml}`;
+    ${fullTaxHtml}${sensitiveWarningHtml}`;
   document.getElementById('posCustomerClearBtn').onclick = () => {
     posSelectedCustomer = null;
     slot.style.display = 'none'; slot.innerHTML = '';
