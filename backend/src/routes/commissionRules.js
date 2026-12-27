@@ -1,8 +1,10 @@
-// قواعد عمولة البائعين — إدارة (طلب E، مرحلة 2). انظر services/commissions.js للتطبيق عند
-// الدفع؛ هذا admin-only فقط. قاعدة واحدة عالمية (scope_type='global') وأي عدد من قواعد الأقسام
-// (scope_type='department') — لا قيد فريد على القسم هنا عمداً؛ لو تكررت قاعدتان لنفس القسم
-// services/commissions.js's resolveRuleForDepartment يختار أول تطابق (Array.find) فقط، فالمدير
-// مسؤول عن عدم ترك أكثر من قاعدة نشطة لنفس القسم تفادياً للالتباس — لا يستحق قيداً بنيوياً.
+// قواعد عمولة البائعين — إدارة (طلب E، مرحلة 2؛ وطلب G أضاف نطاق 'transaction_type' فوق نفس
+// الجدول/المحرّك — migration 049). انظر services/commissions.js للتطبيق عند الدفع؛ هذا
+// admin-only فقط. قاعدة واحدة عالمية (scope_type='global') وأي عدد من قواعد الأقسام
+// (scope_type='department') أو أنواع المعاملات (scope_type='transaction_type') — لا قيد فريد
+// على القيمة هنا عمداً؛ لو تكررت قاعدتان لنفس القيمة services/commissions.js's
+// resolveRuleForDepartment/resolveRuleForTransactionType يختار أول تطابق (Array.find) فقط،
+// فالمدير مسؤول عن عدم ترك أكثر من قاعدة نشطة لنفس القيمة تفادياً للالتباس — لا يستحق قيداً بنيوياً.
 const express = require('express');
 const { pool } = require('../db/pool');
 const { asyncHandler, ApiError } = require('../middleware/asyncHandler');
@@ -18,8 +20,9 @@ router.get('/', adminOnly, asyncHandler(async (req, res) => {
 
 function validate(body) {
   const { scopeType, scopeValue, ratePercent, fixedAmount } = body;
-  if (!['global', 'department'].includes(scopeType)) throw new ApiError(400, 'نطاق غير صحيح');
+  if (!['global', 'department', 'transaction_type'].includes(scopeType)) throw new ApiError(400, 'نطاق غير صحيح');
   if (scopeType === 'department' && !scopeValue) throw new ApiError(400, 'يرجى إدخال اسم القسم');
+  if (scopeType === 'transaction_type' && !scopeValue) throw new ApiError(400, 'يرجى إدخال رمز نوع المعاملة/الخدمة');
   if (!(Number(ratePercent) > 0) && !(Number(fixedAmount) > 0)) throw new ApiError(400, 'أدخل نسبة العمولة أو مبلغاً ثابتاً لكل وحدة');
 }
 
@@ -28,7 +31,7 @@ router.post('/', adminOnly, asyncHandler(async (req, res) => {
   const { scopeType, scopeValue, ratePercent, fixedAmount } = req.body;
   const { rows } = await pool.query(
     `INSERT INTO commission_rules (scope_type, scope_value, rate_percent, fixed_amount, created_by) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
-    [scopeType, scopeType === 'department' ? scopeValue : null, ratePercent || null, fixedAmount || null, req.user.id]
+    [scopeType, scopeType !== 'global' ? scopeValue : null, ratePercent || null, fixedAmount || null, req.user.id]
   );
   res.status(201).json(rows[0]);
 }));

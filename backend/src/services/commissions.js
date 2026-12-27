@@ -43,4 +43,35 @@ async function computeInvoiceCommission(client, lineDetails, scopeByItem) {
   return round2(total);
 }
 
-module.exports = { getActiveCommissionRules, resolveRuleForDepartment, computeInvoiceCommission };
+// ---------- Second entry point (government-services office request): commission per
+// transaction type instead of per POS cart line — same table, same rate_percent/fixed_amount
+// resolution logic, not a rebuilt engine. scope_value matches the service catalog's `code`
+// (migration 049's govt_services.code), the same free-text-match convention
+// resolveRuleForDepartment already uses for a custom field's string value. ----------
+
+function resolveRuleForTransactionType(rules, serviceCode) {
+  if (serviceCode) {
+    const specific = rules.find((r) => r.scope_type === 'transaction_type' && r.scope_value === serviceCode);
+    if (specific) return specific;
+  }
+  return rules.find((r) => r.scope_type === 'global') || null;
+}
+
+/** `feeNetAmount` is the office-fee component's own net (pre-VAT) amount — commission is
+ * computed on the office fee only, never on the government fee (that is a pass-through
+ * reimbursement, not revenue, so there is nothing to pay a commission on). */
+async function computeTransactionCommission(client, { serviceCode, feeNetAmount }) {
+  if (!(Number(feeNetAmount) > 0)) return 0;
+  const rules = await getActiveCommissionRules(client);
+  if (rules.length === 0) return 0;
+  const rule = resolveRuleForTransactionType(rules, serviceCode);
+  if (!rule) return 0;
+  if (rule.rate_percent != null) return round2(Number(feeNetAmount) * Number(rule.rate_percent) / 100);
+  if (rule.fixed_amount != null) return round2(Number(rule.fixed_amount));
+  return 0;
+}
+
+module.exports = {
+  getActiveCommissionRules, resolveRuleForDepartment, computeInvoiceCommission,
+  resolveRuleForTransactionType, computeTransactionCommission,
+};

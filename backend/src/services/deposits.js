@@ -504,6 +504,166 @@ async function returnSecurityDepositAssets(client, { depositId, returns, cashier
   return { refund: refundRows[0], totalRefund, totalRetained, entry };
 }
 
+// ---------- Trust/retainer funds (government-services office request) — kind='trust' on the
+// SAME deposits table (migration 049's header explains why: settleDepositCore needs zero
+// changes since it already takes a `deposit` object + invoiceId/invoiceTotal and never looked
+// at ref_type/ref_id). Looked up by customer, not by (ref_type, ref_id), since a retainer funds
+// several transactions rather than belonging to one document. Collected WITHOUT VAT (net =
+// amount, vat = 0) — a conservative, explicitly-flagged default: money held in trust isn't yet
+// consideration for an identified taxable supply, so VAT is recognized normally on the actual
+// transaction invoice later, not at collection. Reuses liability account 2200 (the same
+// "unearned deposits received" account 'advance' deposits already use) rather than adding a new
+// one — economically it's the same thing (money collected, not yet earned), just not yet tied
+// to one document. ----------
+
+async function getOpenTrustDeposit(client, customerEntityId) {
+  const { rows } = await client.query(
+    `SELECT * FROM deposits WHERE customer_entity_id = $1 AND kind = 'trust' AND status = 'open'`,
+    [customerEntityId]
+  );
+  return rows[0] || null;
+}
+
+/** Collects a trust/retainer payment, opening a new trust deposit for this customer if none is
+ * currently open, or topping up the existing one otherwise (several instalments over time are
+ * normal for a retainer). */
+async function recordTrustDeposit(client, { customerEntityId, amount, payMethodLabel, cashierId, createdBy, company, note }) {
+  if (!(amount > 0)) throw new ApiError(400, 'قيمة الأمانة يجب أن تكون أكبر من صفر');
+  if (!cashierId) throw new ApiError(400, 'يرجى اختيار الصندوق/الكاشير المستلم للمبلغ');
+  if (!customerEntityId) throw new ApiError(400, 'يرجى تحديد العميل');
+
+  let deposit = await getOpenTrustDeposit(client, customerEntityId);
+  if (!deposit) {
+    const { rows } = await client.query(
+      `INSERT INTO deposits (kind, ref_type, ref_id, customer_entity_id, note, created_by) VALUES ('trust',NULL,NULL,$1,$2,$3) RETURNING *`,
+      [customerEntityId, note || null, createdBy]
+    );
+    deposit = rows[0];
+  }
+
+  const netAmount = round2(amount);
+  const vatAmount = 0;
+  const cashAccount = await getAccountByCode(client, '1000');
+  const liabilityAccount = await getAccountByCode(client, '2200');
+
+  const now = new Date();
+  const isoTs = now.toISOString();
+  const businessDate = computeBusinessDate(now, company?.business_day_start_hour);
+  const qrBase64 = buildZatcaQR(company?.name, company?.vat_number, isoTs, amount, vatAmount);
+
+  const entry = await postJournalEntry(client, {
+    entryDate: businessDate,
+    description: `أمانة/عهدة عميل - ${customerEntityId}`,
+    sourceType: 'deposit_trust',
+    sourceId: deposit.id,
+    createdBy,
+    lines: [
+      { accountId: cashAccount.id, debit: amount, credit: 0, entityId: cashierId },
+      { accountId: liabilityAccount.id, debit: 0, credit: netAmount },
+    ],
+  });
+
+  const number = await nextInvoiceNumber(client);
+  const { rows: invRows } = await client.query(
+    `INSERT INTO pos_invoices (number, issued_at, business_date, cashier_id, pay_method_label, pay_account_id, pay_entity_id,
+       subtotal, vat, total, qr_base64, journal_entry_id, created_by, invoice_kind, customer_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'reservation_deposit',$14) RETURNING *`,
+    [number, isoTs, businessDate, cashierId, payMethodLabel || 'نقدي', cashAccount.id, cashierId,
+      netAmount, vatAmount, amount, qrBase64, entry.id, createdBy, customerEntityId]
+  );
+  const invoice = invRows[0];
+
+  const { rows: payRows } = await client.query(
+    `INSERT INTO deposit_payments (deposit_id, amount, net_amount, vat_amount, pay_method_label, pay_account_id, pay_entity_id, invoice_id, journal_entry_id, created_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+    [deposit.id, amount, netAmount, vatAmount, payMethodLabel || 'نقدي', cashAccount.id, cashierId, invoice.id, entry.id, createdBy]
+  );
+
+  return { deposit, payment: payRows[0], invoice };
+}
+
+/** Draws an open trust deposit down against a just-issued transaction invoice, by deposit id
+ * (not by ref_type/ref_id — a trust deposit isn't tied to one document). Thin wrapper: all the
+ * actual accounting is the existing, unmodified settleDepositCore. */
+async function drawdownTrustDeposit(client, { depositId, customerEntityId, invoiceId, invoiceTotal, createdBy }) {
+  const { rows } = await client.query(`SELECT * FROM deposits WHERE id = $1 AND kind = 'trust' AND status = 'open'`, [depositId]);
+  const deposit = rows[0];
+  if (!deposit) throw new ApiError(404, 'لا توجد أمانة مفتوحة بهذا المعرّف');
+  if (customerEntityId && deposit.customer_entity_id !== customerEntityId) throw new ApiError(400, 'هذه الأمانة مسجّلة لعميل آخر');
+  return settleDepositCore(client, { deposit, invoiceId, invoiceTotal, createdBy, description: 'سحب من أمانة/عهدة عميل مقابل فاتورة معاملة', sourceType: 'deposit_trust_drawdown' });
+}
+
+/** Refunds some or all of the still-open (undrawn) balance of a trust deposit — e.g. the
+ * customer closes out their file, or asks for the remainder back. No cancellation
+ * policy/forfeit here (unlike an advance deposit against one specific sale that got cancelled):
+ * trust funds are the customer's own money held in custody, so a full refund of whatever is
+ * left is the default, correct treatment — the "transfer to another transaction" case the
+ * request describes needs no money movement at all (the deposit was never tied to one document
+ * in the first place, so there is nothing to transfer). */
+async function refundTrustDeposit(client, { depositId, customerEntityId, amount, cashierId, createdBy, reason }) {
+  const { rows } = await client.query(`SELECT * FROM deposits WHERE id = $1 AND kind = 'trust' AND status = 'open'`, [depositId]);
+  const deposit = rows[0];
+  if (!deposit) throw new ApiError(404, 'لا توجد أمانة مفتوحة بهذا المعرّف');
+  if (customerEntityId && deposit.customer_entity_id !== customerEntityId) throw new ApiError(400, 'هذه الأمانة مسجّلة لعميل آخر');
+  if (!cashierId) throw new ApiError(400, 'يرجى اختيار الصندوق/الكاشير لصرف الاسترداد');
+
+  const remaining = await remainingAdvanceBalance(client, deposit.id);
+  const refundAmount = amount != null ? Math.min(Number(amount), remaining.total) : remaining.total;
+  if (!(refundAmount > 0.004)) throw new ApiError(400, 'لا يوجد رصيد متاح لاسترداده من هذه الأمانة');
+
+  const liabilityAccount = await getAccountByCode(client, '2200');
+  const cashAccount = await getAccountByCode(client, '1000');
+
+  const entry = await postJournalEntry(client, {
+    entryDate: new Date().toISOString().slice(0, 10),
+    description: `استرداد رصيد أمانة/عهدة عميل${reason ? ' - ' + reason : ''}`,
+    sourceType: 'deposit_trust_refund',
+    sourceId: deposit.id,
+    createdBy,
+    lines: [
+      { accountId: liabilityAccount.id, debit: refundAmount, credit: 0 },
+      { accountId: cashAccount.id, debit: 0, credit: refundAmount, entityId: cashierId },
+    ],
+  });
+
+  await client.query(
+    `INSERT INTO deposit_cancellations (deposit_id, policy_applied, deposits_total, refund_amount, forfeited_amount, reason, refund_pay_account_id, refund_pay_entity_id, journal_entry_id, created_by)
+     VALUES ($1,'full_refund',$2,$3,0,$4,$5,$6,$7,$8)`,
+    [deposit.id, remaining.total, refundAmount, reason || null, cashAccount.id, cashierId, entry.id, createdBy]
+  );
+
+  const stillRemaining = round2(remaining.total - refundAmount);
+  if (stillRemaining <= 0.01) {
+    await client.query(`UPDATE deposits SET status = 'refunded', updated_at = now() WHERE id = $1`, [deposit.id]);
+  } else {
+    await client.query(`UPDATE deposits SET updated_at = now() WHERE id = $1`, [deposit.id]);
+  }
+
+  return { refundAmount, remainingAfter: stillRemaining, entry };
+}
+
+/** "Transaction settlement statement": received / drawn-per-transaction / remaining for one
+ * trust deposit. Per-transaction breakdown needs no new allocation table — every settlement's
+ * invoice already carries source_work_order_id (migration 040), so grouping by it is enough. */
+async function trustFundStatement(client, depositId) {
+  const { rows: depRows } = await client.query(`SELECT * FROM deposits WHERE id = $1 AND kind = 'trust'`, [depositId]);
+  const deposit = depRows[0];
+  if (!deposit) throw new ApiError(404, 'أمانة غير موجودة');
+  const totals = await sumDepositPayments(client, depositId);
+  const remaining = await remainingAdvanceBalance(client, depositId);
+  const { rows: byTransaction } = await client.query(
+    `SELECT w.id AS work_order_id, w.doc_no, COALESCE(SUM(s.settled_total),0) AS drawn
+     FROM deposit_settlements s
+     JOIN pos_invoices i ON i.id = s.invoice_id
+     LEFT JOIN work_orders w ON w.id = i.source_work_order_id
+     WHERE s.deposit_id = $1
+     GROUP BY w.id, w.doc_no
+     ORDER BY MIN(s.created_at)`,
+    [depositId]
+  );
+  return { deposit, received: totals.total, remaining: remaining.total, byTransaction };
+}
+
 module.exports = {
   splitVatInclusive,
   cancellationRefundRatio,
@@ -520,4 +680,9 @@ module.exports = {
   getVoucherByCode,
   getVoucherStatus,
   redeemVoucher,
+  getOpenTrustDeposit,
+  recordTrustDeposit,
+  drawdownTrustDeposit,
+  refundTrustDeposit,
+  trustFundStatement,
 };

@@ -27,6 +27,7 @@ const stockReservationsRoutes = require('./routes/stockReservations');
 const wasteRoutes = require('./routes/waste');
 const workOrdersRoutes = require('./routes/workOrders');
 const depositsRoutes = require('./routes/deposits');
+const govtServicesRoutes = require('./routes/govtServices');
 const measurementProfilesRoutes = require('./routes/measurementProfiles');
 const bulkOrdersRoutes = require('./routes/bulkOrders');
 const packingOrdersRoutes = require('./routes/packingOrders');
@@ -113,6 +114,7 @@ app.use('/api/stock-reservations', requireAuth, blockWritesIfReadOnly, stockRese
 app.use('/api/waste', requireAuth, blockWritesIfReadOnly, wasteRoutes);
 app.use('/api/work-orders', requireAuth, blockWritesIfReadOnly, workOrdersRoutes);
 app.use('/api/deposits', requireAuth, blockWritesIfReadOnly, depositsRoutes);
+app.use('/api/govt-services', requireAuth, blockWritesIfReadOnly, govtServicesRoutes);
 app.use('/api/measurement-profiles', requireAuth, blockWritesIfReadOnly, measurementProfilesRoutes);
 app.use('/api/bulk-orders', requireAuth, blockWritesIfReadOnly, bulkOrdersRoutes);
 app.use('/api/packing-orders', requireAuth, blockWritesIfReadOnly, packingOrdersRoutes);
